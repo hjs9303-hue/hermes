@@ -21,7 +21,7 @@ src=''.join(f.read_text(errors='ignore') for f in (D/'shift_src/modules').glob('
 tpl=(D/'shift_src/template.html').read_text()
 _hero=(D/'shift_src/modules/10-hero.js').read_text(errors='ignore')
 checks=[
- ('급호봉: 기본값 상수 한곳(PAY_DEF_*)', src.count('PAY_DEF_GRADE=')==1 and src.count(chr(39)+'7급'+chr(39))==1),
+ ('급호봉: 기본값 상수 한곳·빈값(PAY_DEF_*)', src.count('PAY_DEF_GRADE=')==1 and src.count("PAY_DEF_GRADE=''")==1),  # 270101-APPQA1: 개인 기본 급 제거(빈값)가 현행 정본, 옛 '7급' 1회 검사는 낡은 오탐
  ('급호봉: 직급 선택 payGrade+pcGrade 존재', 'id="payGrade"' in tpl and 'id="pcGrade"' in tpl),
  ('급호봉: 호봉 선택 payStep+pcBaseStep 존재', 'id="payStep"' in tpl and 'id="pcBaseStep"' in tpl),
  ('급호봉: 선택 저장 S.pay.grade', 'S.pay.grade' in src or '_st.pay.grade' in src),

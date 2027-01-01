@@ -578,6 +578,61 @@ def _receipt_issues(receipt):
     return issues
 
 
+def _is_soft_321_hold(rcpt, issues):
+    """BACKUP_RECEIPT_HOLD_SOFT_V1=1: allow soft rc=0 only when 2+ local/NAS copies PASS and offsite is older."""
+    if not isinstance(rcpt, dict) or not isinstance(issues, dict) or not issues:
+        return False
+    if not set(issues.keys()).issubset({"receipt", "latest", "destinations"}):
+        return False
+    if "receipt" not in issues and "latest" not in issues:
+        return False
+
+    def _is_321_hold(v):
+        return isinstance(v, dict) and v.get("status") == "HOLD" and v.get("reason") == "3_2_1_COVERAGE"
+
+    if "receipt" in issues and not _is_321_hold(issues.get("receipt")):
+        return False
+    if "latest" in issues and not _is_321_hold(issues.get("latest")):
+        return False
+    verdict = rcpt.get("verdict")
+    pending = rcpt.get("pending_latest")
+    pending_v = pending.get("verdict") if isinstance(pending, dict) else None
+    if not (_is_321_hold(verdict) or _is_321_hold(pending_v)):
+        return False
+    if isinstance(verdict, dict) and verdict.get("status") != "PASS" and not _is_321_hold(verdict):
+        return False
+    if pending is not None and not _is_321_hold(pending_v):
+        return False
+    manifest = rcpt.get("manifest")
+    req_sha = ((manifest.get("required") or {}).get("queue.db")) if isinstance(manifest, dict) else None
+    if not req_sha or not isinstance(req_sha, str):
+        return False
+    copies = rcpt.get("copies")
+    if not isinstance(copies, list) or len(copies) < 2:
+        return False
+    for cp in copies:
+        if not isinstance(cp, dict):
+            return False
+        if cp.get("independent_verdict") != "PASS":
+            return False
+        if (cp.get("hashes") or {}).get("queue.db") != req_sha:
+            return False
+    dests = (pending.get("destinations") if isinstance(pending, dict) and isinstance(pending.get("destinations"), dict)
+             else rcpt.get("destinations"))
+    if not isinstance(dests, dict):
+        return False
+    if (dests.get("n100_nvme_db_integrity") or {}).get("ok") is not True:
+        return False
+    if (dests.get("nas_10tb_nightly") or {}).get("ok") is not True:
+        return False
+    offsite = dests.get("offsite_rclone_jiwoo")
+    if not isinstance(offsite, dict):
+        return False
+    if offsite.get("ok") is not False or offsite.get("reason") != "offsite_snapshot_older_than_generation":
+        return False
+    return True
+
+
 def _receipt_dry_run():
     """Restore the receipt's exact local generation without publishing or starting a backup."""
     import re
@@ -996,7 +1051,19 @@ def main():
                 issues = _receipt_issues(_rcpt) if dr_guard else {}
                 if issues:
                     log("BACKUP_DR_ALERT " + json.dumps(issues, ensure_ascii=False))
-                    failed.append("backup-receipt")
+                    _soft_hold = False
+                    if dr_guard and os.environ.get("BACKUP_RECEIPT_HOLD_SOFT_V1", "0") == "1":
+                        try:
+                            _soft_hold = _is_soft_321_hold(_rcpt, issues)
+                        except Exception as _se:
+                            log("BACKUP_RECEIPT_HOLD_SOFT_ERR %s" % type(_se).__name__)
+                            _soft_hold = False
+                    if _soft_hold:
+                        _pl = (_rcpt or {}).get("pending_latest") or {}
+                        _gen = _pl.get("generation") or (_rcpt or {}).get("generation") or "-"
+                        log("BACKUP_RECEIPT_HOLD_SOFT code=3_2_1_COVERAGE reason=offsite_snapshot_older_than_generation generation=%s" % _gen)
+                    else:
+                        failed.append("backup-receipt")
                 elif _rcpt is None:
                     log("BACKUP_RECEIPT skipped/disabled")
             except Exception as e:

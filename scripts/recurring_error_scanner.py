@@ -80,12 +80,28 @@ def scan(logs_dir=LOGS, tail_bytes=TAIL_BYTES, keys=KEYS):
 
 
 def main(logs_dir=None, out_path=None):
-    top = scan(logs_dir or LOGS)
+    # 261231-786 체크2: 로그 폴더 없음/빈 폴더(seen=0)인데 SCANNER_OK rc0 거짓통과 금지.
+    # 후보 존재는 보고일 뿐 실패가 아니므로 rc0 유지(L6 소비자 계약). OUT 쓰기 실패도 숨기지 않는다.
+    # 롤백 RECURRING_ERROR_HONEST_V1=0 (구 상시 rc0).
+    honest = os.getenv("RECURRING_ERROR_HONEST_V1", "1") != "0"
+    logs = logs_dir or LOGS
+    seen = len(_recent_logs(logs))
+    top = scan(logs)
+    write_ok = True
     try:
         with open(out_path or OUT, 'w', encoding='utf-8') as _o:
-            _o.write('\n'.join(f"{v}x | {k}" for k, v in top) or "NO_RECURRING_ERRORS")
+            body = '\n'.join(f"{v}x | {k}" for k, v in top)
+            if not body:
+                body = "NOT_SEEN_NO_LOGS" if (honest and seen == 0) else "NO_RECURRING_ERRORS"
+            _o.write(body)
     except Exception:
-        pass
+        write_ok = False
+    if honest and seen == 0:
+        print(f"SCANNER_NOT_SEEN seen=0 candidates={len(top)}")
+        return 2
+    if honest and not write_ok:
+        print(f"SCANNER_WRITE_FAIL seen={seen} candidates={len(top)}")
+        return 2
     print(f"SCANNER_OK candidates={len(top)}")
     return 0
 

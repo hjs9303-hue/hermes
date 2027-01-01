@@ -47,11 +47,38 @@ def flush_pending():
             pass
         left.append(p)
     json.dump(left, open(PENDING, "w"), ensure_ascii=False)
-def rows():
-    c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=10)
-    return c.execute("""select m.id,m.name,h.status,h.msg,h.time from monitor m
+_QRY = """select m.id,m.name,h.status,h.msg,h.time from monitor m
       left join heartbeat h on h.id=(select max(id) from heartbeat where monitor_id=m.id)
-      where m.active=1 order by m.id""").fetchall()
+      where m.active=1 order by m.id"""
+
+def _q_ro():
+    c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=10)
+    try:
+        return c.execute(_QRY).fetchall()
+    finally:
+        c.close()
+
+def rows():
+    try:
+        return _q_ro()
+    except sqlite3.OperationalError:
+        # 270101: Kuma 정지 중에는 WAL -shm 이 없어 mode=ro 열기가 'attempt to write a readonly database' 로 실패한다.
+        # 원본은 건드리지 않고 DB 사본을 떠서 읽는다.
+        import shutil, tempfile
+        d = tempfile.mkdtemp(prefix="kuma_ro_")
+        try:
+            dst = os.path.join(d, "kuma.db")
+            shutil.copy2(DB, dst)
+            for suf in ("-wal", "-shm"):
+                if os.path.exists(DB + suf):
+                    shutil.copy2(DB + suf, dst + suf)
+            c = sqlite3.connect(dst, timeout=10)
+            try:
+                return c.execute(_QRY).fetchall()
+            finally:
+                c.close()
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 def transitions(prev, cur):
     out = []
     for mid, name, status, msg, _t in cur:

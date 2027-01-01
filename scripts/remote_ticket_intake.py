@@ -26,6 +26,14 @@ def _save_state(offset):
     STATE_FILE.write_text(json.dumps({"offset": offset}), encoding="utf-8")
 
 
+def _intake_ticket(**kw):
+    """270101 QB_UNIFY: 대기/ 직접 쓰기 대신 qb_add 공통 접수 함수(cmd_add_impl)를 탄다."""
+    if "/home/fred9303/.hermes/scripts" not in sys.path:
+        sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+    from qb_modules.qb_add import intake_ticket
+    return intake_ticket(**kw)
+
+
 def run():
     if not EVENTS_FILE.exists():
         print("NO_EVENTS_FILE")
@@ -71,20 +79,20 @@ def run():
             else:
                 body_parts.append(p)
         body = "\n".join(body_parts) if body_parts else title
-        tid = time.strftime("%y%m%d-%H%M%S") + f"-{idx%100:02d}"
-        safe = re.sub(r"[^0-9A-Za-z가-힣_]+", "_", title)[:30].strip("_")
-        Q_WAIT.mkdir(parents=True, exist_ok=True)
-        out = Q_WAIT / f"{tid}_{safe}.md"
-        out.write_text(
-            f"---\nid: {tid}\ntitle: {title}\nowner: any\nprio: {prio}\ntier: light\nstage: 실행\ntarget_file: {target}\nsource: remote_ticket_intake\nintake_sig: remote_ticket_intake\nsource_entry: remote_ticket_intake\n---\n\n{body}\n",
-            encoding="utf-8",
-        )
-        created += 1
+        # 270101 QB_UNIFY: 대기/ 직접 쓰기 → qb_add 공통 접수 함수(중복·없는 파일·상한·DB거울 공통).
+        #   source 에 'intake' 가 들어가면 5칸 주문서 모드로 오인되므로 remote_ticket 으로 보낸다.
+        rc, tid, _path, out = _intake_ticket(
+            root=str(Q_WAIT.parent), title=title, content=body, source="remote_ticket",
+            priority=prio, file=target, allow_machine_id=True, no_event=True)
+        if rc == 0 and tid:
+            created += 1
+            print("INTAKE_CREATED:", tid)
+        else:
+            print("INTAKE_SKIP: rc=%s %s" % (rc, (out or "").strip().splitlines()[-1][:160] if (out or "").strip() else ""))
         last_done = idx + 1
         # 티켓을 만든 즉시 위치를 저장한다. 저장 단계에서 죽어도 다음 실행이 같은 이벤트를
         # 다시 읽어 중복 티켓을 만들지 않는다.
         _save_state(last_done)
-        print("INTAKE_CREATED:", tid)
     _save_state(len(lines))
     print(f"INTAKE_DONE scanned={len(lines)-offset} created={created}")
 

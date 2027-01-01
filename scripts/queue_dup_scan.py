@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """0-token queue & OSS future blind-spot scanner (8 patterns, registered in scan_registry.json)."""
-import collections, json, pathlib, re, sys
+import collections, json, os, pathlib, re, sys
 
 H = pathlib.Path.home() / ".hermes"
 QDIR = H / "local_queue/백로그_큐"
@@ -155,8 +155,21 @@ def main() -> int:
         _pl_bad = True
     out["ssot_pool_load_drift"] = _pl_bad
 
+    # 261231-786 체크2: 중복·바인드·잔여 적발이 있어도 ok 없음+rc0 거짓통과 금지.
+    # 롤백 QUEUE_DUP_HONEST_V1=0 (구 상시 rc0, ok/status/hits 필드는 유지). JSON 상세는 그대로.
+    seen_dirs = sum(1 for b in ("대기", "진행중") if (QDIR / b).is_dir())
+    hits = (len(wait_dups) + len(active_wait) + len(non_local_ports) + len(port_collisions)
+            + len(missing_mem_limit) + (1 if shift_legacy else 0) + len(bypass_stuck)
+            + len(korail_leaks) + len(hold_root_no_reason) + len(_ss_hits)
+            + (1 if out.get("ssot_core_sha_mismatch") else 0) + (1 if _pl_bad else 0))
+    honest = os.getenv("QUEUE_DUP_HONEST_V1", "1") != "0"
+    out["ok"] = (hits == 0 and seen_dirs > 0) if honest else True
+    out["status"] = ("NOT_SEEN" if seen_dirs == 0 else ("HITS" if hits else "OK")) if honest else "OK"
+    out["hits"] = hits
     print(json.dumps(out, ensure_ascii=False))
-    return 0
+    if not honest:
+        return 0
+    return 2 if seen_dirs == 0 else (1 if hits else 0)
 
 if __name__ == "__main__":
     raise SystemExit(main())

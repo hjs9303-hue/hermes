@@ -332,6 +332,17 @@ JS_CHECK = """async (args) => {
     for (const b of btns.slice(0, 35)) {
         const r = b.getBoundingClientRect();
         if (r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth) {
+            // 270101-APPQA1: 스크롤 상자 밖으로 잘린 버튼은 화면에 없으므로 가림 아님 (음악 탭바 가림 오탐)
+            const _cx = r.left + r.width/2, _cy = r.top + r.height/2;
+            let _clipped = false;
+            for (let _a = b.parentElement; _a; _a = _a.parentElement) {
+                const _s = getComputedStyle(_a);
+                if (/(hidden|scroll|auto|clip)/.test(_s.overflowY) || /(hidden|scroll|auto|clip)/.test(_s.overflowX)) {
+                    const _ar = _a.getBoundingClientRect();
+                    if (_cx < _ar.left || _cx > _ar.right || _cy < _ar.top || _cy > _ar.bottom) { _clipped = true; break; }
+                }
+            }
+            if (_clipped) continue;
             const topEl = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
             if (topEl && topEl !== b && !b.contains(topEl) && !topEl.contains(b)) {
                 coveredBtns.push({

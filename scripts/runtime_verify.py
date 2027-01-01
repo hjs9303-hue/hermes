@@ -27,11 +27,12 @@ for _extra in (HERMES, _SCRIPTS, _LIBS):
     if _p not in os.environ.get("PYTHONPATH", ""):
         os.environ["PYTHONPATH"] = _p + os.pathsep + os.environ.get("PYTHONPATH", "")
 
+# 2027-01-01 키링1 공장점검 #179: 12-31 프로필 대정리로 은퇴한 jiwoo_hermes_bot·jiwoo_investing_bot 제거.
+# 현역 프로필은 supervisor_bot 하나(SOUL.md·MEMORY.md 보유). 롤백: /home/fred9303/.hermes/backups/k179_verify_profiles_20270101/runtime_verify.py
 PROFILES = [
-    "jiwoo_hermes_bot", "supervisor_bot",
-    "jiwoo_investing_bot"
+    "supervisor_bot",
 ]
-ACTIVE_PROFILE = os.environ.get("HERMES_PROFILE") or "jiwoo_hermes_bot"
+ACTIVE_PROFILE = os.environ.get("HERMES_PROFILE") or "supervisor_bot"
 AUTO_REPAIR = os.environ.get("HERMES_VERIFY_AUTO_REPAIR", "0") == "1"
 
 

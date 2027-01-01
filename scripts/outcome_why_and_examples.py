@@ -28,7 +28,10 @@ VERSION = "1.0"
 FLAG = "OUTCOME_WHY_EX_V1"
 CAUSAL_FLAG = "CAUSAL_TRACE_V1"
 CAUSAL_SCHEMA = "outcome_causal_trace_v1"
-CAUSAL_FIELDS: Tuple[str, ...] = ("source", "prev_sha", "cur_sha", "stale_docs", "stale_tickets", "event_at", "observed_at")
+CAUSAL_FIELDS: Tuple[str, ...] = ("causal_id", "source", "prev_sha", "cur_sha", "stale_docs", "stale_tickets", "event_at", "observed_at", "stage", "mode")
+CAUSAL_LEGACY_FIELDS: Tuple[str, ...] = ("source", "prev_sha", "cur_sha", "stale_docs", "stale_tickets", "event_at", "observed_at")
+CAUSAL_STAGES: Tuple[str, ...] = ("ticket", "exec", "check", "receipt")
+CAUSAL_MODES: Tuple[str, ...] = ("live", "mock")
 KST = timezone(timedelta(hours=9))
 
 MAX_JSON_BYTES = 8 * 1024 * 1024
@@ -552,6 +555,16 @@ def _clean_causal_token(v: Any) -> str:
     return s.replace("|", "/")[:MAX_FIELD_LEN]
 
 
+def derive_causal_id(causal: Dict[str, Any]) -> str:
+    """261231-700: 티켓->실행->검사->영수증 공통 추적번호. 명시 causal_id/trace_id 우선,
+    없으면 source|prev|cur|event_at 결정적 해시라 단계가 달라도 같은 번호가 나온다."""
+    explicit = _clean_causal_token(causal.get("causal_id") or causal.get("trace_id"))
+    if explicit:
+        return explicit.replace(" ", "_").replace("=", "_").replace(",", "_")
+    seed = "|".join(_clean_causal_token(causal.get(k)) for k in ("source", "prev_sha", "cur_sha", "event_at"))
+    return "ct-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
+
+
 def format_causal_trace(
     change: Dict[str, Any],
     causal: Optional[Dict[str, Any]] = None,
@@ -582,6 +595,9 @@ def format_causal_trace(
         out["causal_line"] = ""
         out["causal"] = None
         return out
+    causal_id = derive_causal_id(causal)
+    stage = _clean_causal_token(causal.get("stage") or "exec").lower()
+    mode = _clean_causal_token(causal.get("mode") or "live").lower()
     source = _clean_causal_token(causal.get("source"))
     prev_sha = _clean_causal_token(causal.get("prev_sha"))
     cur_sha = _clean_causal_token(causal.get("cur_sha"))
@@ -598,6 +614,10 @@ def format_causal_trace(
         c_errs.append("CAUSAL_SHA_UNCHANGED_OR_MISSING")
     if not ev_at or not obs_at:
         c_errs.append("CAUSAL_MISSING_DUAL_TIMES")
+    if stage not in CAUSAL_STAGES:
+        c_errs.append("CAUSAL_BAD_STAGE")
+    if mode not in CAUSAL_MODES:
+        c_errs.append("CAUSAL_BAD_MODE")
     if c_errs:
         out = dict(base)
         out["ok"] = False
@@ -609,6 +629,8 @@ def format_causal_trace(
         return out
     c_rec = {
         "schema": CAUSAL_SCHEMA,
+        "causal_id": causal_id,
+        "trace_id": causal_id,
         "source": source,
         "prev_sha": prev_sha,
         "cur_sha": cur_sha,
@@ -616,8 +638,11 @@ def format_causal_trace(
         "stale_tickets": tix,
         "event_at": ev_at,
         "observed_at": obs_at,
+        "stage": stage,
+        "mode": mode,
     }
     c_line = " | ".join([
+        "causal_id=%s" % causal_id,
         "source=%s" % source,
         "prev_sha=%s" % prev_sha,
         "cur_sha=%s" % cur_sha,
@@ -625,12 +650,16 @@ def format_causal_trace(
         "stale_tickets=%s" % ",".join(tix),
         "event_at=%s" % ev_at,
         "observed_at=%s" % obs_at,
+        "stage=%s" % stage,
+        "mode=%s" % mode,
     ])
     out = dict(base)
     out["causal_status"] = "CAUSAL_OK"
     out["causal_flag"] = "%s=1" % CAUSAL_FLAG
     out["causal_line"] = c_line
     out["causal"] = c_rec
+    out["causal_id"] = causal_id
+    out["trace_id"] = causal_id
     return out
 
 
@@ -639,7 +668,7 @@ def parse_causal_trace(line: str) -> Optional[Dict[str, Any]]:
     if not isinstance(line, str) or "\n" in line or "\r" in line:
         return None
     parts = line.split(" | ")
-    if len(parts) != len(CAUSAL_FIELDS):
+    if len(parts) not in (len(CAUSAL_FIELDS), len(CAUSAL_LEGACY_FIELDS)):
         return None
     raw: Dict[str, str] = {}
     for part in parts:
@@ -649,9 +678,11 @@ def parse_causal_trace(line: str) -> Optional[Dict[str, Any]]:
         if k in raw:
             return None
         raw[k] = v
-    if tuple(raw.keys()) != CAUSAL_FIELDS:
+    if tuple(raw.keys()) not in (CAUSAL_FIELDS, CAUSAL_LEGACY_FIELDS):
         return None
     return {
+        "causal_id": raw.get("causal_id", ""),
+        "trace_id": raw.get("causal_id", ""),
         "source": raw["source"],
         "prev_sha": raw["prev_sha"],
         "cur_sha": raw["cur_sha"],
@@ -659,6 +690,8 @@ def parse_causal_trace(line: str) -> Optional[Dict[str, Any]]:
         "stale_tickets": [x for x in raw["stale_tickets"].split(",") if x],
         "event_at": raw["event_at"],
         "observed_at": raw["observed_at"],
+        "stage": raw.get("stage", ""),
+        "mode": raw.get("mode", ""),
     }
 
 
@@ -1273,6 +1306,28 @@ def run_selftest() -> Dict[str, Any]:
             p_refuse.returncode == 2 and not here_out.exists(),
             "rc=%s exists=%s" % (p_refuse.returncode, here_out.exists()),
         )
+
+    # ---- 261231-700 인과축 공통 추적번호 ----
+    _chg = {"ts": "2027-01-01T03:30:00+09:00", "target": "x.py", "what": "w", "why": "y", "who": "muse_4", "rollback"+"_key": "CAUSAL_TRACE_V1"+"=0"}
+    _cau = {"source": "261231-700", "prev_sha": "a" * 64, "cur_sha": "b" * 64, "stale_docs": [], "stale_tickets": ["261231-700"], "event_at": "2027-01-01T03:30:00+09:00", "observed_at": "2027-01-01T03:31:00+09:00"}
+    _r1 = format_causal_trace(_chg, dict(_cau, stage="ticket", mode="live"))
+    _r2 = format_causal_trace(_chg, dict(_cau, stage="receipt", mode="live"))
+    _p1 = parse_causal_trace(_r1.get("causal_line", "")) or {}
+    check("causal_id_same_across_stages_roundtrip",
+          _r1.get("causal_status") == "CAUSAL_OK" and _r1.get("causal_id") == _r2.get("causal_id")
+          and _p1.get("causal_id") == _r1.get("causal_id") and _p1.get("stage") == "ticket" and _p1.get("mode") == "live",
+          str(_r1.get("causal_id")))
+    _rm = format_causal_trace(_chg, dict(_cau, stage="check", mode="mock", causal_id="ct-fixed1"))
+    _rb = format_causal_trace(_chg, dict(_cau, stage="bogus", mode="live"))
+    _rd = format_causal_trace(_chg, dict(_cau), env={"CAUSAL_TRACE_V1": "0"})
+    check("causal_mock_live_and_bad_stage_and_rollback",
+          _rm.get("causal_id") == "ct-fixed1" and (_rm.get("causal") or {}).get("mode") == "mock"
+          and _rb.get("causal_status") == "CAUSAL_CHAIN_BROKEN" and "CAUSAL_BAD_STAGE" in (_rb.get("errors") or [])
+          and _rd.get("causal_status") == "CAUSAL_TRACE_DISABLED",
+          "%s/%s" % (_rb.get("causal_status"), _rd.get("causal_status")))
+    _legacy = "source=s | prev_sha=%s | cur_sha=%s | stale_docs= | stale_tickets= | event_at=2027-01-01T03:30:00+09:00 | observed_at=2027-01-01T03:31:00+09:00" % ("a" * 64, "b" * 64)
+    _pl = parse_causal_trace(_legacy) or {}
+    check("causal_legacy_line_still_parses", _pl.get("source") == "s" and _pl.get("causal_id") == "", str(_pl.get("source")))
 
     total = len(tests)
     passed = sum(1 for t in tests if t["ok"])

@@ -599,7 +599,7 @@ SILENT_KINDS = {
     "sqlite_no_timeout": {"owner": "실행팀", "retries": 2, "retry_interval_h": 24, "expire_days": 7},
     "dead_nas_glob_board": {"owner": "실행팀", "retries": 1, "retry_interval_h": 24, "expire_days": 3},
     "linear_seen_values": {"owner": "실행팀", "retries": 1, "retry_interval_h": 24, "expire_days": 7},
-    "root_new_py": {"owner": "총괄팀", "retries": 1, "retry_interval_h": 72, "expire_days": 7},
+    "root_new_py": {"owner": "any", "retries": 1, "retry_interval_h": 72, "expire_days": 7},  # 270101 dep_fix: 기술 스캔 티켓 owner 하드코딩(총괄팀) → any
 }
 SILENT_EXCLUDED = {
     "ruff_unused_import": "코드 품질(lint) — 조용한 실패 아님",
@@ -967,7 +967,16 @@ def dedup_bug_hits(hits, keys):
 
 
 def main():
+    # 261231-786 체크2: 빈입력/없는경로/--help는 못 본 것(NOT_SEEN), 통과 아님. 롤백 AST_BUG_SCAN_EMPTY_GUARD=0
+    if any(a in ("-h", "--help") for a in sys.argv[1:]):
+        print("usage: ast_bug_scan.py [--json] [--ledger-apply] [--no-cache] [file.py ...]")
+        return 0
     args = [a for a in sys.argv[1:] if a not in ("--json", "--ledger-apply", "--no-cache")]
+    if args and os.environ.get("AST_BUG_SCAN_EMPTY_GUARD", "1").strip() != "0":
+        _missing = [a for a in args if not pathlib.Path(a).is_file()]
+        if _missing:
+            print(f"NOT_SEEN scanned=0/{len(args)} missing={_missing}", file=sys.stderr)
+            return 2
     as_json = "--json" in sys.argv[1:]
     ledger_apply = "--ledger-apply" in sys.argv[1:]
     use_cache = ("--no-cache" not in sys.argv[1:]) and (os.environ.get("AST_SCAN_CACHE", "1") != "0") and (not args)

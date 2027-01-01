@@ -81,6 +81,18 @@ def _parse_ticket(path):
                 if ":" in line and not line.strip().startswith("#"):
                     k,v=line.split(":",1); meta[k.strip()]=v.strip().strip('"').strip("'")
             body=parts[2]
+            # 270101 muse_4 (261231-786 check2): auto_r80 stub frontmatter 뒤에 실제 blocked_reason/2차 frontmatter가
+            # 본문 머리에 붙은 티켓은 첫 블록만 읽으면 ready:false가 고아로 보여 거짓 ok가 된다.
+            # 본문 앞부분의 blocked_reason만 보충해 not_ready 판정이 실제 차단 사유를 보게 한다.
+            # 롤백(1초): CAN_CLAIM_DOUBLE_FM_V1=0
+            if os.environ.get("CAN_CLAIM_DOUBLE_FM_V1","1").strip().lower() not in ("0","false","off","no") and not str(meta.get("blocked_reason","") or "").strip():
+                for _line in body.splitlines()[:40]:
+                    _s=_line.strip()
+                    if _s.startswith("blocked_reason:"):
+                        meta["blocked_reason"]=_s.split(":",1)[1].strip().strip(chr(34)).strip(chr(39))
+                        break
+                    if _s and not _s.startswith("---") and ":" not in _s:
+                        break
     return meta,body
 
 def check_file(path,who,root=None):
@@ -106,6 +118,55 @@ def check_file(path,who,root=None):
             m,_=_parse_ticket(f)
             if m.get("id"): done_ids.add(m["id"])
     result=can_claim(meta,folder,who,done_ids=done_ids,busy_files=busy_files,active_ids=active_ids,body=body)
+    # 270101 (261231-790): check 와 claim 판정 단일화 —
+    #   root 가 있으면 실제 선점 관문(queue_board._claim_gate_block)을 정본으로 같이 본다
+    #   (목록 표시 claim_meta_display 와 claim 입구가 이미 이 관문을 공유).
+    #   root 를 인자로 안 주면 티켓 경로에서 큐 루트를 찾는다(대기/<t>.md → <root>, 진행중/<w>/<t>.md → <root>).
+    #   롤백(1초): CHECK_VIA_CLAIM_GATE_V1=0 → 예전 can_claim 단독 판정.
+    try:
+        _gate_root = _pl.Path(root) if root else None
+        if _gate_root is None:
+            _up1 = path.resolve().parent
+            if _up1.name in ("대기", "보조"):
+                _gate_root = _up1.parent
+            elif _up1.parent.name in ("대기", "보조"):
+                _gate_root = _up1.parent.parent
+        _in_wait = bool(_gate_root is not None and (_gate_root / "대기") in path.resolve().parents)
+        if (_in_wait and os.environ.get("CHECK_VIA_CLAIM_GATE_V1", "1").strip() != "0"):
+            import sys as _sys_g
+            _sd = os.path.dirname(os.path.abspath(__file__))
+            if _sd not in _sys_g.path:
+                _sys_g.path.insert(0, _sd)
+            import queue_board as _qb_g
+            _blk = _qb_g._claim_gate_block(meta, _gate_root, body=body, who=who)
+            result["claim_block"] = str(_blk)[:200] if _blk else ""
+            if _blk:
+                result["ok"] = False
+                if "claim_gate_blocked" not in result["reasons"]:
+                    result["reasons"].append("claim_gate_blocked")
+            else:
+                result["ok"] = True
+                result["reasons"] = []
+    except Exception as _exc:
+        result["claim_gate_error"] = "%s: %s" % (type(_exc).__name__, str(_exc)[:120])
+    # 2027-01-01 22시 실측: can_claim ok 인데 실제 claim 이 LANE_HEAVY_HOLD 로 막힘(261230-240).
+    #   차선 판정도 claim 입구(qb_claim._lane_gate_block)와 같은 lane_cap 정본으로 본다.
+    #   롤백(1초): CAN_CLAIM_LANE_GATE_V1=0
+    try:
+        if (result.get("ok") and _in_wait
+                and os.environ.get("CAN_CLAIM_LANE_GATE_V1", "1").strip() != "0"
+                and os.environ.get("TWO_LANE_CLAIM_GATE_V1", "1") != "0"):
+            import lane_cap as _lc
+            if _lc.two_lane_enabled():
+                _rh = _lc.heavy_running_count(qroot=str(_gate_root))
+                _m = dict(meta); _m.setdefault("_body", str(body or "")[:800])
+                _v = _lc.claim_lane_gate(_m, running_heavy=_rh)
+                if _v.get("lane") == "heavy" and not _v.get("allow"):
+                    result["ok"] = False
+                    result["reasons"] = ["lane_heavy_hold"]
+                    result["claim_block"] = ("LANE_HEAVY_HOLD: 중량 차선 여유 없음(heavy_cap %s · 진행 heavy %s · %s) — 급행 먼저, 압박 내려가면 다시 선점하세요" % (_v.get("heavy_cap"), _rh, _v.get("reason")))[:200]
+    except Exception as _exc:
+        result["lane_gate_error"] = "%s: %s" % (type(_exc).__name__, str(_exc)[:120])
     result.update({"id":meta.get("id",""),"folder":folder,"who":who})
     return result
 

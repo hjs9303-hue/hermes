@@ -17,8 +17,8 @@ def last_match(log, patterns):
                     lines += fh.read().splitlines()
             else:
                 lines += cand.read_text(errors="ignore").splitlines()
-        except OSError:
-            pass
+        except OSError as _e:
+            print(f"[silent-io] backup_daily_report read failed ({cand}): {_e}", file=sys.stderr)
     if not lines: return "기록없음"
     for l in reversed(lines):
         for pat, label in patterns:

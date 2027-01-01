@@ -189,6 +189,27 @@ def _b_stale_lease(m, full, ctx):
     }
 
 
+# 270101 지우님 지시(총괄팀 역류 근본 수리): "기준선" 이라는 단어 하나만으로 기술 업무를
+#   총괄팀 결정으로 넘기던 오분류를 막는다. 실제 결정·승인·정책 맥락이 있을 때만 총괄팀 결정,
+#   단순 기술 문맥의 "기준선"(예: 기준선 대비 위반 3건 수리)은 일꾼 수리(any)로 통과.
+#   롤백(1초): BLOCK_STOP_LINE_UI_GATE_DECISION_V1=0 → 예전처럼 "기준선" 단어만으로 총괄팀 결정.
+UI_GATE_DECISION_FLAG = "BLOCK_STOP_LINE_UI_GATE_DECISION_V1"
+_UI_GATE_DECISION_RX = re.compile(
+    r"(?:결정\s*대기|결정대기|"
+    r"총괄\s*(?:기준선|결정|판단|팀|승인|예외)|총괄팀|"
+    r"기준선\s*예외|예외\s*(?:승인|허용|인정)|"
+    r"(?:정책|방침)\s*(?:결정|승인|변경|판단|허용)|"
+    r"(?:승인|허용)\s*(?:대기|필요|요청|받|후|여부))",
+    re.I)
+
+
+def _ui_gate_decision_context(full):
+    """ui_dynamic_gate 막힘을 총괄팀 결정으로 넘길 만한 실제 맥락인가(기준선 단어만으로는 아니다)."""
+    if os.environ.get(UI_GATE_DECISION_FLAG, "1").strip() == "0":
+        return "결정 대기" in full or "기준선" in full  # 롤백: 예전 동작 그대로
+    return bool(_UI_GATE_DECISION_RX.search(full or ""))
+
+
 def _b_ui_gate(m, full, ctx):
     route = ""
     rr = re.search(r"ui_dynamic_gate\s+(/[A-Za-z0-9_\-]+)", full) or \
@@ -197,9 +218,9 @@ def _b_ui_gate(m, full, ctx):
         route = rr.group(1)
     cond = ("ui_dynamic_gate %s 위반 0건" % route if route else "ui_dynamic_gate 위반 0건")
     cond += "(버튼 가림·무반응 버튼·CLS 등 해소)"
-    if "기준선" in full:
+    owner = "총괄팀 결정" if _ui_gate_decision_context(full) else "일꾼 수리"
+    if owner == "총괄팀 결정" and "기준선" in full:
         cond += " — 또는 총괄 기준선 예외 승인"
-    owner = "총괄팀 결정" if ("결정 대기" in full or "기준선" in full) else "일꾼 수리"
     return {
         "cause": "ui_dynamic_gate_fail",
         "cause_label": "UI 동적 게이트 실패(실기기 화면 검사)",

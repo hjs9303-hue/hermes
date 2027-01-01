@@ -683,6 +683,26 @@ _hc_v1_orig_release = cmd_release
 
 def cmd_release(a):
     """261229 HANDOFF_CHECKPOINT_V1: 반납 성공 뒤 자동 이어달리기 체크포인트 저장(롤백 =0)."""
+    # release 디스패치가 보드 락을 잡은 뒤, 예약 해제보다 먼저 최종 대조한다.
+    if os.getenv("ENV") != "0" and getattr(a, "who", "") == "ghost_claim_guard":
+        try:
+            import json
+            from zr_modules import ghost_claim_guard as guard
+            rec = json.loads(os.environ["QB_GHOST_EXPECT"])
+            path, meta = find_ticket(_qb_Path(a.root), a.id)
+            if (not path or not (rec["lease_token_fp"] or rec["lease_epoch"] > 0 or rec["claim_generation"] or rec["claimed_at"]) or rec["lease_epoch"] < 0
+                    or guard._norm_worker(meta.get("claimed_by") or meta.get("leased_by")) != rec["holder"]
+                    or str(meta.get("no_reap")).lower() in ("true", "1", "yes")
+                    or str(meta.get("long_running")).lower() in ("true", "1", "yes") or meta.get("work_done_at")
+                    or rec["ticket_id"] != a.id or not guard.epoch_recheck_enabled()
+                    or path.resolve() != (_qb_Path(a.root) / rec["file"]).resolve()
+                    or guard._lease_fields(meta) != (rec["lease_epoch"], rec["claim_generation"], rec["lease_token_fp"])
+                    or str(meta.get("claimed_at") or "").strip() != rec["claimed_at"]
+                    or str(meta.get("lease_until") or "") != rec["lease_until"]
+                    or not guard.recheck_before_release(root=a.root, rec=rec)[0]):
+                return 2
+        except Exception:
+            return 2
     _rc_rel = _hc_v1_orig_release(a)
     if _rc_rel == 0:
         _hc_v1_save(getattr(a, "root", None), getattr(a, "id", ""), "release",
@@ -1122,6 +1142,39 @@ def _boundary_receipt_link(receipt, ticket_epoch):
     return ""
 
 
+def _verify_codex_auto_receipt_bridge(ticket_id, worker_id, lease_token, receipt_dir=None):
+    """270101 P0-A: codex_auto* 실행 영수증 9항목 엄격 검증(fail-closed). 통과 시 영수증 경로, 아니면 ''."""
+    import json as _cb_json, re as _cb_re
+    tid = str(ticket_id or "").strip()
+    wid = str(worker_id or "").strip()
+    tok = str(lease_token or "").strip()
+    if not tid or wid not in ("codex_auto", "codex_auto_2", "codex_auto_3") or not tok:
+        return ""
+    rdir = receipt_dir or os.environ.get("CODEX_RECEIPT_DIR") or os.path.expanduser("~/.hermes/state/receipts")
+    safe_tid = _cb_re.sub(r"[^A-Za-z0-9_.-]+", "_", tid)
+    rp = os.path.join(rdir, f"{wid}_{safe_tid}.json")
+    if not os.path.isfile(rp) or os.path.getsize(rp) > 65536:
+        return ""
+    try:
+        with open(rp, encoding="utf-8") as fh:
+            d = _cb_json.load(fh)
+    except Exception:
+        return ""
+    if not isinstance(d, dict):
+        return ""
+    if (d.get("ok") is True
+            and d.get("action") == "executed"
+            and type(d.get("returncode")) is int and d["returncode"] == 0
+            and str(d.get("worker_id") or "").strip() == wid
+            and str(d.get("ticket_id") or "").strip() == tid
+            and str(d.get("lease_token") or "").strip() == tok
+            and d.get("paid_fallback") is False
+            and d.get("api_key_isolated") is True
+            and bool(_cb_re.fullmatch(r"[0-9a-f]{64}", str(d.get("stdout_sha256") or "").strip().lower()))):
+        return rp
+    return ""
+
+
 def _direct_done_gate(ticket_id, lease_token, runs_dir=None, receipt_ref=None):
     """main()용 fail-closed 래퍼: 어떤 예외든 HOLD 로 닫는다."""
     try:
@@ -1553,6 +1606,17 @@ def main():
             except Exception as _wc_exc:  # ③ 검증기 예외 시 fail-closed(HOLD)
                 print(f"[HOLD work_core] {_wc_tid} 검증기 예외 {type(_wc_exc).__name__}: {str(_wc_exc)[:120]} — fail-closed 차단", file=sys.stderr)
                 return 2
+            # 270101 P0-A: codex_auto* 가 현재 임대 토큰과 일치하는 실행 영수증을 보유한 경우
+            # 이전 세대 work_core 영수증(receipt_lease_epoch_mismatch/no_receipt) 오차단을 안전 브리지로 해소.
+            # 9항목 엄격 대조 실패 시 그대로 fail-closed 차단. 롤백: CODEX_AUTO_RECEIPT_EPOCH_BRIDGE_V1=0
+            if (_wc_v.get("verdict") != "MATCH"
+                    and str(os.environ.get("CODEX_AUTO_RECEIPT_EPOCH_BRIDGE_V1", "1")).strip().lower() not in ("0", "false", "off", "no", "")
+                    and str(getattr(a, "who", "") or "").strip() in ("codex_auto", "codex_auto_2", "codex_auto_3")
+                    and str(_wc_v.get("reason") or "").startswith(("receipt_lease_epoch_mismatch", "no_receipt"))):
+                _wc_who = str(getattr(a, "who", "") or "").strip()
+                _cb_ok = _verify_codex_auto_receipt_bridge(_wc_tid, _wc_who, _wc_tok)
+                if _cb_ok:
+                    _wc_v = {"verdict": "MATCH", "reason": "codex_auto_receipt_bridge_ok", "receipt": _cb_ok}
             if _wc_v.get("verdict") != "MATCH":
                 print(f"[HOLD work_core] {_wc_tid} 직접 done 영수증 대조 실패 — {_wc_v.get('reason')} (fail-closed 차단)", file=sys.stderr)
                 return 2

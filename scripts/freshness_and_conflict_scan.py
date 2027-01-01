@@ -819,11 +819,19 @@ def run_scan(root, state_dir=None, rules_dir=None, now=None, include_rule_md=Tru
         for d in docs
     ]
 
+    seen = sum(1 for d in docs if d["exists"])
+    hits = summary["stale_total"] + conflict_summary["total_candidates"]
+    errors = [] if seen else ["NOT_SEEN:no_input_docs"]
+    status = "NOT_SEEN" if not seen else ("HITS" if hits else "OK")
     report = {
         "schema": SCHEMA,
         "tool_version": TOOL_VERSION,
         "mode": "READ_ONLY",
-        "ok": True,
+        "ok": status == "OK",
+        "status": status,
+        "hits": hits,
+        "seen": seen,
+        "errors": errors,
         "generated_at": iso(now),
         "rollback_env": f"{ROLLBACK_ENV}=0",
         "delete_count": 0,
@@ -1057,16 +1065,23 @@ def main(argv=None):
     text = json.dumps(report, ensure_ascii=False, indent=1)
     if args.out:
         _write_out(Path(args.out), text + "\n")
+    honest = os.environ.get("FRESHNESS_HONEST_V1", "1").strip() != "0"
+    rc = 0
+    if honest:
+        rc = 2 if report["status"] == "NOT_SEEN" else (1 if report["hits"] else 0)
     if args.quiet:
         fs = report["freshness"]["summary"]
         cs = report["conflicts"]["summary"]
         print(json.dumps({
-            "ok": True, "freshness": fs, "conflicts": cs,
-            "out": args.out, "exit": 0,
+            "ok": report["ok"] if honest else True,
+            "status": report["status"], "hits": report["hits"],
+            "seen": report["seen"], "errors": report["errors"],
+            "freshness": fs, "conflicts": cs,
+            "out": args.out, "exit": rc,
         }, ensure_ascii=False))
     else:
         print(text)
-    return 0
+    return rc
 
 
 if __name__ == "__main__":

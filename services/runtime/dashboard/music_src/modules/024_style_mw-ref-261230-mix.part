@@ -1,0 +1,42 @@
+<style id="mw-ref-261230-mix">
+/* MuseWave · UI reference 261230 — 3) 가로 스크롤 추천 레일 · 시간대 믹스 · 차트 행 · 칩 · 주입 카드(연도 타임머신·히어로 추천) */
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .mix-rail{ display:flex!important; gap:12px!important; height:auto!important; min-height:0!important; overflow-x:auto!important; overflow-y:hidden!important; scroll-snap-type:x mandatory!important; padding:2px 2px 10px!important; scrollbar-width:none!important; -webkit-overflow-scrolling:touch!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .mix-rail::-webkit-scrollbar{ display:none!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .mix-rail .mix{ position:relative!important; isolation:isolate!important; flex:0 0 43%!important; min-height:138px!important; height:auto!important; scroll-snap-align:start!important; display:flex!important; flex-direction:column!important; align-items:flex-start!important; justify-content:flex-end!important; gap:2px!important; padding:16px!important; border:0!important; border-radius:16px!important; overflow:hidden!important; text-align:left!important; color:#fff!important; box-shadow:none!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .mix-rail .mix:after{ content:""!important; position:absolute!important; inset:0!important; z-index:-1!important; pointer-events:none!important; background:linear-gradient(0deg,#0c1429cc 0%,#0c142922 70%,transparent)!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .mix-rail .mix.m1{ background:linear-gradient(148deg,#202a57 5%,#6f6498 45%,#f4a48d 91%)!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .mix-rail .mix.m2{ background:linear-gradient(155deg,#151c49,#435c85 60%,#0b2949)!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .mix-rail .mix.m3{ background:linear-gradient(135deg,#d4c1a2,#8d9d9c)!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .mix-rail .mix.m4{ background:linear-gradient(145deg,#bd6458,#ffa56f 55%,#f9c09c)!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .mix-rail .mix.m5{ background:linear-gradient(140deg,#5b6a92,#2a355c)!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .mix-rail .mix .m-name{ font-size:18px!important; font-weight:750!important; letter-spacing:-.4px!important; color:#fff!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .mix-rail .mix .m-count{ font-size:12px!important; color:#e9ecf7!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .mix-rail .mix .m-go{ display:inline-flex!important; align-items:center!important; gap:4px!important; margin-top:8px!important; font-size:12px!important; color:#fff!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .time-mix-grid{ display:grid!important; grid-template-columns:repeat(3,minmax(0,1fr))!important; gap:10px!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .time-mix-grid .time-mix-card{ min-height:122px!important; padding:16px!important; border:0!important; border-radius:16px!important; text-align:left!important; color:#fff!important; background-color:#3b4a6b!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .time-mix-grid .time-mix-card.tm-morning{ background:linear-gradient(145deg,#bd6458,#ffa56f 55%,#f9c09c)!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .time-mix-grid .time-mix-card.tm-day{ background:linear-gradient(#93b9c7 0 35%,#adc9a4 35% 55%,#60866f 55%)!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .time-mix-grid .time-mix-card.tm-night{ background:linear-gradient(155deg,#151c49,#435c85 60%,#0b2949)!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .time-mix-grid .time-mix-card .tm-ttl, html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .time-mix-grid .time-mix-card .tm-go{ color:#fff!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .time-mix-grid .time-mix-card .tm-sub, html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .time-mix-grid .time-mix-card .tm-lbl{ color:#eef1fa!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .rank-list{ gap:2px!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .rank-list .rk-row{ min-height:60px!important; gap:4px!important; padding:0 4px 0 0!important; border-bottom:1px solid var(--line)!important; border-radius:10px!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .rank-list .rk-row:hover{ background:var(--panel)!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .rank-list .rk-row .rk-main{ gap:12px!important; padding:6px 4px!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .rank-list .rk-num{ flex:0 0 26px!important; font-size:13px!important; color:var(--muted)!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .rank-list .rk-art{ width:48px!important; height:48px!important; flex:0 0 48px!important; border-radius:6px!important; box-shadow:none!important; background-color:var(--art-fallback)!important; overflow:hidden!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .rank-list .rk-art img{ width:100%!important; height:100%!important; object-fit:cover!important; border-radius:6px!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .rank-list .rk-t{ font-size:15px!important; font-weight:600!important; color:var(--text)!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .rank-list .rk-a{ font-size:13px!important; color:var(--muted)!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .rank-list .rk-play{ color:var(--accent)!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .chip, html[data-mw-v2="1"][data-mw-theme]:not(#mwref) .chip{ min-height:44px!important; padding:8px 16px!important; border:1px solid var(--line)!important; border-radius:100px!important; background:var(--panel)!important; color:var(--text)!important; font-size:13px!important; font-weight:600!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .chip.on, html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .chip.active, html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .chip[aria-pressed="true"], html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .chip[aria-selected="true"]{ background:var(--accent)!important; color:var(--accent-ink)!important; border-color:transparent!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .chips, html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .st-chip-row, html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .nl-chips, html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .vid-chips, html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .vid-kind, html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view .seg-tabs{ margin-left:0!important; margin-right:0!important; padding-left:0!important; padding-right:0!important; max-width:100%!important; box-sizing:border-box!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #view > .empty{ padding:24px 0!important; border:0!important; background:transparent!important; color:var(--muted)!important; font-size:13px!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #mw-hero-reco{ border:1px solid var(--line)!important; border-radius:16px!important; background:var(--panel)!important; margin:0 0 10px!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #mw-hero-reco .mw-hr-play{ min-height:44px!important; border-radius:100px!important; background:var(--accent)!important; color:var(--accent-ink)!important; font-weight:750!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #mw-hero-reco .mw-hr-next{ min-height:44px!important; border-radius:100px!important; border:1px solid var(--line)!important; background:var(--raised)!important; color:var(--text)!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #mw-year-tm{ border:1px solid var(--line)!important; border-radius:16px!important; background:var(--panel)!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #mw-year-tm .mw-ytm-y{ min-height:40px!important; border-radius:100px!important; border:1px solid var(--line)!important; }
+html[data-mw-v2="1"][data-mw-theme]:not(#mwref) #mw-year-tm .mw-ytm-y.on{ background:var(--accent)!important; color:var(--accent-ink)!important; border-color:transparent!important; }
+</style>

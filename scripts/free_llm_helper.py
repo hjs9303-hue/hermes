@@ -2860,6 +2860,7 @@ def _chain_call(steps: list, messages: list, max_tokens: int, public_data: bool,
     if _flh_flag_on("V02_USAGE_CONTEXT"):
         _source = caller or inject_agent_header().get("x-hermes-agent")
     steps = _without_locked_steps(steps)   # 261227 ROUTER_LIMIT_LOCK_V1: 한도 잠금 엔드포인트 건너뛰기
+    steps = weights_ordered_steps(steps)   # 270101 배선③: llm_model_weights.json 성적 반영(검증된 레인 먼저 · 파일 없으면 그대로)
     _caller = caller or _source or inject_agent_header().get("x-hermes-agent") or "free_llm_chain"
     _cool = caller_cooldown_remaining(_caller) if steps else 0.0
     if _cool > 0:  # 261231-315: 5연속 실패 호출자 10분 냉각(차단 호출은 다시 세지 않음)
@@ -3015,6 +3016,115 @@ def rr_persist_enabled() -> bool:
 
 def rr_spread_enabled() -> bool:
     return os.getenv(FREE_LLM_RR_SPREAD_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+# ───────── 270101 배선③ FREE_LLM_WEIGHTS_FEEDBACK_V1: llm_model_weights.json → 무료 호출 순서 피드백 ─────────
+# workers_rail 성적표가 매시간 state/llm_model_weights.json(제공자별 weight · 최근1일 calls1/ok1)을 갱신해도
+# 이 파일을 직접 읽는 곳이 없어, 요약·해설 체인과 RR 회전은 성적과 무관하게 같은 레인을 먼저 탔다.
+# 여기서 fail-open 으로 읽어 ① 가중치 낮은(<0.5)·최근1일 전패(calls1>=3·ok1=0) 레인은 뒤로 보내고
+# ② 검증된(가중치 높은) 레인을 먼저 쓰게 한다. 파일이 없거나 이상하면 지금 순서 그대로(기본 순서 보존).
+#  · 주력(cloudflare·nvidia…)과 예비(gemini·gemini_2) 경계는 넘지 않는다(예비는 쿼터 아낌용 — 기존 설계 보존).
+#  · 안정 정렬(가중치 같으면 기존 순서 그대로) · 미등재 제공자는 중립 0.5.
+#  · 1초 롤백: FREE_LLM_WEIGHTS_FEEDBACK_V1=0 → 예전 순서 그대로.
+WEIGHTS_FEEDBACK_FLAG = "FREE_LLM_WEIGHTS_FEEDBACK_V1"
+LLM_MODEL_WEIGHTS_PATH = pathlib.Path(os.environ.get("LLM_MODEL_WEIGHTS_PATH", "/home/fred9303/.hermes/state/llm_model_weights.json"))
+WEIGHTS_DEMOTE_FLOOR = 0.5
+WEIGHTS_DEMOTE_RECENT_CALLS = 3
+_WEIGHTS_CACHE = {"mtime": 0.0, "data": None}
+
+
+def weights_feedback_enabled() -> bool:
+    return os.getenv(WEIGHTS_FEEDBACK_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _step_eid(s) -> str:
+    try:
+        if isinstance(s, dict):
+            return _norm_eid(s.get("endpoint") or s.get("provider") or "")
+        return _norm_eid(s[0])
+    except Exception:
+        return ""
+
+
+def _model_weights_providers() -> dict:
+    """state/llm_model_weights.json 의 providers 사전(mtime 캐시). 없음/이상 → {} (fail-open)."""
+    try:
+        st = LLM_MODEL_WEIGHTS_PATH.stat()
+        if _WEIGHTS_CACHE["data"] is not None and _WEIGHTS_CACHE["mtime"] == st.st_mtime:
+            return _WEIGHTS_CACHE["data"]
+        d = json.loads(LLM_MODEL_WEIGHTS_PATH.read_text(encoding="utf-8"))
+        prov = d.get("providers") if isinstance(d, dict) else None
+        prov = prov if isinstance(prov, dict) else {}
+        _WEIGHTS_CACHE.update(mtime=st.st_mtime, data=prov)
+        return prov
+    except Exception:
+        return {}
+
+
+def _weight_of(eid):
+    """(가중치, 강등여부) — 미등재는 중립 0.5(뒤로 밀지 않음). 저가중치·최근1일 전패만 강등."""
+    try:
+        rec = _model_weights_providers().get(str(eid))
+        if not isinstance(rec, dict):
+            return 0.5, False
+        try:
+            w = float(rec.get("weight"))
+        except (TypeError, ValueError):
+            w = 0.5
+        c1 = rec.get("calls1")
+        o1 = rec.get("ok1")
+        recent_all_fail = (isinstance(c1, int) and not isinstance(c1, bool) and c1 >= WEIGHTS_DEMOTE_RECENT_CALLS
+                           and isinstance(o1, int) and not isinstance(o1, bool) and o1 == 0)
+        return w, bool(w < WEIGHTS_DEMOTE_FLOOR or recent_all_fail)
+    except Exception:
+        return 0.5, False
+
+
+def weights_ordered_steps(steps) -> list:
+    """체인 순서를 성적 가중치로 정렬(검증된 레인 먼저 · 강등 레인 뒤) — 주력/예비(gemini) 경계는 유지."""
+    try:
+        if not weights_feedback_enabled() or not steps:
+            return list(steps)
+        if not _model_weights_providers():
+            return list(steps)
+
+        def _k(s):   # sorted(key=) 는 원소 하나를 받는다 — 안정 정렬이라 동률은 기존 순서 그대로
+            eid = _step_eid(s)
+            grp = 1 if eid in ("gemini", "gemini_2") else 0
+            w, dem = _weight_of(eid)
+            return (grp, 1 if dem else 0, -round(w, 4))
+        return sorted(list(steps), key=_k)
+    except Exception:
+        return list(steps)
+
+
+def weights_demote_last(steps) -> list:
+    """강등(저가중치·최근 연속 실패) 레인만 맨 뒤로 옮긴다(나머지 순서 그대로 · fail-open)."""
+    try:
+        if not weights_feedback_enabled() or not steps or not _model_weights_providers():
+            return list(steps)
+        keep, back = [], []
+        for s in steps:
+            (back if _weight_of(_step_eid(s))[1] else keep).append(s)
+        return keep + back
+    except Exception:
+        return list(steps)
+
+
+def weights_healthy_span(steps) -> int:
+    """회전 시작을 검증된 선두 레인 안에서만 돌리기 위한 폭 — 선두의 비강등 레인 수(최소 1 · 강등 없으면 전체)."""
+    try:
+        n = len(steps)
+        if not n or not weights_feedback_enabled() or not _model_weights_providers():
+            return max(1, n)
+        span = 0
+        for s in steps:
+            if _weight_of(_step_eid(s))[1]:
+                break
+            span += 1
+        return n if span >= n else max(1, span)
+    except Exception:
+        return max(1, len(steps or []))
 
 
 def _rr_next_index(n: int) -> int:
@@ -3341,6 +3451,7 @@ def _d10_rr(prompt: str, max_tokens: int = 800, timeout: int = 45,
     _steps = order_steps_by_circuit(_steps)   # 생존 레인 우선 (FREE_LLM_CIRCUIT_V1=0 이면 그대로)
     _steps = _without_locked_steps(_steps)    # 261227 ROUTER_LIMIT_LOCK_V1: 한도 잠금 엔드포인트 건너뛰기
     _steps = rr_pool_steps(_steps)            # 261228 COMBO1: 살아있는 예비(gemini) 회전 풀 합류(FREE_LLM_RR_SPREAD_V1=0 롤백)
+    _steps = weights_demote_last(_steps)      # 270101 배선③: 저가중치·최근 전패 레인은 회전 뒤로(나머지 순서 보존)
     provider_cooling = False
     attempted = set()
     n = len(_steps)
@@ -3353,7 +3464,7 @@ def _d10_rr(prompt: str, max_tokens: int = 800, timeout: int = 45,
                 start = i
                 break
     if start is None:
-        start = _rr_next_index(n)             # 261228 COMBO1: 영속 회전 인덱스(FREE_LLM_RR_PERSIST_V1=0 롤백)
+        start = _rr_next_index(weights_healthy_span(_steps))  # 270101 배선③: 검증된 선두 레인 안에서만 회전(강등 레인부터 시작 0)
     else:
         with RR_LOCK:
             RR_STATE["idx"] = (start + 1) % n
@@ -3405,7 +3516,7 @@ def _d10_rr(prompt: str, max_tokens: int = 800, timeout: int = 45,
         # 261228: 예비 체인도 1차 체인과 같은 생존·한도 정렬(order_steps_by_circuit)을 경유한다.
         #   EXTRA5_PROXY_RANK_V1(기본 ON)이면 select_route 1순위가 예비 체인에도 적용되고, 0 이면 회로·잠금 정렬만 탄다.
         #   261228 SLOT3: backup_steps_now() — 기본 ON 이면 죽은 gemini_2 제외(롤백 0 이면 종전 목록).
-        _backup_steps = _without_locked_steps(order_steps_by_circuit(backup_steps_now()))
+        _backup_steps = weights_ordered_steps(_without_locked_steps(order_steps_by_circuit(backup_steps_now())))   # 270101 배선③
         out = _run_steps(_backup_steps)
     if not out and provider_cooling and "gemini" not in attempted:
         # A skipped primary can leave a bounded RR slice with no runnable lane.
@@ -3466,12 +3577,62 @@ _EXPLAIN_STEPS = (_with_backup_steps(router_primary_steps()) if cfnv_first_enabl
                   else _EXPLAIN_STEPS_LEGACY)
 
 
+
+def _zt680_neon_path():
+    _neon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "neon_live_c")
+    if _neon not in sys.path:
+        sys.path.insert(0, _neon)
+
+
+def _z06_extractive(text, lines=3):
+    """261231-680 z06: 짧은 글 0토큰 발췌 요약. ZERO_EXTRACTIVE_SUMMARIZE_V1=0/ENV=0/장문/예외면 None -> 기존 LLM 체인."""
+    try:
+        _zt680_neon_path()
+        from zero_token_replacements.z06_short_extractive_summarizer import extractive_summarize_zero_token
+        return extractive_summarize_zero_token(text, lines=lines)
+    except Exception:
+        return None
+
+
+def _p05_prefilter(prompt, caller="explain_wrong_item"):
+    """261231-680 p05: 빈값 차단·중복 재사용·긴 프롬프트 압축. PREFILTER_UNIVERSAL_LLM_V1=0/ENV=0이면 통과, 예외면 None."""
+    try:
+        _zt680_neon_path()
+        from pre_filter_hooks.p05_universal_llm_prefilter import prefilter_llm_call
+        return prefilter_llm_call(prompt, caller=caller)
+    except Exception:
+        return None
+
+
+def _p05_record(fingerprint, response):
+    try:
+        if fingerprint and response:
+            _zt680_neon_path()
+            from pre_filter_hooks.p05_universal_llm_prefilter import _DEFAULT_FILTER
+            _DEFAULT_FILTER.record_response(fingerprint, response)
+    except Exception:
+        pass
+
+
+def _z05_passive_probe():
+    """261231-680 z05: 로컬 /health 수동 측정. ZERO_PASSIVE_PROBE_V1=0/ENV=0/예외면 None -> 기존 실호출 측정."""
+    try:
+        _zt680_neon_path()
+        from zero_token_replacements.z05_passive_endpoint_health import passive_probe_endpoints_zero_token
+        return passive_probe_endpoints_zero_token()
+    except Exception:
+        return None
+
+
 def summarize_3lines(text: str, public_data: bool = False, ticket_id=None, *,
                      l6_packets=None, l6_binding=None) -> str:
     """핵심 3줄 요약. Cloudflare → NVIDIA → Gemini 순서로 자동 우회(261227).
 
     public_data=True 이면 공개망(OVHcloud)까지 마지막 후보로 쓴다.
     """
+    _z = _z06_extractive(text, 3)
+    if _z is not None:
+        return _z
     steps = _summary_steps_now(public_data)
     messages = [
         {"role": "system", "content": "핵심만 쉬운 한글 3줄로 요약하라."},
@@ -3495,6 +3656,9 @@ def summarize_short(text: str, lines: int = 2, public_data: bool = False, timeou
     실패 시 빈 문자열을 돌려준다(호출자가 규칙 기반 요약으로 폴백).
     """
     n = max(1, min(int(lines or 2), 3))
+    _z = _z06_extractive(text, n)
+    if _z is not None:
+        return _z
     steps = list(_summary_steps_now(public_data))
     if not any(str(st[0]) == "gemini" for st in steps):
         steps.append(("gemini", "gemini-3.5-flash-lite"))
@@ -3514,8 +3678,14 @@ def explain_wrong_item(question: str, wrong_ans: str = "", ticket_id=None, *,
         f"문제/개념: {question}\n오답/헷갈린점: {wrong_ans}\n"
         "핵심 원인을 쉬운 한글 1~2줄로 설명해 줘."
     )
-    out, _meta = _chain_call(_explain_steps_now(), [{"role": "user", "content": prompt[:1500]}], 250, False,
+    _pf = _p05_prefilter(prompt, caller="explain_wrong_item")
+    if _pf is not None and not _pf.get("allow_llm", True):
+        return str(_pf.get("cached_response") or "")
+    _prompt = str(_pf.get("prompt") or prompt) if _pf else prompt
+    out, _meta = _chain_call(_explain_steps_now(), [{"role": "user", "content": _prompt[:1500]}], 250, False,
                              timeout=8, ticket_id=ticket_id, l6_packets=l6_packets, l6_binding=l6_binding)
+    if _pf:
+        _p05_record(_pf.get("fingerprint"), out)
     return out
 
 
@@ -3937,6 +4107,9 @@ def probe_free_endpoints(timeout: int = 12) -> list:
     - 전체 예산 55초(추론 모델 nvidia 는 최대 20초)를 넘으면 남은 것은 건너뛴다.
       (timer-hub daily 가 180초 상한이므로 리포트가 상한에 걸리지 않게 한다)
     """
+    _passive = _z05_passive_probe()
+    if _passive is not None:
+        return _passive
     table, order = _endpoint_table(force=True)
     results = []
     deadline = time.time() + 55.0

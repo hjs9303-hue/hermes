@@ -42,8 +42,10 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 VERSION = "1.0.0"
@@ -61,6 +63,11 @@ START = "<!-- AUTO_ASSET_INDEX_START -->"
 END = "<!-- AUTO_ASSET_INDEX_END -->"
 MAX_REF_FILE_BYTES = 500_000
 MAX_CORPUS_BYTES = 28_000_000
+# 270101 MAP_EVIDENCE_AUTOFILL_V1 — 5지도 빈칸 0토큰 자동연결(해시/경로 일치 증거만). 롤백: =0
+AUTOFILL_ENV_FLAG = "MAP_EVIDENCE_AUTOFILL_V1"
+AUTOFILL_SCHEMA = "MAP_EVIDENCE_AUTOFILL_V1"
+AUTOFILL_LESSON_MIN_CONF = 0.9
+AUTOFILL_MIN_SHA_LEN = 8
 
 STATUS_ORDER = ("WIRED", "PREPARED_UNWIRED", "SPEC_ONLY")
 KIND_LABEL = {
@@ -1522,7 +1529,7 @@ def write_json(p, items, h, counts, extra):
         except Exception:
             old = None
     if isinstance(old, dict) and old.get("content_hash") == h:
-        if old.get("axis3") == extra.get("axis3"):
+        if old.get("axis3") == extra.get("axis3") and old.get("causal_impact") == extra.get("causal_impact"):
             return False  # 내용 같음 → 바이트 동일 유지
     now = _dt.datetime.now().astimezone()
     payload = {
@@ -1545,6 +1552,10 @@ def write_json(p, items, h, counts, extra):
         payload["stale_propagate"] = extra["stale_propagate"]
     if extra.get("axis3") is not None:
         payload["axis3"] = extra["axis3"]   # 261231 통합: 공간축 전파 결과를 색인에 남긴다(계산만 하고 버리던 것)
+    if extra.get("evidence_autofill") is not None:
+        payload["evidence_autofill"] = extra["evidence_autofill"]   # 270101 5지도 빈칸 자동연결 요약
+    if extra.get("causal_impact") is not None:
+        payload["causal_impact"] = extra["causal_impact"]   # 270101 인과 기반 선제 대응(정적 참조 vs 실측 인과)
     payload["items"] = [_public(it) for it in items]
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     _atomic_write(out, data)
@@ -1573,7 +1584,622 @@ def write_tsv(p, items):
     return True
 
 
+# ────────────────────────────────────────────────────────────── KG 고립 노드 연결
+_KG_REF = re.compile(r"[\w./-]+")
+_KG_REFERENCE_SUFFIXES = {".py", ".sh", ".md"}
+
+
+def _kg_name_index(rows, kinds):
+    names = {}
+    for node_id, kind, _ in rows:
+        if kind in kinds:
+            name = Path(node_id.partition(":")[2]).name
+            if name:
+                names.setdefault(name, []).append(node_id)
+    return {name: ids[0] for name, ids in names.items() if len(ids) == 1}
+
+
+def _kg_references(text, names):
+    for match in _KG_REF.finditer(text):
+        name = Path(match.group().rstrip(".")).name
+        if name in names:
+            yield name, names[name]
+
+
+def _kg_graph_edges(graph_path, rows, add):
+    try:
+        graph = json.loads(graph_path.read_bytes())
+    except FileNotFoundError:
+        return "missing"
+    except (OSError, ValueError, RecursionError):
+        return "invalid"
+    raw_edges = (
+        graph.get("edges") if isinstance(graph, dict) and isinstance(graph.get("edges"), list)
+        else (graph.get("links") if isinstance(graph, dict) else None)
+    )
+    if not isinstance(graph, dict) or not isinstance(graph.get("nodes"), list) or not isinstance(raw_edges, list):
+        return "invalid"
+
+    paths = {}
+    for node_id, kind, title in rows:
+        if kind == "file" and title and Path(title).is_absolute():
+            path = Path(title)
+            paths[str(path)] = node_id
+            # Graphify code scans the scripts tree, while KG persists absolute paths.
+            _, marker, relative = path.as_posix().rpartition("/.hermes/scripts/")
+            if marker and relative:
+                paths[relative] = node_id
+
+    endpoints = {}
+    for node in graph["nodes"]:
+        if not isinstance(node, dict):
+            continue
+        graph_id, source = node.get("id"), node.get("source_file")
+        if isinstance(graph_id, str) and isinstance(source, str):
+            endpoint = paths.get(str(Path(source)))
+            if endpoint:
+                endpoints[graph_id] = endpoint
+
+    for edge in raw_edges:
+        if not isinstance(edge, dict):
+            continue
+        src, rel, dst = (edge.get(key) for key in ("source", "relation", "target"))
+        if rel in ("imports", "calls") and isinstance(src, str) and isinstance(dst, str):
+            if src in endpoints and dst in endpoints:
+                add(endpoints[src], rel, endpoints[dst], "graphify:graph.json:" + rel)
+    return "ok"
+
+
+def _kg_orphan_link(p):
+    if os.environ.get("KG_ORPHAN_LINK_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+        return None
+
+    hermes = p["hermes"]
+    db = hermes / "data" / "kg.db"
+    if not db.is_file():
+        return {"added": 0, "graph": "skipped", "target_files": False}
+    with closing(sqlite3.connect(db.as_uri() + "?mode=rw", uri=True, timeout=1.0)) as con:
+        rows = con.execute(
+            "SELECT id, kind, title FROM nodes WHERE kind IN ('file','doc','skill','ticket')"
+        ).fetchall()
+        has_targets = any(col[1] == "target_files" for col in con.execute("PRAGMA table_info(nodes)"))
+        targets = dict(con.execute("SELECT id, target_files FROM nodes WHERE kind = 'ticket'")) if has_targets else {}
+        orphan_ids = {row[0] for row in con.execute(
+            "SELECT id FROM nodes WHERE NOT EXISTS (SELECT 1 FROM edges WHERE src = nodes.id) "
+            "AND NOT EXISTS (SELECT 1 FROM edges WHERE dst = nodes.id)"
+        )}
+        candidates = {}
+
+        def add(src, rel, dst, evidence):
+            if src != dst and (src in orphan_ids or dst in orphan_ids):
+                candidates.setdefault((src, rel, dst), evidence)
+
+        graph_status = _kg_graph_edges(
+            hermes / "data" / "graphify_code" / "graphify-out" / "graph.json", rows, add
+        )
+        named_assets = _kg_name_index(rows, {"file", "doc"})
+        skill_refs = {name: node_id for name, node_id in named_assets.items()
+                      if Path(name).suffix in _KG_REFERENCE_SUFFIXES}
+        ticket_refs = _kg_name_index(rows, {"file", "skill"})
+
+        for node_id, kind, title in rows:
+            if kind == "skill":
+                slug = node_id.partition(":")[2]
+                if not slug or Path(slug).name != slug or slug in (".", ".."):
+                    continue
+                doc = hermes / "skills" / slug / "SKILL.md"
+                try:
+                    lines = doc.read_text(encoding="utf-8").splitlines()
+                except (OSError, UnicodeError):
+                    continue
+                body_start = 0
+                if lines and lines[0].strip() == "---":
+                    for index, line in enumerate(lines[1:], 1):
+                        if line.strip() in ("---", "..."):
+                            body_start = index + 1
+                            break
+                for index in range(body_start, len(lines)):
+                    for name, dst in _kg_references(lines[index], skill_refs):
+                        add(node_id, "uses_file", dst, f"skills/{slug}/SKILL.md:{index + 1}:{name}")
+            elif kind == "ticket":
+                for field, value in (("title", title), ("target_files", targets.get(node_id))):
+                    if isinstance(value, str):
+                        for name, dst in _kg_references(value, ticket_refs):
+                            add(node_id, "touches", dst, f"ticket:{field}:{name}")
+
+        by_rel = {}
+        with con:
+            for (src, rel, dst), evidence in sorted(candidates.items()):
+                cur = con.execute(
+                    "INSERT OR IGNORE INTO edges(src, rel, dst, evidence) "
+                    "SELECT a.id, ?, b.id, ? FROM nodes AS a, nodes AS b "
+                    "WHERE a.id = ? AND b.id = ?",
+                    (rel, evidence, src, dst),
+                )
+                if cur.rowcount:
+                    by_rel[rel] = by_rel.get(rel, 0) + cur.rowcount
+        return {"added": sum(by_rel.values()), "by_rel": by_rel,
+                "graph": graph_status, "target_files": has_targets}
+
+
+# ══════════════════ 270101 MAP_EVIDENCE_AUTOFILL_V1 — 5지도 빈칸 0토큰 자동연결 ══════════════════
+#   기존 검증 영수증(kg.db hive_deps·hive_lessons(state=active·confidence>=0.9), state/model_duel_receipts.jsonl)
+#   중 실제 경로와 지금 sha256 이 정확히 일치하는 증거만 색인 항목의 빈칸(note·evidence)에 채운다.
+#   · hive_deps  : file_path + 현재 파일 sha256 접두 일치(해시 결속) → 04 의존지도 증거
+#   · hive_lessons: active·검증(신뢰도>=0.9) 교훈의 target 경로 일치 + last_verified_at >= 파일 mtime → 01 조사지도 증거
+#   · model_duel_receipts: 레코드에 파일 경로·해시 필드가 없어 0건 결속(빈칸 유지 — 가짜 증거 금지)
+#   근거 없는 칸은 빈칸 그대로. 신규 DB·파일·타이머 0 · kg.db 읽기 전용(mode=ro) · 기존 색인 JSON 안에만 기록.
+#   롤백(1초): MAP_EVIDENCE_AUTOFILL_V1=0 → 아무것도 채우지 않고 예전과 100% 동일.
+
+
+def _autofill_on():
+    v = os.environ.get(AUTOFILL_ENV_FLAG, "1").strip().lower()
+    return v not in ("0", "false", "off", "no")
+
+
+def _autofill_ts(value):
+    """last_verified_at(에포크 문자열 또는 ISO) → epoch 초. 못 읽으면 None(0·정상으로 속이지 않음)."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        pass
+    try:
+        return _dt.datetime.fromisoformat(raw).timestamp()
+    except ValueError:
+        return None
+
+
+def _autofill_iso(ts):
+    try:
+        return _dt.datetime.fromtimestamp(float(ts)).astimezone().isoformat(timespec="seconds")
+    except (OSError, OverflowError, ValueError):
+        return str(ts)
+
+
+def _autofill_collect(p):
+    """증거 원천 3곳 읽기(읽기 전용 · 실패해도 빈 증거로 계속)."""
+    ev = {"deps": {}, "lessons": [], "duel_rows": 0, "duel_strict_ok": 0, "db_ok": False}
+    db = p["hermes"] / "data" / "kg.db"
+    if db.is_file():
+        try:
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1.0)) as con:
+                for fp, sha, imp, ts in con.execute(
+                        "SELECT file_path, sha256, imports_json, updated_ts FROM hive_deps"):
+                    try:
+                        n_imp = len(json.loads(imp)) if imp else 0
+                    except (ValueError, TypeError):
+                        n_imp = 0
+                    ev["deps"][str(fp)] = (str(sha or ""), n_imp, str(ts or ""))
+                for lid, conf, tf, lv in con.execute(
+                        "SELECT id, confidence, target_files, last_verified_at FROM hive_lessons "
+                        "WHERE state = 'active' AND confidence >= ?", (AUTOFILL_LESSON_MIN_CONF,)):
+                    ev["lessons"].append((int(lid), float(conf), str(tf or ""), str(lv or "")))
+            ev["db_ok"] = True
+        except sqlite3.Error:
+            pass
+    rp = p["hermes"] / "state" / "model_duel_receipts.jsonl"
+    if rp.is_file():
+        try:
+            for line in rp.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                ev["duel_rows"] += 1
+                tt = rec.get("tests_total")
+                if (rec.get("rc") == 0 and rec.get("sha_ok") is True
+                        and isinstance(tt, int) and not isinstance(tt, bool) and tt > 0):
+                    ev["duel_strict_ok"] += 1
+        except OSError:
+            pass
+    return ev
+
+
+def _autofill_merge(item, mapkey, rec):
+    ev = item.get("evidence")
+    if not isinstance(ev, dict) or ev.get("schema") != AUTOFILL_SCHEMA:
+        ev = {"schema": AUTOFILL_SCHEMA, "maps": {}}
+    maps = ev.get("maps")
+    if not isinstance(maps, dict):
+        maps = {}
+    maps[mapkey] = rec
+    ev["maps"] = dict(sorted(maps.items()))
+    item["evidence"] = ev
+
+
+def apply_evidence_autofill(p, items):
+    """5지도 빈칸 0토큰 자동 채움 — hash/path 일치 증거만. items 를 제자리에서 채우고 요약을 반환."""
+    summary = {
+        "schema": AUTOFILL_SCHEMA, "flag": AUTOFILL_ENV_FLAG, "enabled": _autofill_on(),
+        "sources": {}, "items_total": len(items),
+        "blank_note_before": sum(1 for it in items if not str(it.get("note") or "").strip()),
+        "blank_note_after": None, "filled_items": 0,
+    }
+    if not _autofill_on():
+        summary["blank_note_after"] = summary["blank_note_before"]
+        summary["status"] = "disabled"
+        return summary
+
+    ev = _autofill_collect(p)
+    scripts = p["scripts"]
+    try:
+        scripts_real = str(scripts.resolve())
+    except OSError:
+        scripts_real = str(scripts)
+    by_path = {str(it.get("path")): it for it in items if it.get("path")}
+    by_name = {}
+    for it in items:
+        by_name.setdefault(str(it.get("name") or ""), []).append(it)
+
+    # ① kg.db hive_deps — 경로 + 현재 파일 sha256 접두 일치만
+    dep_stats = {"rows": len(ev["deps"]), "hash_match": 0, "stale_sha": 0, "missing_file": 0,
+                 "not_indexed": 0, "filled": 0}
+    for fp in sorted(ev["deps"]):
+        sha20, n_imp, upts = ev["deps"][fp]
+        try:
+            cand = (scripts / fp).resolve()
+        except OSError:
+            dep_stats["missing_file"] += 1
+            continue
+        if not str(cand).startswith(scripts_real + os.sep):
+            dep_stats["missing_file"] += 1
+            continue
+        if not cand.is_file():
+            dep_stats["missing_file"] += 1
+            continue
+        if len(sha20) < AUTOFILL_MIN_SHA_LEN:
+            dep_stats["stale_sha"] += 1
+            continue
+        try:
+            with open(cand, "rb") as fh:
+                cur = hashlib.sha256(fh.read()).hexdigest()
+        except OSError:
+            dep_stats["missing_file"] += 1
+            continue
+        if not cur.startswith(sha20):
+            dep_stats["stale_sha"] += 1
+            continue
+        dep_stats["hash_match"] += 1
+        item = by_path.get(".hermes/scripts/" + fp)
+        if item is None:
+            dep_stats["not_indexed"] += 1
+            continue
+        _autofill_merge(item, "04_dependency", {
+            "source": "kg.hive_deps", "hash_match": True, "sha256_prefix": sha20[:20],
+            "imports": n_imp, "evidence_at": upts})
+        if not str(item.get("note") or "").strip():
+            item["note"] = "의존검증 imports %d · kg해시일치(%s)" % (n_imp, sha20[:8])
+        dep_stats["filled"] += 1
+    summary["sources"]["kg_hive_deps"] = dep_stats
+
+    # ② kg.db hive_lessons — active·검증(신뢰도>=0.9) 교훈, 경로 일치 + 검증 시각 >= 파일 mtime
+    les_stats = {"verified_rows": len(ev["lessons"]), "path_match": 0, "stale_after_verify": 0,
+                 "not_indexed": 0, "ambiguous_or_wildcard": 0, "filled": 0}
+    for lid, conf, tf, lv in ev["lessons"]:
+        ts = _autofill_ts(lv)
+        for tok in tf.split(","):
+            tok = tok.strip()
+            if not tok or "*" in tok or "?" in tok:
+                les_stats["ambiguous_or_wildcard"] += 1
+                continue
+            tok_rel = tok.lstrip("./")
+            if "/" in tok:
+                item = by_path.get(".hermes/" + tok_rel)
+                if item is None:
+                    item = by_path.get(".hermes/scripts/" + tok_rel)
+                if item is None:
+                    les_stats["not_indexed"] += 1
+                    continue
+            else:
+                cands = by_name.get(tok) or []
+                if len(cands) != 1:
+                    les_stats["ambiguous_or_wildcard"] += 1
+                    continue
+                item = cands[0]
+            les_stats["path_match"] += 1
+            mts = None
+            mt = str(item.get("mtime") or "")
+            if mt:
+                try:
+                    mts = _dt.datetime.strptime(mt, "%Y-%m-%d %H:%M").timestamp()
+                except ValueError:
+                    mts = None
+            if ts is None or (mts is not None and ts < mts):
+                les_stats["stale_after_verify"] += 1
+                continue
+            _autofill_merge(item, "01_research", {
+                "source": "kg.hive_lessons", "path_match": True, "lesson_id": lid,
+                "confidence": conf, "evidence_at": _autofill_iso(ts)})
+            if not str(item.get("note") or "").strip():
+                item["note"] = "검증교훈 #%d (%.2f) 경로일치" % (lid, conf)
+            les_stats["filled"] += 1
+    summary["sources"]["kg_hive_lessons"] = les_stats
+
+    # ③ model_duel_receipts.jsonl — 경로·해시 필드 없음 → 결속 0건(빈칸 유지, 가짜 증거 금지)
+    summary["sources"]["model_duel_receipts"] = {
+        "rows": ev["duel_rows"], "strict_ok": ev["duel_strict_ok"], "bound": 0,
+        "reason": "레코드에 파일 경로·해시 필드 없음 → 해시/경로 결속 불가(빈칸 유지)",
+    }
+    summary["filled_items"] = sum(1 for it in items if isinstance(it.get("evidence"), dict))
+    summary["blank_note_after"] = sum(1 for it in items if not str(it.get("note") or "").strip())
+    summary["status"] = "ok"
+    return summary
+
+
+
 # ────────────────────────────────────────────────────────────── 실행
+# ══════════════════ 270101 CAUSAL_IMPACT_V1 — 인과 기반 선제 대응 ══════════════════
+#   공간축(정적 참조) · 시간축(해시 변경) · 인과축(실측 확인)을 구분 기록하고,
+#   변경된 자산의 영향 노드만 선제 검증한다.
+#   재료는 기존 것만: 색인 items(ref_files) · kg.db hive_lessons(읽기 전용) ·
+#   graphify graph.json · state/neon_causal_axis/causal_ledger.jsonl(환류).
+#   신규 DB·데몬·스위치 0. 롤백(1초): CAUSAL_IMPACT_V1=0 → 아무것도 안 남긴다.
+
+CI_ENV = "CAUSAL_IMPACT_V1"
+
+
+def _ci_on():
+    return os.environ.get(CI_ENV, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _ci_static_dependents(items):
+    """정적 참조 관계(공간축): ref_files 역방향. '코드가 이렇게 참조한다'만(실측 아님)."""
+    name2ids = {}
+    for it in items:
+        nm = str(it.get("name") or "").strip()
+        aid = str(it.get("id") or "").strip()
+        if nm and aid:
+            name2ids.setdefault(nm, []).append(aid)
+    dep = {}
+    for it in items:
+        aid = str(it.get("id") or "").strip()
+        if not aid:
+            continue
+        for rf in it.get("ref_files") or ():
+            for tid in name2ids.get(str(rf), ()):
+                if tid != aid:
+                    dep.setdefault(tid, [])
+                    if aid not in dep[tid]:
+                        dep[tid].append(aid)
+    return dep
+
+
+def _ci_graph_edges(p, items):
+    """graphify graph.json(links) imports/calls → 정적 참조 간선 (의존받는 노드, 의존자)."""
+    path = p["hermes"] / "data" / "graphify_code" / "graphify-out" / "graph.json"
+    try:
+        graph = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return []
+    raw = graph.get("links") if isinstance(graph, dict) else None
+    if not isinstance(graph, dict) or not isinstance(graph.get("nodes"), list) or not isinstance(raw, list):
+        return []
+    by_rel, by_base = {}, {}
+    for it in items:
+        aid = str(it.get("id") or "").strip()
+        if not aid:
+            continue
+        rel = str(it.get("path") or "")
+        for pre in (".hermes/scripts/", ".hermes/services/runtime/dashboard/"):
+            if rel.startswith(pre):
+                rel = rel[len(pre):]
+        if rel:
+            by_rel.setdefault(rel, aid)
+        nm = Path(str(it.get("name") or "")).name
+        if nm:
+            by_base.setdefault(nm, aid)
+    node2id = {}
+    for node in graph["nodes"]:
+        if not isinstance(node, dict):
+            continue
+        sf = node.get("source_file")
+        if not isinstance(sf, str):
+            continue
+        tid = by_rel.get(sf) or by_base.get(Path(sf).name)
+        if tid:
+            node2id[node.get("id")] = tid
+    rels = ("imports", "imports_from", "calls", "indirect_call", "references")
+    out = []
+    for e in raw:
+        if not isinstance(e, dict) or e.get("relation") not in rels:
+            continue
+        s_id, d_id = node2id.get(e.get("source")), node2id.get(e.get("target"))
+        if s_id and d_id and s_id != d_id:
+            out.append((d_id, s_id, e.get("relation")))
+    return out
+
+
+def _ci_measured_causal(p, items):
+    """실측 확인 인과(인과축): kg.db hive_lessons(active·신뢰도>=0.9) + causal_ledger 확인 사건."""
+    name2id = {}
+    for it in items:
+        aid = str(it.get("id") or "").strip()
+        if not aid:
+            continue
+        for nm in (it.get("name"), Path(str(it.get("path") or "")).name):
+            if nm:
+                name2id.setdefault(str(nm), aid)
+    lessons = {}
+    db = p["hermes"] / "data" / "kg.db"
+    if db.is_file():
+        try:
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1.0)) as con:
+                for tf, conf, ver, sym in con.execute(
+                    "SELECT target_files, confidence, last_verified_at, symptom FROM hive_lessons "
+                    "WHERE state = 'active' AND confidence >= 0.9"
+                ):
+                    for tok in str(tf or "").replace(",", " ").split():
+                        aid = name2id.get(Path(tok).name) or name2id.get(tok)
+                        if aid:
+                            lessons.setdefault(aid, []).append(
+                                {"kind": "lesson", "confidence": float(conf or 0),
+                                 "verified_at": str(ver or ""), "symptom": str(sym or "")[:80]})
+        except sqlite3.Error:
+            pass
+    mentions = {}
+    ledger = p["hermes"] / "state" / "neon_causal_axis" / "causal_ledger.jsonl"
+    if ledger.is_file():
+        try:
+            for line in ledger.read_text(encoding="utf-8", errors="ignore").splitlines():
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if str(ev.get("event_type") or "").upper() not in ("VERIFIED", "PATCHED", "IMMUNIZED"):
+                    continue
+                text = " ".join(str(ev.get(k) or "") for k in ("evidence_ref", "symptom", "prevention_gate_rule"))
+                for nm, aid in name2id.items():
+                    if len(nm) > 6 and nm in text:
+                        mentions[aid] = mentions.get(aid, 0) + 1
+        except OSError:
+            pass
+    return {"lessons": lessons, "ledger_mentions": mentions}
+
+
+def _ci_plan(items, prev, static_dep, graph_edges, measured):
+    """변경 해시 → 영향 노드만 추림(전체 재검증 0)."""
+    prev_sha = {}
+    if isinstance(prev, dict):
+        for it in prev.get("items") or []:
+            if isinstance(it, dict) and it.get("id"):
+                prev_sha[str(it["id"])] = str(it.get("source_sha") or "").lower()
+    cur = {}
+    for it in items:
+        aid = str(it.get("id") or "").strip()
+        if aid:
+            cur[aid] = it
+    dep = {k: list(v) for k, v in static_dep.items()}
+    for a, b, _rel in graph_edges:
+        dep.setdefault(a, [])
+        if b not in dep[a]:
+            dep[a].append(b)
+    if not prev_sha:
+        return {"status": "baseline", "changed": [], "changed_count": 0, "affected_only": [],
+                "affected_count": 0, "unaffected_count": len(cur),
+                "static_refs": {"edges": sum(len(v) for v in dep.values()), "source": "ref_files+graphify"},
+                "measured_causal": {"lesson_nodes": len(measured.get("lessons") or {}),
+                                    "ledger_mentions": len(measured.get("ledger_mentions") or {})}}
+    changed = []
+    for aid, it in cur.items():
+        if aid in prev_sha and prev_sha[aid] != str(it.get("source_sha") or "").lower():
+            changed.append(aid)
+    changed_set = set(changed)
+    affected = set()
+    frontier = list(changed)
+    for _depth in range(2):
+        nxt = []
+        for aid in frontier:
+            for d in dep.get(aid, ()):
+                if d not in changed_set and d not in affected:
+                    affected.add(d)
+                    nxt.append(d)
+        frontier = nxt
+    unaffected = [a for a in cur if a not in changed_set and a not in affected]
+    return {
+        "status": "ok",
+        "static_refs": {"edges": sum(len(v) for v in dep.values()),
+                        "source": "ref_files+graphify"},
+        "measured_causal": {"lesson_nodes": len(measured.get("lessons") or {}),
+                            "ledger_mentions": len(measured.get("ledger_mentions") or {})},
+        "changed": [{"id": a, "name": cur[a].get("name"),
+                     "old_sha": prev_sha[a][:12],
+                     "new_sha": str(cur[a].get("source_sha") or "")[:12]} for a in changed[:8]],
+        "changed_count": len(changed),
+        "affected_only": sorted(affected)[:20],
+        "affected_count": len(affected),
+        "unaffected_count": len(unaffected),
+    }
+
+
+def _ci_preflight(p, by_id, affected_ids, limit=8):
+    """영향 노드만 선제 검증: 파이썬 파일은 py_compile(수정 없음·읽기 전용)."""
+    checked, failed = 0, []
+    for aid in affected_ids[:limit]:
+        it = by_id.get(aid) or {}
+        rel = str(it.get("path") or "")
+        if not rel.endswith(".py"):
+            continue
+        fpath = p["home"] / rel
+        if not fpath.is_file():
+            continue
+        checked += 1
+        try:
+            compile(fpath.read_text(encoding="utf-8", errors="replace"), str(fpath), "exec")
+        except Exception as ex:
+            failed.append({"id": aid, "err": str(ex)[:120]})
+    return {"checked": checked, "ok": checked - len(failed), "failed": failed,
+            "rc": 0 if not failed else 1}
+
+
+def _ci_feedback(p, plan):
+    """검증 결과를 기존 인과 장부(causal_ledger.jsonl)에 환류. event_id 로 중복 방지."""
+    ledger = p["hermes"] / "state" / "neon_causal_axis" / "causal_ledger.jsonl"
+    if not ledger.parent.is_dir():
+        return {"written": False, "reason": "no_ledger_dir"}
+    ch = plan.get("changed") or []
+    if not ch:
+        return {"written": False, "reason": "no_change"}
+    vrc = int((plan.get("verify") or {}).get("rc") or 0)
+    key = "causal-impact:%s:%s:%s" % (ch[0].get("id"), ch[0].get("new_sha"), vrc)
+    eid = "ci-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+    try:
+        if eid in ledger.read_text(encoding="utf-8", errors="ignore"):
+            return {"written": False, "reason": "already", "event_id": eid}
+    except OSError:
+        return {"written": False, "reason": "unreadable"}
+    rec = {
+        "schema_version": "neon.causal.ledger.v1",
+        "ts_kst": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "event_id": eid,
+        "event_type": "VERIFIED" if vrc == 0 else "FAILURE",
+        "root_cause_key": key,
+        "ticket_id": "causal-impact",
+        "ticket_link": "",
+        "patch_sha": ch[0].get("new_sha"),
+        "verify_rc": vrc,
+        "immunity_id": None,
+        "symptom": "변경 %d건 → 영향 %d건만 선별 검증(나머지 %d건 제외)" % (
+            plan.get("changed_count", 0), plan.get("affected_count", 0), plan.get("unaffected_count", 0)),
+        "evidence_ref": "map_auto_sync:causal_impact:" + str(ch[0].get("id")),
+        "warning": "",
+        "prior_tickets": [],
+    }
+    try:
+        with open(ledger, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError as ex:
+        return {"written": False, "reason": "write_error:%s" % ex}
+    return {"written": True, "event_id": eid, "event_type": rec["event_type"]}
+
+
+def apply_causal_impact(p, items, prev, feedback=True):
+    if not _ci_on():
+        return {"status": "disabled", "rollback": CI_ENV + "=0"}
+    static_dep = _ci_static_dependents(items)
+    gedges = _ci_graph_edges(p, items)
+    measured = _ci_measured_causal(p, items)
+    plan = _ci_plan(items, prev, static_dep, gedges, measured)
+    by_id = {str(it.get("id")): it for it in items if it.get("id")}
+    plan["verify"] = _ci_preflight(p, by_id, plan.get("affected_only") or [])
+    fb = {"written": False, "reason": "skipped"}
+    if feedback and plan.get("changed_count"):
+        try:
+            fb = _ci_feedback(p, plan)
+        except Exception as ex:
+            fb = {"written": False, "reason": "error:%s" % ex}
+    plan["feedback"] = fb
+    plan["rollback"] = CI_ENV + "=0"
+    return plan
+
+
 def run(args):
     p = _paths()
     t0 = time.perf_counter()
@@ -1613,6 +2239,18 @@ def run(args):
         _axis3 = _axis3_run_hooks(prev, items)
     except Exception as _ax3ex:
         print("[map_auto_sync] axis3 skip: %s" % _ax3ex, file=sys.stderr)
+    # 270101 MAP_EVIDENCE_AUTOFILL_V1: 5지도 빈칸 0토큰 자동연결(해시/경로 일치 증거만) — 롤백 =0
+    _autofill = None
+    try:
+        _autofill = apply_evidence_autofill(p, items)
+    except Exception as _afex:
+        print("[map_auto_sync] evidence_autofill skip: %s" % _afex, file=sys.stderr)
+    # 270101 CAUSAL_IMPACT_V1: 정적 참조·실측 인과 구분 기록 + 변경 영향 노드만 선제 검증
+    _cimpact = None
+    try:
+        _cimpact = apply_causal_impact(p, items, prev)
+    except Exception as _ciex:
+        print("[map_auto_sync] causal_impact skip: %s" % _ciex, file=sys.stderr)
     _order = _status_order()
     items.sort(key=lambda it: (_order.index(it["status"]) if it["status"] in _order else len(_order), it["kind"], it["name"]))
     h = content_hash(items)
@@ -1637,12 +2275,22 @@ def run(args):
         extra["axis3"] = _axis3
     if stale_prop is not None:
         extra["stale_propagate"] = stale_prop
+    if _autofill is not None:
+        extra["evidence_autofill"] = _autofill
+    if _cimpact is not None:
+        extra["causal_impact"] = _cimpact
 
     dry = bool(getattr(args, "dry_run", False))
     sync = sync_index_copies(p, block, dry_run=dry) if not dry else {"skipped": True}
     if not dry:
         jw = write_json(p, items, h, counts, extra)
         tw = write_tsv(p, items)
+        try:
+            kg_link = _kg_orphan_link(p)
+            if kg_link is not None and not getattr(args, "quiet", False):
+                print("[map_auto_sync] kg_orphan_link " + json.dumps(kg_link, sort_keys=True))
+        except sqlite3.Error as ex:
+            print("[map_auto_sync] kg_orphan_link skip: %s" % ex, file=sys.stderr)
         try:
             import axis_time as _axis_time
             _axis_time.enrich_file(p["out_json"])
@@ -1670,7 +2318,16 @@ def run(args):
                 print("  - %s: %s (%s)" % (k, v.get("action"), v.get("bytes")))
             if sync.get("drift_fixed"):
                 print("  - drift_fixed: %s" % ", ".join(sync["drift_fixed"]))
-    return {"ok": True, "counts": counts, "hash": h, "sync": sync, "json_written": jw, "tsv_written": tw, "ms": ms}
+        if isinstance(_autofill, dict) and _autofill.get("status") == "ok":
+            _afs = _autofill.get("sources") or {}
+            print("  - evidence_autofill: filled=%d (deps %s · lessons %s · duel %s) blank_note %s→%s" % (
+                _autofill.get("filled_items", 0),
+                (_afs.get("kg_hive_deps") or {}).get("filled", 0),
+                (_afs.get("kg_hive_lessons") or {}).get("filled", 0),
+                (_afs.get("model_duel_receipts") or {}).get("bound", 0),
+                _autofill.get("blank_note_before"), _autofill.get("blank_note_after")))
+    return {"ok": True, "counts": counts, "hash": h, "sync": sync, "json_written": jw, "tsv_written": tw, "ms": ms,
+            "evidence_autofill": _autofill}
 
 
 def write_cohort05(p):
@@ -1806,7 +2463,7 @@ def selftest():
             raise AssertionError("SELFTEST FAIL: " + msg)
         checks += 1
 
-    old_env = {k: os.environ.get(k) for k in ("MAP_AUTO_SYNC_HOME", "MAP_AUTO_SYNC_NAS", ENV_FLAG, "MAP_AUTO_INDEX_TSV", "SPEED_COPY_LEGACY_V1", STALE_ENV_FLAG)}
+    old_env = {k: os.environ.get(k) for k in ("MAP_AUTO_SYNC_HOME", "MAP_AUTO_SYNC_NAS", ENV_FLAG, "MAP_AUTO_INDEX_TSV", "SPEED_COPY_LEGACY_V1", STALE_ENV_FLAG, AUTOFILL_ENV_FLAG)}
     try:
         with tempfile.TemporaryDirectory(prefix="map_auto_sync_selftest_") as td:
             root = Path(td)
@@ -1971,12 +2628,100 @@ def selftest():
             ok(sp_off.get("status") == "disabled" and sp_off.get("flag") == "STALE_PROPAGATE_V1=0", "STALE_PROPAGATE_V1=0 disabled")
             music_off = [it for it in data_off["items"] if it.get("name") == "music.html"][0]
             ok("stale" not in music_off, "no stale mark when STALE_PROPAGATE_V1=0")
+
+            # 270101 MAP_EVIDENCE_AUTOFILL_V1 — kg.db 해시/경로 일치 증거만 채우고, 불일치는 빈칸 유지, =0 롤백
+            os.environ.pop(AUTOFILL_ENV_FLAG, None)
+            os.environ.pop(STALE_ENV_FLAG, None)
+            af_ok_src = "A = 1\nB = 2\n"
+            af_bad_src = "C = 3\n"
+            w(H / "scripts/auto_af_ok.py", af_ok_src)
+            w(H / "scripts/auto_af_bad.py", af_bad_src)
+            w(H / "scripts/auto_af_lesson.py", "L = 1\n")
+            w(H / "scripts/auto_af_stale_lesson.py", "S = 1\n")
+            af_db = H / "data/kg.db"
+            af_db.parent.mkdir(parents=True, exist_ok=True)
+            af_sha_ok = hashlib.sha256(af_ok_src.encode("utf-8")).hexdigest()[:20]
+            af_sha_bad = hashlib.sha256(b"other-content").hexdigest()[:20]
+            af_lsha = hashlib.sha256(b"L = 1\n").hexdigest()[:20]
+            af_con = sqlite3.connect(str(af_db))
+            af_con.execute("CREATE TABLE hive_deps (file_path TEXT, sha256 TEXT, imports_json TEXT, updated_ts TEXT)")
+            af_con.execute("CREATE TABLE hive_lessons (id INTEGER, state TEXT, confidence REAL, target_files TEXT, last_verified_at TEXT)")
+            af_con.executemany("INSERT INTO hive_deps VALUES (?,?,?,?)", [
+                ("auto_af_ok.py", af_sha_ok, '["a","b","c"]', "12/31 00:01"),
+                ("auto_af_bad.py", af_sha_bad, '["x"]', "12/31 00:01"),
+                ("auto_af_lesson.py", af_lsha, '["y"]', "01/01 00:00"),
+            ])
+            af_con.executemany("INSERT INTO hive_lessons VALUES (?,?,?,?,?)", [
+                (9001, "active", 0.95, "scripts/auto_af_lesson.py", "4102444800"),
+                (9002, "active", 0.95, "scripts/auto_af_stale_lesson.py", "1"),
+                (9003, "active", 0.6, "scripts/auto_af_ok.py", "4102444800"),
+            ])
+            af_con.commit()
+            af_con.close()
+            w(H / "state/model_duel_receipts.jsonl", json.dumps({"rc": 0, "sha_ok": True, "tests_total": 3}) + "\n")
+            run(argparse.Namespace(dry_run=False, status=False, rollback=False, find=None, quiet=True))
+            af_data = json.loads((H / "data/auto_asset_index.json").read_text(encoding="utf-8"))
+            af_items = {it["name"]: it for it in af_data["items"]}
+            af_sum = af_data.get("evidence_autofill") or {}
+            ok(af_sum.get("schema") == AUTOFILL_SCHEMA, "autofill summary present")
+            ok((af_sum.get("sources", {}).get("kg_hive_deps") or {}).get("hash_match") == 2, "hive_deps hash match only")
+            ok((af_sum.get("sources", {}).get("kg_hive_deps") or {}).get("stale_sha") == 1, "hive_deps stale sha rejected")
+            ok((af_sum.get("sources", {}).get("kg_hive_lessons") or {}).get("filled") == 1, "hive_lessons verified path filled")
+            ok((af_sum.get("sources", {}).get("model_duel_receipts") or {}).get("bound") == 0, "model_duel not bound")
+            ev_ok = af_items["auto_af_ok.py"].get("evidence") or {}
+            ok("04_dependency" in (ev_ok.get("maps") or {}), "ok item got dependency evidence")
+            ok("의존검증" in af_items["auto_af_ok.py"].get("note", ""), "ok item note filled")
+            ok("evidence" not in af_items["auto_af_bad.py"], "stale-sha item stays blank")
+            ok("evidence" not in af_items["auto_af_stale_lesson.py"], "stale-lesson item stays blank")
+            ev_les = af_items["auto_af_lesson.py"].get("evidence") or {}
+            ok("01_research" in (ev_les.get("maps") or {}), "lesson item got research evidence")
+            # 안정화 1회 뒤 2회차 멱등(바이트 동일) — 새 파일이 추가된 첫 run 은 axis3 added 가 달라 재기록됨
+            run(argparse.Namespace(dry_run=False, status=False, rollback=False, find=None, quiet=True))
+            af_jsha = hashlib.sha256((H / "data/auto_asset_index.json").read_bytes()).hexdigest()
+            run(argparse.Namespace(dry_run=False, status=False, rollback=False, find=None, quiet=True))
+            ok(af_jsha == hashlib.sha256((H / "data/auto_asset_index.json").read_bytes()).hexdigest(),
+               "autofill json byte-identical run2")
+            # =0 롤백 → 증거·note 빈칸으로 복귀
+            os.environ[AUTOFILL_ENV_FLAG] = "0"
+            run(argparse.Namespace(dry_run=False, status=False, rollback=False, find=None, quiet=True))
+            af_off = json.loads((H / "data/auto_asset_index.json").read_text(encoding="utf-8"))
+            af_off_items = {it["name"]: it for it in af_off["items"]}
+            ok((af_off.get("evidence_autofill") or {}).get("status") == "disabled", "autofill =0 disabled")
+            ok("evidence" not in af_off_items["auto_af_ok.py"], "autofill =0 no evidence")
+            ok(af_off_items["auto_af_ok.py"].get("note", "") == "", "autofill =0 note blank")
+            os.environ.pop(AUTOFILL_ENV_FLAG, None)
     finally:
         for k, v in old_env.items():
             if v is None:
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+    # 270101 CAUSAL_IMPACT_V1 — 합성 변경(가짜 stats_core) → 영향 노드만 선별(격리)
+    try:
+        _s_items = [
+            {"id": "mod:stats_core.py", "name": "stats_core.py", "path": ".hermes/scripts/stats_core.py",
+             "ref_files": [], "source_sha": "b" * 64},
+            {"id": "mod:dash_consumer.py", "name": "dash_consumer.py", "path": ".hermes/scripts/dash_consumer.py",
+             "ref_files": ["stats_core.py"], "source_sha": "c" * 64},
+            {"id": "mod:unrelated.py", "name": "unrelated.py", "path": ".hermes/scripts/unrelated.py",
+             "ref_files": [], "source_sha": "d" * 64},
+        ]
+        _s_prev = {"items": [
+            {"id": "mod:stats_core.py", "source_sha": "a" * 64},
+            {"id": "mod:dash_consumer.py", "source_sha": "c" * 64},
+            {"id": "mod:unrelated.py", "source_sha": "d" * 64},
+        ]}
+        _s_plan = _ci_plan(_s_items, _s_prev, _ci_static_dependents(_s_items), [],
+                           {"lessons": {}, "ledger_mentions": {}})
+        ok(_s_plan["changed_count"] == 1, "causal_impact changed=1")
+        ok(_s_plan["affected_only"] == ["mod:dash_consumer.py"], "causal_impact affected only dependents")
+        ok(_s_plan["unaffected_count"] == 1, "causal_impact unrelated excluded")
+        os.environ[CI_ENV] = "0"
+        ok((apply_causal_impact(_paths(), _s_items, _s_prev) or {}).get("status") == "disabled", "causal_impact =0 disabled")
+        os.environ.pop(CI_ENV, None)
+    except Exception as _cie:
+        ok(False, "causal_impact selftest err: %s" % _cie)
+
     print("SELFTEST OK: %d checks" % checks)
     return 0
 

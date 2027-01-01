@@ -1,0 +1,39 @@
+<script>
+if(new URLSearchParams(location.search).get('ui')==='dna' && window.PrimoConfig && window.Primo){
+ const moments=PrimoConfig.extensions.motion.moments_24
+ for(const item of moments){
+  item.reduced_motion=item.reduced_motion.replace(/1[46]0ms/g,'120ms')
+  if(item.id==='M02')item.duration_ms=48
+  if(item.id==='M04'){item.moment_ko='주사위 믹스 OKLCH 색 파동 전이';item.haptic.vibrate_ms=[12]}
+  if(item.id==='M14')item.haptic.vibrate_ms=[8]
+  if(item.id==='M22')item.haptic.vibrate_ms=[12]
+ }
+ const sheet=document.createElement('style')
+ sheet.textContent='html[data-primo]:not([data-preview]) body{transition-property:none} #primo-editor svg,#primo-open svg{color:var(--ink)}'
+ document.head.append(sheet)
+ document.addEventListener('primo-state',e=>{
+  const host=e.target,kind=e.detail?.kind,domain=document.documentElement.dataset.app
+  if(!host.matches?.('[data-primo-state]')||!['empty','loading','error','done'].includes(kind)||domain==='study')return
+  Primo.showState(host,kind,()=>host.dispatchEvent(new CustomEvent('primo-action',{bubbles:true})),domain)
+ })
+ document.addEventListener('DOMContentLoaded',()=>{
+  const gear=document.getElementById('primo-open')
+  gear?.addEventListener('transitionrun',e=>{
+   if(e.target===gear&&!document.documentElement.hasAttribute('data-preview'))
+    for(const anim of gear.getAnimations())if(anim instanceof CSSTransition)anim.finish()
+  })
+ })
+ 
+ document.addEventListener('DOMContentLoaded',()=>{
+  document.querySelector('#primo-editor [data-act=dice]')?.replaceChildren(Primo.graphic('dna-mix'))
+ })
+ if(location.pathname.startsWith('/design-studio/')&&location.hash==='#guide')
+  document.addEventListener('DOMContentLoaded',()=>{
+   const tiles=document.querySelector('#dsAppTiles'),open=()=>document.querySelector('[data-tab=guide]')?.click()
+   if(!tiles||tiles.childElementCount)return open()
+   const obs=new MutationObserver(()=>{obs.disconnect();open()})
+   obs.observe(tiles,{childList:true})
+   setTimeout(()=>obs.disconnect(),15000)
+  })
+}
+</script>

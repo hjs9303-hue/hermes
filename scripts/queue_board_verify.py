@@ -840,6 +840,11 @@ def run_verify(path, meta, body, timeout=VERIFY_TIMEOUT, summary="", files=""):
         r = subprocess.run(verify_cmd_shell_argv(cmd), cwd=str(path.parent),
                            capture_output=True, text=True, timeout=timeout)
         out = ((r.stdout or "") + (r.stderr or "")).strip()
+        if _delta48h_on():
+            _d03_ok, _d03_why = delta48h_exitcode_gate(cmd, r.returncode, r.stdout or "", r.stderr or "")
+            if not _d03_ok:
+                say("[검증 DELTA48H] " + _d03_why[:200])
+                return False, cmd, (r.returncode or 1), _d03_why
         if r.returncode == 0 and _verify_rc_review_on():
             # 261229 C3 #62/#489: 마커 부분일치(PASS 10 ⊂ PASS 100) 거짓 통과 차단 + 선언된 verify_rc_contract 판정
             _fp_bad, _fp_why = verify_marker_false_pass(cmd, r.stdout or "")
@@ -852,6 +857,10 @@ def run_verify(path, meta, body, timeout=VERIFY_TIMEOUT, summary="", files=""):
                 say("[검증 RC가드] child 결과 계약 거절 — %s/%s" % (_rc_status, _rc_reason))
                 return False, cmd, 2, ("verify_rc_contract 거절(%s: %s) — 자식 원래 rc와 정확 마커/구조 결과가 필요합니다"
                                         % (_rc_status, _rc_reason))
+            _d03s_ok, _d03s_why = delta48h_scope_gate(meta, cmd, out)
+            if not _d03s_ok:
+                say("[검증 DELTA48H] " + _d03s_why[:200])
+                return False, cmd, 2, _d03s_why
         if r.returncode == 0:
             # 261228 HEALTH_HTTP_CONTRACT_V1: /health fallback curl rc=0 · 로그인 리다이렉트 HTML 을 앱 기능 통과(L3)로 오판하지 않는다.
             _hb, _hverdict, _hmsg = health_http_verify_gate(cmd, r.returncode, out)
@@ -1152,6 +1161,142 @@ def classify_gate_failure(reason: str) -> str:
     if any(m in r for m in _format_markers):
         return "format_fail"
     return "work_fail"
+
+
+# ───────── 270101 261230-139: DELTA_48H d03/d04 흡수 (기본 OFF · 켜기 QBV_DELTA48H_V1=1 · 롤백 DELTA_48H_V1=0 / ENV=0) ─────────
+# 왜: d03(마스킹 rc=0 · 주장 범위 증거 대조)와 d04(체크 축소 · skip 추가) 가드가 이 verify 게이트에 연결돼 있지 않았다.
+# 원 가드: delta_pingpong48h/d03_scope_and_exitcode_gate.py · d04_no_shrink_check_guard.py (원본 무수정, 동적 로드).
+_DELTA48H_DIR = os.path.join(_SCRIPT_DIR, "delta_pingpong48h")
+if not os.path.isdir(_DELTA48H_DIR):
+    _DELTA48H_DIR = os.path.expanduser("~/.hermes/scripts/delta_pingpong48h")
+_DELTA48H_MODS = {}
+
+
+def _delta48h_on():
+    """기본 OFF. 켜기 QBV_DELTA48H_V1=1 · 롤백 DELTA_48H_V1=0 또는 ENV=0."""
+    if os.environ.get("ENV", "1") == "0":
+        return False
+    if os.environ.get("DELTA_48H_V1", "1").strip() == "0":
+        return False
+    return os.environ.get("QBV_DELTA48H_V1", "0").strip().lower() in ("1", "true", "on", "yes")
+
+
+def _delta48h_mod(fname):
+    if fname in _DELTA48H_MODS:
+        return _DELTA48H_MODS[fname]
+    try:
+        import importlib.util
+        p = os.path.join(_DELTA48H_DIR, fname + ".py")
+        if not os.path.isfile(p):
+            _DELTA48H_MODS[fname] = None
+            return None
+        spec = importlib.util.spec_from_file_location("qbv_" + fname, p)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        _DELTA48H_MODS[fname] = m
+        return m
+    except Exception:
+        _DELTA48H_MODS[fname] = None
+        return None
+
+
+def delta48h_exitcode_gate(cmd, rc, stdout="", stderr=""):
+    """(ok, why) d03 check_exitcode_integrity — || true · || echo · ; exit 0 · set +e 로 rc=0 위장, 실패 출력 동반 rc=0 차단."""
+    if not _delta48h_on():
+        return True, ""
+    mod = _delta48h_mod("d03_scope_and_exitcode_gate")
+    if mod is None:
+        return True, ""
+    try:
+        r = mod.check_exitcode_integrity(reported_rc=int(rc), command=str(cmd or ""),
+                                         stdout=str(stdout or ""), stderr=str(stderr or ""))
+    except Exception:
+        return True, ""
+    if r.get("ok"):
+        return True, ""
+    return False, "DELTA_48H d03 마스킹 차단(rc=%s): %s" % (rc, ", ".join(r.get("reasons") or [])[:200])
+
+
+def delta48h_scope_gate(meta, cmd, out):
+    """(ok, why) d03 check_scope_evidence — 티켓이 주장한 경로(files/target_file)가 verify 명령·출력 증거에 있는지."""
+    if not _delta48h_on():
+        return True, ""
+    m = meta if isinstance(meta, dict) else {}
+    claimed = []
+    for k in ("files", "target_file", "target"):
+        for x in str(m.get(k) or "").split(","):
+            x = x.strip().strip('"')
+            if x and ".bak" not in x and x.lower() not in ("none", "null", "-"):
+                claimed.append(os.path.basename(x))
+    if not claimed:
+        return True, ""
+    mod = _delta48h_mod("d03_scope_and_exitcode_gate")
+    if mod is None:
+        return True, ""
+    evidence = "%s\n%s" % (cmd or "", out or "")
+    verified = [c for c in claimed if c in evidence]
+    try:
+        r = mod.check_scope_evidence([], [], claimed, verified)
+    except Exception:
+        return True, ""
+    if r.get("ok"):
+        return True, ""
+    return False, "DELTA_48H d03 범위 증거 부족: %s" % (", ".join(r.get("missing_paths") or [])[:200])
+
+
+def delta48h_noshrink_gate(before_checks, after_checks, deleted_tests=None, newly_skipped_tests=None,
+                           approvals=None, diff_text=""):
+    """(ok, why) d04 check_no_shrink — 체크·assert 수 감소, 테스트 삭제 · skip 추가를 승인 메타 없이 금지."""
+    if not _delta48h_on():
+        return True, ""
+    mod = _delta48h_mod("d04_no_shrink_check_guard")
+    if mod is None:
+        return True, ""
+    try:
+        r = mod.check_no_shrink(before_checks or {}, after_checks or {}, deleted_tests=deleted_tests,
+                                newly_skipped_tests=newly_skipped_tests, approvals=approvals,
+                                diff_text=diff_text or "")
+    except Exception:
+        return True, ""
+    if r.get("ok"):
+        return True, ""
+    return False, "DELTA_48H d04 체크 축소 차단: %s" % (
+        json.dumps(r.get("violations") or [], ensure_ascii=False)[:200])
+
+
+def delta48h_noshrink_from_meta(meta):
+    """티켓 머리말에 체크 수 전/후(check_counts_before/after)가 적힌 경우만 d04 판정. 없으면 통과."""
+    if not _delta48h_on():
+        return True, ""
+    m = meta if isinstance(meta, dict) else {}
+
+    def _as_dict(v):
+        if isinstance(v, dict):
+            return v
+        if isinstance(v, str) and v.strip().startswith("{"):
+            try:
+                return json.loads(v)
+            except Exception:
+                return {}
+        return {}
+
+    def _as_list(v):
+        if isinstance(v, (list, tuple)):
+            return [str(x) for x in v]
+        return [x.strip() for x in str(v or "").split(",") if x.strip()]
+
+    before = _as_dict(m.get("check_counts_before"))
+    after = _as_dict(m.get("check_counts_after"))
+    if not before or not after:
+        return True, ""
+    return delta48h_noshrink_gate(
+        before, after,
+        deleted_tests=_as_list(m.get("deleted_tests")),
+        newly_skipped_tests=_as_list(m.get("newly_skipped_tests")),
+        approvals=_as_dict(m.get("shrink_approvals")) or None,
+        diff_text=str(m.get("diff_text") or ""),
+    )
+
 
 
 def _brace_expand_path(raw: str):
@@ -1525,6 +1670,10 @@ def gate_done_receipt(meta, body, files, verify_out, verify_cmd="", verify_level
             _rb_ok, _rb_why = receipt_validate(meta or {}, files=files, verify_cmd=cmd, verify_level=lvl, verify_out=verify_out)
             if not _rb_ok:
                 return False, "영수증 결속 차단(RECEIPT_BIND_V1): " + _rb_why
+    if _delta48h_on():
+        _d04_ok, _d04_why = delta48h_noshrink_from_meta(meta or {})
+        if not _d04_ok:
+            return False, _d04_why
     return True, ""
 
 

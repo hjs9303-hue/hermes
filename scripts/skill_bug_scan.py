@@ -53,6 +53,7 @@ def run_scan() -> dict:
     link_pat = re.compile(r"\]\((/[^)#\s]+)\)")
     name_pat = re.compile(r"^name:\s*([^\s]+)", re.MULTILINE)
 
+    seen = sum(1 for tp in targets if tp.exists())
     for tp in targets:
         if not tp.exists():
             continue
@@ -93,8 +94,17 @@ def run_scan() -> dict:
 
     keys = ("retired_names_residual", "duplicate_skill_name", "broken_skill_link", "shared_skill_5rules_mismatch")
     elapsed_ms = int((time.monotonic() - t0) * 1000)
+    # 261231-786 체크2: 적발이 있어도 ok=True/rc0 거짓통과 금지.
+    #   빈입력(seen=0)=못봤다(NOT_SEEN). 롤백 SKILL_BUG_SCAN_HONEST_V1=0 (구 ok=True/rc0).
+    honest = str(os.environ.get("SKILL_BUG_SCAN_HONEST_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
+    total_hits = sum(len(hits[k]) for k in keys)
+    ok = (total_hits == 0 and seen > 0) if honest else True
     return {
-        "ok": True,
+        "ok": ok,
+        "seen": seen,
+        "total_hits": total_hits,
+        "not_seen": bool(honest and seen == 0),
+        "honest": honest,
         "elapsed_ms": elapsed_ms,
         "counts": {k: len(hits[k]) for k in keys},
         "samples": {k: hits[k][:10] for k in keys},
@@ -110,7 +120,11 @@ def main() -> int:
         print(f"SKILL_BUG_SCAN ok={res['ok']} elapsed={res['elapsed_ms']}ms")
         for k, v in res["counts"].items():
             print(f"  [{k}] {v}")
-    return 0
+    if not res.get("honest", True):
+        return 0
+    if res.get("not_seen"):
+        return 2
+    return 0 if res["ok"] else 1
 
 
 if __name__ == "__main__":

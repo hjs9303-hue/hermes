@@ -113,8 +113,9 @@ def main(argv=None) -> int:
     # 1) Scripts calling chat/completions without x-hermes-agent header
     missing_tag = []
     mistral_refs = []
+    seen_scripts = 0
     sdir = H / "scripts"
-    for p in sorted(sdir.rglob("*.py")):
+    for p in sorted(sdir.rglob("*.py")) if sdir.is_dir() else []:
         sp_str = str(p)
         if any(skip in sp_str for skip in ("/_archive", "/archive/", "/bak_", "llm_quota_scan.py")):
             continue
@@ -122,6 +123,7 @@ def main(argv=None) -> int:
             txt = p.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
+        seen_scripts += 1
         if "chat/completions" in txt and "x-hermes-agent" not in txt:
             missing_tag.append(str(p.relative_to(H)))
         if ("api." + "mistral.ai") in txt:
@@ -179,8 +181,18 @@ def main(argv=None) -> int:
 
     free_keys = [k for k in env_names if k.startswith(("GROQ_API_KEY", "FIREWORKS_API_KEY", "NVIDIA_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY"))]
     hooks = _probe_zero_token_hooks()
+    # 261231-786 체크2: 태그누락/미스트랄참조/활성provider env누락/라우터미동기
+    # 있어도 ok없음+rc0 거짓통과 금지. 롤백 LLM_QUOTA_HONEST_V1=0.
+    hits = (len(enabled_missing_env) + len(missing_tag) + len(mistral_refs)
+            + int(not router_ok))
+    seen = seen_scripts  # 스크립트를 하나도 못 보면 라우터가 있어도 NOT_SEEN
+    honest = os.getenv("LLM_QUOTA_HONEST_V1", "1") != "0"
     out = {
         "scanner": "llm-quota-scan",
+        "ok": (hits == 0 and seen > 0) if honest else True,
+        "status": ("NOT_SEEN" if seen == 0 else ("HITS" if hits else "OK")) if honest else "OK",
+        "hits": hits,
+        "seen": seen,
         "router_synced": router_ok,
         "router_disabled": disabled,
         "router_enabled_missing_env": enabled_missing_env,
@@ -200,7 +212,9 @@ def main(argv=None) -> int:
     if args.paperless_export:
         out["paperless_export"] = _export_paperless_hook(out)
     print(json.dumps(out, ensure_ascii=False))
-    return 0
+    if not honest:
+        return 0
+    return 2 if seen == 0 else (1 if hits else 0)
 
 if __name__ == "__main__":
     sys.exit(main())

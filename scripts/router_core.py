@@ -22,6 +22,12 @@
   --net-gain '<json>' 으로 호출. 모듈이 없거나 실패해도 본 라우팅은 그대로(fail-open).
   롤백: PICKLE_NET_GAIN_ROUTER_V1=0(배선 off) · ENV=0 또는 PICKLE_ROUTING_V1=0(pickle_direct 로 즉시 롤백).
 
+동적 지능 순환(270101 DYNLOOP · 무토큰 판단)
+  기존 원장 셋(state/agent_perf_stats.json · logs/llm-usage.jsonl · state/receipts/quota_ledger_latest.json)만 읽어
+  난이도별 reasoning_effort(python_sql/low/medium/high/xhigh) · 실행 방법 · 후보(계정·모델) 동적 점수 ·
+  표본 부족(신규) 후보의 저위험 탐색 · 한도 기회비용 · 실패 시 재시도 전략을 route() 결과 "dyn_loop" 에 붙인다.
+  원장이 없거나 깨져도 라우팅은 그대로(fail-open).
+
 0원 · 롤백(1초)
   모든 축은 0원(무료)만 쓴다. ROUTER_CORE_V1=0 이면 어떤 축도 조회하지 않고
   bypass 로 끝난다(rc 0). 기존 라우터·맵 파일은 일절 수정하지 않는다(신규 파일 1개).
@@ -31,6 +37,7 @@
   router_core.py --route "…" --task-type research --direct-cost 100 --external-cost 20   순이익 라우터 결정 첨부(net_gain)
   router_core.py --net-gain '<json>' [--json]            순이익 라우터 결정 1건(JSON 입력, 없으면 stdin)
   router_core.py --axes [--json]                         5대 축 현황(소스·항목수·예상지연·0원 여부)
+  router_core.py --quota [--refresh] [--json]             할당량 원장 실측·배정(5h/7d 잔여·리셋, 0토큰)
   router_core.py --selftest [--json]                     단위 테스트(5축 매칭·0원/속도 우선·통계 연계·롤백·순이익)
 
 종료 코드: 0 성공 · 1 오류 · 2 인자 오류 · 4 자체시험 실패
@@ -1304,6 +1311,1219 @@ def _duel_hint():
     return data["routing_top"][0]
 
 
+# ───────────────────────── 할당량 원장 연계 (270101 QUOTA_LEDGER_V1) ─────────────────────────
+# 원장 파일(state/receipts/quota_ledger_latest.json) 하나만 읽는다(새 DB·데몬·스위치 0).
+#   기록: codex_guard_wrapper.py(정상 실행 직후 Codex 실측) · quota_refresh_agy(agy usage, 0토큰)
+#   읽기: route()·순이익 라우터 배정이 제공자별로 안전한 계정을 고르고 한도 소진 계정을 피한다.
+# 규칙
+#   ① 계정 ≠ 한도 풀(pool_id): 같은 풀(동일 계정·동일 리셋 시각)은 잔여를 합산하지 않는다.
+#   ② 상태는 measured / stale / unknown 셋뿐 — unknown 은 여유 한도로 치지 않는다.
+#   ③ 5h 또는 7d 사용률이 임계(기본 95%) 이상인 계정은 회피한다.
+#   ④ 원장이 없거나 깨져도 라우팅은 그대로(fail-open, 후보 첫 번째 기본값).
+QUOTA_SCHEMA = "quota_ledger_v1"
+QUOTA_THRESHOLD_DEFAULT = 95.0
+QUOTA_STALE_SEC = 1800.0
+QUOTA_CANDIDATES = {
+    "codex": ("codex_auto", "codex_auto_2", "codex_auto_3"),
+    "gemini": ("gemini_pro", "gemini_2"),
+}
+QUOTA_AGY_HOMES = ("gemini_pro", "gemini_2")
+QUOTA_TOKEN_ACCOUNTING = {
+    "cached_input_tokens_included_in_input_tokens": True,
+    "reasoning_output_tokens_included_in_output_tokens": True,
+    "total_tokens_equals": "input_tokens + output_tokens",
+    "verified_on_rollouts": "2744/2744 rows (2027-01-01 N100 실측): total==input+output, reasoning<=output",
+    "note": "이중 계산 없음 — cached 는 input 안에, reasoning 은 output 안에 포함",
+}
+_QUOTA_PATH_OVERRIDE = None
+
+# 270101 COLLAB3: 워커 이름(큐·배정기) ↔ 한도 원장 계정 이름 별칭 — 이름 불일치 구멍 닫기(새 스위치 0·0토큰).
+QUOTA_ACCOUNT_ALIASES = {
+    "gemini_auto": "gemini_pro",
+    "gemini_auto_2": "gemini_2",
+}
+
+
+def quota_canonical_account(name):
+    """워커명/계정명 → 한도 원장 계정명(예: gemini_auto→gemini_pro, gemini_auto_2→gemini_2)."""
+    s = str(name or "").strip()
+    return QUOTA_ACCOUNT_ALIASES.get(s, s)
+
+
+def quota_worker_aliases(name):
+    """계정명에 매핑된 워커 이름 목록(예: gemini_pro → ['gemini_auto'])."""
+    c = quota_canonical_account(name)
+    return [w for w, a in QUOTA_ACCOUNT_ALIASES.items() if a == c]
+
+
+def quota_entry_for(ledger, worker_or_account):
+    """한도 원장에서 워커명/계정명에 해당하는 계정 항목 1개를 찾는다(별칭 포함, 없으면 None)."""
+    accounts = (ledger or {}).get("accounts") if isinstance(ledger, dict) else None
+    if not isinstance(accounts, dict):
+        return None
+    for key in (str(worker_or_account or "").strip(), quota_canonical_account(worker_or_account)):
+        if key and isinstance(accounts.get(key), dict):
+            return accounts[key]
+    return None
+
+
+def _quota_path():
+    return _QUOTA_PATH_OVERRIDE or os.path.join(STATE_DIR, "receipts", "quota_ledger_latest.json")
+
+
+def _quota_schema_doc():
+    return {
+        "schema": QUOTA_SCHEMA,
+        "account_fields": ["account", "provider", "model", "account_ref", "account_email", "org_id", "pool_id",
+                           "token_usage", "primary_5h_used_percent", "primary_5h_resets_at",
+                           "secondary_7d_used_percent", "secondary_7d_resets_at", "measured_at"],
+        "state_values": ["measured", "stale", "unknown"],
+        "stale_after_sec": QUOTA_STALE_SEC,
+        "threshold_percent": QUOTA_THRESHOLD_DEFAULT,
+        "pool_rule": "pool_id 같은 항목은 잔여 합산 금지(대표 1개만 계산)",
+        "unknown_rule": "unknown 은 여유 한도로 계산하지 않는다(안전 폴백으로만 선택, 사유 표기)",
+        "token_accounting": QUOTA_TOKEN_ACCOUNTING,
+        "sources": ["codex_guard_wrapper.py (rollout 실측)", "agy usage (0토큰 CLI)"],
+    }
+
+
+def _quota_parse_iso(value):
+    """ISO8601 문자열(또는 epoch) → epoch 초(float) 또는 None."""
+    if value is None:
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+    s = str(value).strip()
+    if not s:
+        return None
+    try:
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        d = datetime.fromisoformat(s)
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        return d.timestamp()
+    except Exception:  # noqa: BLE001 — 깨진 시각은 모름(None)
+        return None
+
+
+def _quota_iso(epoch):
+    try:
+        return datetime.fromtimestamp(float(epoch), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _quota_num(v):
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _quota_load(path=None):
+    """원장 JSON 읽기(fail-open). 반환: (ledger|None, 오류문자열)."""
+    p = path or _quota_path()
+    d = _exec3_read_json(p)
+    if isinstance(d, dict) and isinstance(d.get("accounts"), dict):
+        return d, ""
+    return None, ("missing" if not os.path.isfile(p) else "invalid")
+
+
+def _quota_window(used, resets_epoch, now, threshold):
+    """창 하나(5h 또는 7d)의 유효 사용률. 리셋 시각이 지났으면 새 창으로 보고 0%로 본다."""
+    used_f = _quota_num(used)
+    resets_ep = _quota_num(resets_epoch)
+    countdown_sec = max(0, int(resets_ep - now)) if resets_ep else None
+    out = {"used_percent": used_f, "remaining_percent": None,
+           "resets_at_epoch": int(resets_ep) if resets_ep else None,
+           "resets_at": _quota_iso(resets_ep) if resets_ep else None,
+           "countdown_sec": countdown_sec,
+           "reset_passed": False, "effective_used_percent": None,
+           "effective_remaining_percent": None, "exhausted": None}
+    if used_f is None:
+        return out
+    if resets_ep and resets_ep <= now:
+        out["reset_passed"] = True
+        out["countdown_sec"] = 0
+        out["effective_used_percent"] = 0.0
+        out["effective_remaining_percent"] = 100.0
+        out["exhausted"] = False
+        return out
+    eff = max(0.0, min(100.0, used_f))
+    out["effective_used_percent"] = round(eff, 2)
+    out["effective_remaining_percent"] = round(100.0 - eff, 2)
+    out["exhausted"] = bool(eff >= threshold)
+    return out
+
+
+def _quota_weekly_pace(entry, w7, now, warmup_sec=1800):
+    """최근 1h/6h/24h 소비속도 기반 주간 조기소진 예측(충전 직후 왜곡 방지 포함)."""
+    used_7d = w7.get("effective_used_percent")
+    rem_7d = w7.get("effective_remaining_percent")
+    cd_7d = w7.get("countdown_sec")
+    res = {"weekly_eta_exhaust_sec": None, "weekly_early_exhaust_risk": False,
+           "prediction_suppressed_reason": None, "burn_rate_per_hour": None}
+    if used_7d is None or rem_7d is None or cd_7d is None or cd_7d <= 0:
+        return res
+    elapsed_7d = max(0.0, 604800.0 - float(cd_7d))
+    if w7.get("reset_passed") or elapsed_7d < float(warmup_sec) or used_7d < 5.0:
+        res["prediction_suppressed_reason"] = "post_reset_warmup"
+        return res
+    rates = []
+    br = entry.get("burn_rates") if isinstance(entry.get("burn_rates"), dict) else {}
+    for k in ("1h", "6h", "24h"):
+        v = _quota_num(br.get(k))
+        if v is not None and v > 0:
+            rates.append(v)
+    if not rates and elapsed_7d > 0:
+        rates.append(used_7d / (elapsed_7d / 3600.0))
+    if not rates:
+        return res
+    peak_rate = max(rates)
+    res["burn_rate_per_hour"] = round(peak_rate, 3)
+    if peak_rate > 0:
+        eta_sec = (rem_7d / peak_rate) * 3600.0
+        res["weekly_eta_exhaust_sec"] = int(eta_sec)
+        if eta_sec < cd_7d:
+            res["weekly_early_exhaust_risk"] = True
+    return res
+
+
+def quota_account_state(entry, now=None, threshold=QUOTA_THRESHOLD_DEFAULT):
+    """원장 항목 1개 → 한도 상태(measured/stale/unknown)와 유효 잔여율·회피 여부."""
+    now = time.time() if now is None else float(now)
+    e = entry if isinstance(entry, dict) else {}
+    _raw_acct = str(e.get("account") or "").strip()
+    acct = quota_canonical_account(_raw_acct)
+    provider = str(e.get("provider") or "")
+    measured_ep = _quota_parse_iso(e.get("measured_at"))
+    ep5 = e.get("primary_5h_resets_at_epoch")
+    ep7 = e.get("secondary_7d_resets_at_epoch")
+    if ep5 is None:
+        ep5 = _quota_parse_iso(e.get("primary_5h_resets_at"))
+    if ep7 is None:
+        ep7 = _quota_parse_iso(e.get("secondary_7d_resets_at"))
+    w5 = _quota_window(e.get("primary_5h_used_percent"), ep5, now, threshold)
+    w7 = _quota_window(e.get("secondary_7d_used_percent"), ep7, now, threshold)
+    has_any = (w5["used_percent"] is not None) or (w7["used_percent"] is not None)
+    age = (now - measured_ep) if measured_ep is not None else None
+    if measured_ep is None or not has_any:
+        state = "unknown"
+        why = str(e.get("unknown_reason") or e.get("state_reason") or "no_measurement")
+    elif age is not None and age > QUOTA_STALE_SEC:
+        state = "stale"
+        why = "age_sec=%d>%d" % (int(age), int(QUOTA_STALE_SEC))
+    else:
+        state = "measured"
+        why = "fresh"
+    rems = [w["effective_remaining_percent"] for w in (w5, w7) if w["effective_remaining_percent"] is not None]
+    score = round(min(rems), 2) if rems else None
+    exhausted = any(w["exhausted"] is True for w in (w5, w7)) if state != "unknown" else False
+    pace = _quota_weekly_pace(e, w7, now)
+    needs_recheck = bool(w5["reset_passed"])
+    return {
+        "account": acct, "provider": provider,
+        "pool_id": str(e.get("pool_id") or (provider + ":" + acct if acct else "")),
+        "state": state, "state_reason": why,
+        "measured_at": e.get("measured_at"), "age_sec": int(age) if age is not None else None,
+        "source": e.get("source"),
+        "primary_5h_used_percent": w5["effective_used_percent"],
+        "primary_5h_remaining_percent": w5["effective_remaining_percent"],
+        "primary_5h_resets_at": w5["resets_at"],
+        "primary_5h_resets_at_epoch": w5["resets_at_epoch"],
+        "primary_5h_countdown_sec": w5["countdown_sec"],
+        "primary_5h_reset_passed": w5["reset_passed"],
+        "needs_ledger_recheck": needs_recheck,
+        "recheck_reason": "5h_reset_passed" if needs_recheck else None,
+        "secondary_7d_used_percent": w7["effective_used_percent"],
+        "secondary_7d_remaining_percent": w7["effective_remaining_percent"],
+        "secondary_7d_resets_at": w7["resets_at"],
+        "secondary_7d_resets_at_epoch": w7["resets_at_epoch"],
+        "secondary_7d_countdown_sec": w7["countdown_sec"],
+        "secondary_7d_reset_passed": w7["reset_passed"],
+        **pace,
+        "score": score, "exhausted": bool(exhausted),
+        "safe": bool(state != "unknown" and not exhausted),
+        **({"account_alias_of": _raw_acct} if _raw_acct and _raw_acct != acct else {}),
+        **({"worker_aliases": quota_worker_aliases(acct)} if quota_worker_aliases(acct) else {}),
+    }
+
+
+def _quota_tier(st):
+    """고를 순서: ① measured 안전 ② stale 안전 ③ unknown ④ 한도 초과(회피 대상). unknown 은 여유로 치지 않는다."""
+    if st.get("state") == "measured" and not st.get("exhausted"):
+        return 0
+    if st.get("state") == "stale" and not st.get("exhausted"):
+        return 1
+    if st.get("state") == "unknown":
+        return 2
+    return 3
+
+
+def _quota_sort_key(st):
+    score = st.get("score")
+    return (_quota_tier(st), -(score if score is not None else -1.0), str(st.get("account") or ""))
+
+
+def quota_pick_account(provider, candidates=None, ledger=None, threshold=QUOTA_THRESHOLD_DEFAULT, now=None, path=None):
+    """제공자(provider) 안에서 잔여 한도가 가장 안전한 계정 1개를 고른다.
+    - measured 안전 → stale 안전 → unknown(안전 폴백, 여유로 계산 안 함) → 한도 초과 순.
+    - 5h 또는 7d 사용률 ≥ threshold 인 계정은 회피하고, unknown 만 남으면 unknown 을 고르며 사유를 남긴다.
+    - 같은 풀(pool_id)은 후보를 풀 단위로 1번만 세고 잔여를 합산하지 않는다."""
+    led = ledger if isinstance(ledger, dict) and "accounts" in ledger else None
+    if led is None:
+        led, err = _quota_load(path)
+    else:
+        err = ""
+    _raw_names = list(candidates) if candidates else list(QUOTA_CANDIDATES.get(provider, ()))
+    names = []
+    for _n in _raw_names:
+        _cn = quota_canonical_account(_n)
+        if _cn and _cn not in names:
+            names.append(_cn)
+    if led is None:
+        states = [quota_account_state({"account": a, "provider": provider}, now=now, threshold=threshold) for a in names]
+        return {"provider": provider, "available": False, "ledger_error": err or "missing",
+                "threshold": threshold, "selected": names[0] if names else None,
+                "reason": "ledger_missing_default" if names else "no_candidates",
+                "account": states[0] if states else None, "candidates": states, "pools": [],
+                "unknown_not_counted_as_plenty": True}
+    accounts = led.get("accounts") if isinstance(led.get("accounts"), dict) else {}
+    for k, v in accounts.items():
+        if isinstance(v, dict) and str(v.get("provider") or "").lower() == provider and k not in names:
+            names.append(k)
+    states = []
+    for name in names:
+        ent = accounts.get(name) if isinstance(accounts.get(name), dict) else {"account": name, "provider": provider}
+        st = quota_account_state(ent, now=now, threshold=threshold)
+        if not st.get("account"):
+            st["account"] = name
+        if not st.get("provider"):
+            st["provider"] = provider
+        states.append(st)
+    states.sort(key=_quota_sort_key)
+    seen_pools = {}
+    order = []
+    picked = None
+    for st in states:
+        pid = st.get("pool_id") or ("%s:%s" % (provider, st.get("account")))
+        if pid in seen_pools:
+            base = seen_pools[pid]
+            base.setdefault("duplicate_accounts", []).append(st.get("account"))
+            for k_used, k_rem in (("primary_5h_used_percent", "primary_5h_remaining_percent"),
+                                  ("secondary_7d_used_percent", "secondary_7d_remaining_percent")):
+                su = st.get(k_used)
+                bu = base.get(k_used)
+                if isinstance(su, (int, float)) and not isinstance(su, bool) and (bu is None or su > bu):
+                    base[k_used] = su
+                    base[k_rem] = st.get(k_rem)
+                    if su >= threshold:
+                        base["exhausted"] = True
+                        base["safe"] = False
+            if st.get("score") is not None and (base.get("score") is None or st["score"] < base["score"]):
+                base["score"] = st["score"]
+            continue
+        seen_pools[pid] = st
+        order.append(pid)
+        if picked is None:
+            picked = st
+    if picked is None:
+        return {"provider": provider, "available": True, "threshold": threshold, "selected": None,
+                "reason": "no_candidates", "account": None, "candidates": [], "pools": [],
+                "ledger_updated_at": led.get("updated_at"), "unknown_not_counted_as_plenty": True}
+    if picked.get("state") == "unknown":
+        reason = "unknown_fallback"
+    elif picked.get("exhausted"):
+        reason = "all_exhausted_best_effort"
+    elif picked.get("state") == "stale":
+        reason = "stale_best_remaining"
+    else:
+        reason = "best_remaining"
+    pools = []
+    for pid in order:
+        st = seen_pools[pid]
+        members = [st.get("account")] + list(st.get("duplicate_accounts") or [])
+        pools.append({"pool_id": pid, "representative": st.get("account"), "members": members,
+                      "shared": len(members) > 1, "counted_once": True,
+                      "state": st.get("state"),
+                      "remaining_5h_percent": st.get("primary_5h_remaining_percent"),
+                      "remaining_7d_percent": st.get("secondary_7d_remaining_percent"),
+                      "primary_5h_resets_at": st.get("primary_5h_resets_at"),
+                      "secondary_7d_resets_at": st.get("secondary_7d_resets_at"),
+                      "note": "같은 풀 잔여는 합산하지 않음(대표 1개만 계산)"})
+    return {"provider": provider, "available": True, "threshold": threshold,
+            "selected": picked.get("account"), "reason": reason, "account": picked,
+            "candidates": states, "pools": pools,
+            "ledger_updated_at": led.get("updated_at"), "ledger_error": None,
+            "unknown_not_counted_as_plenty": True}
+
+
+def quota_assign(providers=("codex", "gemini"), ledger=None, threshold=QUOTA_THRESHOLD_DEFAULT, now=None, path=None):
+    """제공자별 계정 배정 1회 계산 → {provider: quota_pick_account 결과}."""
+    led = ledger if isinstance(ledger, dict) and "accounts" in ledger else None
+    err = ""
+    if led is None:
+        led, err = _quota_load(path)
+    out = {"available": isinstance(led, dict), "ledger_path": path or _quota_path(),
+           "ledger_updated_at": (led or {}).get("updated_at") if isinstance(led, dict) else None,
+           "ledger_error": None if isinstance(led, dict) else (err or "missing"),
+           "threshold": threshold, "unknown_not_counted_as_plenty": True, "providers": {}}
+    for prov in providers:
+        out["providers"][str(prov)] = quota_pick_account(
+            str(prov), ledger=led, threshold=threshold, now=now, path=path)
+    out["transfer"] = quota_dynamic_transfer(out)
+    return out
+
+
+def quota_dynamic_transfer(assign_out, weekly_transfer_threshold=80.0, max_concurrent_per_pool=2, active_pool_counts=None):
+    """주간 사용률 임계(기본 80%) 또는 조기소진 위험 시 타 제공자로 자동 이관 및 동시배정 초과 방지."""
+    provs = (assign_out or {}).get("providers") or {}
+    counts = active_pool_counts or {}
+    gem = (provs.get("gemini") or {}).get("account") or {}
+    cod = (provs.get("codex") or {}).get("account") or {}
+    gem_u7 = gem.get("secondary_7d_used_percent")
+    gem_pool = gem.get("pool_id")
+    cod_pool = cod.get("pool_id")
+    gem_over_conc = bool(gem_pool and counts.get(gem_pool, 0) >= max_concurrent_per_pool)
+    cod_over_conc = bool(cod_pool and counts.get(cod_pool, 0) >= max_concurrent_per_pool)
+    need_transfer = bool(
+        (isinstance(gem_u7, (int, float)) and gem_u7 >= weekly_transfer_threshold)
+        or gem.get("weekly_early_exhaust_risk")
+        or gem_over_conc
+    )
+    if need_transfer and cod.get("safe") and not cod_over_conc:
+        return {"recommended": True, "from": "gemini", "to": "codex",
+                "reason": "concurrency_limit" if gem_over_conc else "weekly_80pct_or_early_exhaust"}
+    return {"recommended": False, "from": None, "to": None, "reason": "no_transfer_needed"}
+
+
+def _quota_apply_net_gain(ng, quota=None):
+    """순이익 라우터가 고른 위임 경로(gemini_research/codex_codepack/joint_audit)에
+    한도 원장의 안전한 계정을 붙이고, 그 제공자의 모든 계정이 임계 초과면 pickle_direct 로 회피한다.
+    unknown 은 회피하지도 여유로 치지도 않는다(사유 unknown_fallback 으로 표기)."""
+    if not isinstance(ng, dict):
+        return ng
+    route_v = str(ng.get("route") or "")
+    need = {"gemini_research": ("gemini",), "codex_codepack": ("codex",),
+            "joint_audit": ("codex", "gemini")}.get(route_v)
+    if not need:
+        return ng
+    q = quota if isinstance(quota, dict) and quota.get("available") else quota_assign(providers=need)
+    if not isinstance(q, dict) or not q.get("available"):
+        return ng
+    out = dict(ng)
+    picks = {}
+    for prov in need:
+        p = (q.get("providers") or {}).get(prov) or {}
+        acct = p.get("account") or {}
+        picks[prov] = {"selected": p.get("selected"), "reason": p.get("reason"),
+                       "state": acct.get("state"),
+                       "remaining_5h_percent": acct.get("primary_5h_remaining_percent"),
+                       "remaining_7d_percent": acct.get("secondary_7d_remaining_percent"),
+                       "threshold": q.get("threshold")}
+    out["quota_accounts"] = picks
+    if all(picks[prov].get("reason") == "all_exhausted_best_effort" for prov in need):
+        out["route_original"] = route_v
+        out["route"] = "pickle_direct"
+        out["quota_blocked"] = True
+        out["quota_block_reason"] = "quota_exhausted:" + ",".join(need)
+        out["reason"] = "quota_exhausted_" + "+".join(need)
+    else:
+        out["quota_blocked"] = False
+    return out
+
+
+def quota_parse_agy_usage(text):
+    """`agy usage` 출력 파싱(0토큰 CLI). 예:
+      Gemini Models<TAB>Weekly Limit Remaining<TAB>28%<TAB>2027-01-05T14:12:58Z
+      Gemini Models<TAB>Five Hour Limit Remaining<TAB>90%<TAB>2027-01-01T08:19:19Z
+    → {'signed_in': True, 'groups': {'gemini_models': {'weekly_remaining_percent': 28.0, ...}, ...}}
+    로그인 안 됨 문구만 있으면 {'signed_in': False, 'error': ...}."""
+    groups = {}
+    signed_in = False
+    err = None
+    for raw in (text or "").splitlines():
+        ln = raw.replace("\\t", "\t").strip()
+        if not ln:
+            continue
+        low = ln.lower()
+        if "sign in" in low or low.startswith("error"):
+            err = ln[:160]
+            continue
+        parts = ln.split("\t")
+        if len(parts) < 3:
+            continue
+        grp = parts[0].strip().lower().replace(" ", "_")
+        label = parts[1].strip().lower()
+        val = parts[2].strip().rstrip("%").strip()
+        ts = parts[3].strip() if len(parts) > 3 else ""
+        try:
+            pct = float(val)
+        except ValueError:
+            continue
+        signed_in = True
+        g = groups.setdefault(grp, {})
+        ep = _quota_parse_iso(ts) if ts else None
+        if "weekly" in label:
+            g["weekly_remaining_percent"] = pct
+            g["weekly_resets_at"] = _quota_iso(ep) if ep else None
+            g["weekly_resets_at_epoch"] = int(ep) if ep else None
+        elif "five hour" in label or "five_hour" in label or "5h" in label:
+            g["five_hour_remaining_percent"] = pct
+            g["five_hour_resets_at"] = _quota_iso(ep) if ep else None
+            g["five_hour_resets_at_epoch"] = int(ep) if ep else None
+    return {"signed_in": signed_in, "error": err, "groups": groups}
+
+
+def _quota_rebuild_pools(led):
+    """같은 pool_id 를 하나의 풀로 묶는다 — 잔여는 합산하지 않고 대표(가장 최신 실측) 1개만 기록."""
+    accts = led.get("accounts") if isinstance(led.get("accounts"), dict) else {}
+    pools = {}
+    for name, ent in accts.items():
+        if not isinstance(ent, dict):
+            continue
+        pid = str(ent.get("pool_id") or ("%s:%s" % (ent.get("provider") or "?", name)))
+        p = pools.setdefault(pid, {"pool_id": pid, "provider": ent.get("provider"),
+                                   "members": [], "counted_once": True,
+                                   "note": "같은 풀은 잔여를 합산하지 않는다(대표 1개만)"})
+        p["members"].append(name)
+    for pid, p in pools.items():
+        p["shared"] = len(p["members"]) > 1
+        best = None
+        for m in p["members"]:
+            ent = accts.get(m) if isinstance(accts.get(m), dict) else {}
+            mt = _quota_parse_iso(ent.get("measured_at"))
+            if mt is not None and (best is None or mt > best[0]):
+                best = (mt, m)
+        if best:
+            rep = accts.get(best[1]) or {}
+            p["representative"] = best[1]
+            p["measured_at"] = rep.get("measured_at")
+            p["primary_5h_resets_at"] = rep.get("primary_5h_resets_at")
+            p["secondary_7d_resets_at"] = rep.get("secondary_7d_resets_at")
+            # 풀 값은 멤버 중 가장 많이 쓴(보수적) 값 — 잔여를 합산하지 않는다
+            u5s = [accts[m].get("primary_5h_used_percent") for m in p["members"]
+                   if isinstance(accts.get(m), dict) and isinstance(accts[m].get("primary_5h_used_percent"), (int, float))
+                   and not isinstance(accts[m].get("primary_5h_used_percent"), bool)]
+            u7s = [accts[m].get("secondary_7d_used_percent") for m in p["members"]
+                   if isinstance(accts.get(m), dict) and isinstance(accts[m].get("secondary_7d_used_percent"), (int, float))
+                   and not isinstance(accts[m].get("secondary_7d_used_percent"), bool)]
+            p["primary_5h_used_percent"] = max(u5s) if u5s else None
+            p["secondary_7d_used_percent"] = max(u7s) if u7s else None
+            p["members_disagree"] = bool((len(set(u5s)) > 1) or (len(set(u7s)) > 1))
+    led["pools"] = pools
+    return pools
+
+
+def _quota_write_merge(entries, path=None):
+    """원장에 entries(계정키→항목)를 합쳐 원자적으로 저장. receipts 폴더 flock 으로 다른 기록자와 직렬화."""
+    p = path or _quota_path()
+    res = {"path": p, "updated": False}
+    try:
+        d = os.path.dirname(p)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        import fcntl
+        dir_fd = os.open(d or ".", os.O_RDONLY)
+        try:
+            fcntl.flock(dir_fd, fcntl.LOCK_EX)
+            try:
+                with open(p, encoding="utf-8") as fh:
+                    led = json.load(fh)
+                if not isinstance(led, dict):
+                    led = {}
+            except Exception:  # noqa: BLE001 — 없거나 깨진 원장은 새로 만든다
+                led = {}
+            accts = led.get("accounts") if isinstance(led.get("accounts"), dict) else {}
+            for k, v in (entries or {}).items():
+                if isinstance(v, dict):
+                    accts[str(k)] = v
+            led = {"schema": QUOTA_SCHEMA, "updated_at": _quota_iso(time.time()),
+                   "accounts": accts, "unknown_not_counted_as_plenty": True}
+            _quota_rebuild_pools(led)
+            tmp = p + ".tmp.%d" % os.getpid()
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(led, fh, ensure_ascii=False, indent=1)
+            os.replace(tmp, p)
+            res.update({"updated": True, "accounts": len(accts)})
+        finally:
+            try:
+                fcntl.flock(dir_fd, fcntl.LOCK_UN)
+            except Exception:  # noqa: BLE001
+                pass
+            os.close(dir_fd)
+    except Exception as exc:  # noqa: BLE001 — 원장 쓰기 실패가 라우터를 막지 않는다
+        res["error"] = type(exc).__name__
+    return res
+
+
+def quota_refresh_agy(homes=None, path=None, timeout=20, stale_sec=None, now=None, ledger=None):
+    """`agy usage`(0토큰 CLI)로 Gemini 계정의 5h/7d 잔여율·리셋 시각을 읽어 원장에 합친다.
+    - agy 는 '남은 %' 를 보고하므로 used = 100 - remaining 로 통일(Codex 와 같은 의미 체계).
+    - 5h/7d 리셋 시각이 같은 홈끼리는 같은 한도 풀(pool_id) — 잔여를 합산하지 않는다.
+    - stale_sec 이 주어지면 원장 Gemini 실측이 그보다 새로우면 건너뛴다(게이트가 자주 불러도 agy 호출 최소화)."""
+    now = time.time() if now is None else float(now)
+    base = os.path.join(os.path.expanduser("~"), ".gemini-homes")
+    home_list = [str(h) for h in (homes or QUOTA_AGY_HOMES)]
+    led = ledger if isinstance(ledger, dict) else _quota_load(path)[0]
+    if stale_sec is not None and isinstance(led, dict):
+        newest = None
+        for _k, e in (led.get("accounts") or {}).items():
+            if not isinstance(e, dict) or str(e.get("provider") or "") != "gemini":
+                continue
+            ep = _quota_parse_iso(e.get("measured_at"))
+            if ep is not None and (newest is None or ep > newest):
+                newest = ep
+        if newest is not None and (now - newest) <= float(stale_sec):
+            return {"ok": True, "skipped": "fresh", "age_sec": int(now - newest), "stale_sec": float(stale_sec)}
+    agy = shutil.which("agy") or "/home/fred9303/.local/bin/agy"
+    if not os.path.isfile(agy):
+        return {"ok": False, "reason": "agy_missing", "accounts": {}}
+
+    def _one(h):
+        hd = os.path.join(base, h)
+        if not os.path.isdir(hd):
+            return h, None, "home_missing"
+        env = dict(os.environ)
+        env["HOME"] = hd
+        try:
+            p = subprocess.run([agy, "usage"], capture_output=True, text=True, timeout=timeout, env=env)
+        except Exception as e:  # noqa: BLE001
+            return h, None, type(e).__name__
+        return h, (p.stdout or ""), ((p.stderr or "").strip()[:160] or None)
+
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, min(2, len(home_list)))) as ex:
+            outs = list(ex.map(_one, home_list))
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "reason": "exec_error:%s" % type(e).__name__, "accounts": {}}
+    measured_at = _quota_iso(now)
+    entries, errors = {}, {}
+    for h, out, err in outs:
+        home_dir = os.path.join(base, h)
+        ent = {"account": h, "provider": "gemini", "home": home_dir, "model": None,
+               "token_usage": None, "token_usage_note": "agy usage 는 잔여율만 보고(토큰 수 미제공)",
+               "source": "agy usage", "measured_at": None,
+               "primary_5h_used_percent": None, "primary_5h_resets_at": None, "primary_5h_resets_at_epoch": None,
+               "secondary_7d_used_percent": None, "secondary_7d_resets_at": None,
+               "secondary_7d_resets_at_epoch": None,
+               "pool_id": "gemini:" + h, "source_state": "UNKNOWN"}
+        if out is None:
+            ent["unknown_reason"] = "agy_" + str(err or "error")
+            errors[h] = ent["unknown_reason"]
+            entries[h] = ent
+            continue
+        parsed = quota_parse_agy_usage(out)
+        if not parsed.get("signed_in"):
+            ent["unknown_reason"] = "agy_not_signed_in"
+            if parsed.get("error"):
+                ent["agy_error"] = parsed["error"]
+            errors[h] = "agy_not_signed_in"
+            entries[h] = ent
+            continue
+        g = (parsed.get("groups") or {}).get("gemini_models") or {}
+        r5 = g.get("five_hour_remaining_percent")
+        r7 = g.get("weekly_remaining_percent")
+        e5 = g.get("five_hour_resets_at_epoch")
+        e7 = g.get("weekly_resets_at_epoch")
+        if r5 is None and r7 is None:
+            ent["unknown_reason"] = "gemini_models_rows_missing"
+            errors[h] = "gemini_models_rows_missing"
+            entries[h] = ent
+            continue
+        fp = "%s|%s" % (e5 or "-", e7 or "-")
+        ent.update({
+            "primary_5h_used_percent": (round(100.0 - float(r5), 2) if r5 is not None else None),
+            "primary_5h_resets_at": g.get("five_hour_resets_at"),
+            "primary_5h_resets_at_epoch": e5,
+            "secondary_7d_used_percent": (round(100.0 - float(r7), 2) if r7 is not None else None),
+            "secondary_7d_resets_at": g.get("weekly_resets_at"),
+            "secondary_7d_resets_at_epoch": e7,
+            "remaining_5h_percent_reported": r5, "remaining_7d_percent_reported": r7,
+            "measured_at": measured_at, "source_state": "EXACT",
+            "value_basis": "used = 100 - remaining (agy usage reports Limit Remaining)",
+            "pool_id": ("gemini:pool:" + hashlib.sha1(fp.encode("utf-8")).hexdigest()[:12]) if (e5 or e7) else ("gemini:" + h),
+            "groups": parsed.get("groups") or {},
+            "agy_stderr": err,
+        })
+        entries[h] = ent
+    wr = _quota_write_merge(entries, path=path) if entries else {"updated": False}
+    return {"ok": True, "measured_at": measured_at, "accounts": list(entries.keys()),
+            "errors": errors or None, "entries": entries, "ledger": wr, "stale_sec": stale_sec}
+
+
+# ───────────────────────── 270101 DYNLOOP: 동적 지능 순환(무토큰 판단) ─────────────────────────
+#  모델·계정·추론 강도·실행 방법·재시도 전략을 AI 호출 없이 Python 계산만으로 고른다(무토큰).
+#  새 DB·파일·원장·스위치 없음 — 이미 있는 원장 셋만 읽는다(읽기 실패는 fail-open, 사유만 남김).
+#    성과 원장 state/agent_perf_stats.json  … auto_assign._worker_perf_scores 와 같은 공식(first_ok+verify−rework)
+#    실행 원장 logs/llm-usage.jsonl          … 최근 호출의 성공률(ok)·소요(ms)·토큰 비용
+#    한도 원장 state/receipts/quota_ledger_latest.json … quota_assign() 재사용(잔여율·리셋)
+#  결정 ① 난이도(decide_collab_level L0~L5) → reasoning_effort·실행 방법
+#       ② 후보(계정·모델) 동적 점수 = 성공률·속도·토큰 비용·재작업률·문맥 연속성·잔여 한도
+#       ③ 표본 부족(신규) 후보 → 저위험 작업에서만 제한적 탐색(3회 중 1회 회전, 영구 배제 없음)
+#       ④ 한도 기회비용 → 잔여 한도 낮은 계정은 단순 작업에서 회피하고 중요 작업에 보존
+#       ⑤ 실패 시 재시도 전략 → enrich_context / raise_effort / switch_model / independent_consult
+DYN_VERSION = "270101.v1"
+DYN_USAGE_TAIL_BYTES = 384 * 1024
+DYN_CACHE_TTL_SEC = 60.0
+DYN_MIN_SAMPLES = 3
+DYN_EXPLORE_EVERY = 3
+DYN_RESERVE_USED_PCT = 70.0
+DYN_CONSERVE_PENALTY = 20.0
+DYN_UNCERTAIN_PENALTY = 8.0  # 표본 부족 후보는 중요 작업에서만 감점(탐색은 저위험 작업 전용)
+DYN_SPEED_REF_MIN = 60.0
+DYN_TOKEN_REF = 50000.0
+DYN_WEIGHTS = {"success": 0.30, "speed": 0.15, "cost": 0.10, "rework": 0.15, "context": 0.10, "quota": 0.20}
+DYN_EFFORT_BY_LEVEL = {"L0": "python_sql", "L1": "low", "L2": "medium", "L3": "medium", "L4": "high", "L5": "xhigh"}
+DYN_EFFORT_LADDER = ("python_sql", "low", "medium", "high", "xhigh")
+DYN_RETRY_LADDER = ("enrich_context", "raise_effort", "switch_model", "independent_consult")
+DYN_RETRY_RX = (
+    ("enrich_context", re.compile(r"문맥|context|잘림|truncat|토큰\s*부족|입력\s*부족|incomplete|missing|누락|자료\s*부족", re.I)),
+    ("switch_model", re.compile(r"한도|quota|rate[\s_-]?limit|429|소진|exhaust|unavailable|사용\s*불가|timeout|시간\s*초과|crash|exception|도구\s*오류|tool_error|model_error", re.I)),
+    ("raise_effort", re.compile(r"추론|reason|논리|logic|오답|틀|부정확|정확도|검증|verify|assert|테스트|test|실패|fail|시험|품질", re.I)),
+)
+#  시험용 경로 주입(기존 _QUOTA_PATH_OVERRIDE 와 같은 패턴 — 환경변수 스위치 아님)
+_DYN_PERF_PATH_OVERRIDE = None
+_DYN_USAGE_PATH_OVERRIDE = None
+_DYN_CACHE = {}
+
+
+def _dyn_num(v):
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if f != f or f in (float("inf"), float("-inf")):
+        return None
+    return f
+
+
+def _dyn_cached(kind, path, loader):
+    """같은 파일이 안 바뀌었으면(mtime·size) 다시 읽지 않는다. 자주 커지는 로그는 TTL(60초) 안이면 재사용."""
+    now = time.time()
+    try:
+        st = os.stat(path)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        _DYN_CACHE.pop((kind, path), None)
+        return loader(path)
+    hit = _DYN_CACHE.get((kind, path))
+    if hit and (hit[0] == sig or (now - hit[2]) < DYN_CACHE_TTL_SEC):
+        return hit[1]
+    val = loader(path)
+    _DYN_CACHE[(kind, path)] = (sig, val, now)
+    return val
+
+
+def _dyn_perf_lookup(names, path=None):
+    """agent_perf_stats.json 에서 필요한 worker 행만 뽑는다(전체 JSON 파싱 대신 '"who"' 행만 찾아 그 객체만 디코드).
+    점수식은 auto_assign._worker_perf_scores 와 동일(first_ok_pct + verify_pass_pct − rework_pct)."""
+    p = path or _DYN_PERF_PATH_OVERRIDE or os.path.join(STATE_DIR, "agent_perf_stats.json")
+    want = sorted({str(n).strip().lower() for n in (names or ()) if str(n).strip()})
+    try:
+        st = os.stat(p)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {}, "missing"
+    key = ("perf", p, tuple(want))
+    hit = _DYN_CACHE.get(key)
+    if hit and hit[0] == sig:
+        return hit[1]
+    try:
+        with open(p, encoding="utf-8", errors="ignore") as fh:
+            raw = fh.read()
+    except OSError:
+        return {}, "error"
+    rows = {}
+    for nm in want:
+        idx = raw.find('"who": "%s"' % nm)
+        if idx < 0:
+            continue
+        s = raw.rfind("{", 0, idx)
+        if s < 0:
+            continue
+        try:
+            row, _end = json.JSONDecoder().raw_decode(raw, s)
+        except Exception:  # noqa: BLE001 — 이상한 행은 건너뛴다
+            continue
+        if not isinstance(row, dict) or str(row.get("who") or "").strip().lower() != nm:
+            continue
+        ok = _dyn_num(row.get("first_ok_pct"))
+        vp = _dyn_num(row.get("verify_pass_pct"))
+        rw = _dyn_num(row.get("rework_pct"))
+        rows[nm] = {"done": int(_dyn_num(row.get("done")) or 0), "first_ok_pct": ok,
+                    "verify_pass_pct": vp, "rework_pct": rw, "avg_min": _dyn_num(row.get("avg_min")),
+                    "perf_score": round((ok or 0.0) + (vp or 0.0) - (rw or 0.0), 2)}
+    state = "ok" if rows else ("no_match" if '"workers"' in raw else "empty_or_invalid")
+    _DYN_CACHE[key] = (sig, (rows, state))
+    return rows, state
+
+
+def _dyn_bump(agg, key, ok, ms, tok, model):
+    a = agg.get(key)
+    if a is None:
+        a = agg[key] = {"n": 0, "ok_n": 0, "ok_known": 0, "ms_sum": 0.0, "ms_n": 0,
+                        "tok_sum": 0.0, "tok_n": 0, "models": {}}
+    a["n"] += 1
+    if ok is not None:
+        a["ok_known"] += 1
+        a["ok_n"] += 1 if ok else 0
+    if ms is not None:
+        a["ms_sum"] += ms
+        a["ms_n"] += 1
+    if tok is not None:
+        a["tok_sum"] += tok
+        a["tok_n"] += 1
+    if model:
+        a["models"][model] = a["models"].get(model, 0) + 1
+
+
+def _dyn_finish(agg):
+    out = {}
+    for k, a in agg.items():
+        top = sorted(a["models"].items(), key=lambda kv: (-kv[1], kv[0]))[:1]
+        out[k] = {"n": a["n"],
+                  "ok_rate": round(a["ok_n"] / float(a["ok_known"]), 4) if a["ok_known"] else None,
+                  "avg_ms": round(a["ms_sum"] / a["ms_n"], 1) if a["ms_n"] else None,
+                  "tokens_avg": round(a["tok_sum"] / a["tok_n"], 1) if a["tok_n"] else None,
+                  "top_model": top[0][0] if top else None}
+    return out
+
+
+def _dyn_usage_parse(path):
+    """logs/llm-usage.jsonl 꼬리(최근 DYN_USAGE_TAIL_BYTES) → worker별·모델별 성공률/소요/토큰 평균, 티켓별 담당 이력."""
+    agg_w, agg_m, tickets = {}, {}, {}
+    n = 0
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            if size > DYN_USAGE_TAIL_BYTES:
+                fh.seek(size - DYN_USAGE_TAIL_BYTES)
+                fh.readline()  # 잘린 첫 줄 버림
+            for raw in fh:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    r = json.loads(raw)
+                except Exception:  # noqa: BLE001 — 깨진 줄은 건너뛴다
+                    continue
+                if not isinstance(r, dict):
+                    continue
+                n += 1
+                ok = r.get("ok") if isinstance(r.get("ok"), bool) else (False if r.get("error") else None)
+                ms = _dyn_num(r.get("ms"))
+                ms = ms if (ms is not None and ms > 0) else None
+                it, ot = r.get("input_tokens"), r.get("output_tokens")
+                if not (isinstance(it, int) and not isinstance(it, bool) and isinstance(ot, int) and not isinstance(ot, bool)):
+                    it, ot = r.get("in"), r.get("out")
+                tok = (it + ot) if (_dyn_num(it) is not None and _dyn_num(ot) is not None) else None
+                model = str(r.get("model_used") or r.get("model") or "").strip() or None
+                worker = str(r.get("worker_id") or "").strip().lower() or None
+                if worker:
+                    _dyn_bump(agg_w, worker, ok, ms, tok, model)
+                if model:
+                    _dyn_bump(agg_m, model, ok, ms, tok, None)
+                tid = str(r.get("ticket_id") or "").strip()
+                if tid and worker:
+                    t = tickets.setdefault(tid, {})
+                    t[worker] = t.get(worker, 0) + 1
+    except OSError:
+        return {"by_worker": {}, "by_model": {}, "tickets": {}, "n": 0}, (
+            "missing" if not os.path.isfile(path) else "error")
+    return ({"by_worker": _dyn_finish(agg_w), "by_model": _dyn_finish(agg_m), "tickets": tickets, "n": n},
+            ("ok" if n else "empty_or_invalid"))
+
+
+def _dyn_usage_ledger(path=None):
+    p = path or _DYN_USAGE_PATH_OVERRIDE or os.path.join(HERMES_HOME, "logs", "llm-usage.jsonl")
+    return _dyn_cached("usage", p, _dyn_usage_parse)
+
+
+def _dyn_preload():
+    """route() 가 축 조회와 나란히 미리 읽어 두는 동적 순환 원장 캐시(같은 스레드풀 · 실패는 조용히 무시).
+    기본 후보(QUOTA_CANDIDATES) 이름으로 성과 행과 실행 원장을 데워 둔다 — 같은 이름 집합이면 뒤에서 재읽기 0."""
+    try:
+        names = set()
+        for _cands in QUOTA_CANDIDATES.values():
+            for _a in _cands:
+                _acct = quota_canonical_account(_a)
+                names.add(str(_a).lower())
+                names.add(str(_acct).lower())
+                for _w in quota_worker_aliases(_acct):
+                    names.add(str(_w).lower())
+        _dyn_perf_lookup(names)
+        _dyn_usage_ledger()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _dyn_quota_map(quota):
+    """quota_assign() 결과 → {계정: 한도 상태(+quota_selected 표시)}."""
+    out = {}
+    for _prov, r in ((quota or {}).get("providers") or {}).items():
+        if not isinstance(r, dict):
+            continue
+        sel = str(r.get("selected") or "")
+        for c in (r.get("candidates") or []):
+            if isinstance(c, dict) and c.get("account"):
+                cc = dict(c)
+                cc["quota_selected"] = bool(sel and str(c.get("account")) == sel)
+                out[str(c["account"])] = cc
+    return out
+
+
+def dyn_retry_strategy(ctx=None, attempt=None, last_error="", current_effort=""):
+    """실패 유형·횟수에 따라 다음 대응 1개를 고른다(무토큰).
+    같은 호출 무조건 반복 대신 enrich_context → raise_effort → switch_model → independent_consult 순으로 올린다.
+    실패 신호가 없으면 None."""
+    ctx = ctx if isinstance(ctx, dict) else {}
+    try:
+        n = int(ctx.get("prior_failures", ctx.get("repeat_failures",
+                    ctx.get("fail_count", ctx.get("failed_attempts", 0)))) or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if attempt is not None:
+        try:
+            n = max(n, int(attempt))
+        except (TypeError, ValueError):
+            pass
+    err = str(last_error or ctx.get("last_error") or ctx.get("error_type") or ctx.get("error") or "").strip()
+    hist = [str(x) for x in (ctx.get("retry_history") or [])] if isinstance(ctx.get("retry_history"), (list, tuple)) else []
+    if n <= 0 and not err:
+        return None
+    primary, why = "", ""
+    for strat, rx in DYN_RETRY_RX:
+        if err and rx.search(err):
+            primary, why = strat, "실패 유형 일치(%s)" % strat
+            break
+    if not primary:
+        primary = DYN_RETRY_LADDER[min(max(n, 1) - 1, len(DYN_RETRY_LADDER) - 1)]
+        why = "실패 유형 미상 → 실패 횟수 %d 기준" % n
+    idx = max(DYN_RETRY_LADDER.index(primary), min(max(n, 1) - 1, len(DYN_RETRY_LADDER) - 1))
+    if n >= len(DYN_RETRY_LADDER):
+        idx = len(DYN_RETRY_LADDER) - 1
+    strategy = DYN_RETRY_LADDER[idx]
+    avoid = False
+    if strategy in hist:  # 이미 쓴 전략이면 한 단계 위로
+        avoid = True
+        strategy = next((s for s in DYN_RETRY_LADDER[idx + 1:] if s not in hist), DYN_RETRY_LADDER[-1])
+    out = {"strategy": strategy, "attempt": n, "error_type": (primary if err else "unknown"), "reason": why,
+           "avoid_repeat": avoid, "multi_verify": strategy == "independent_consult",
+           "verifiers": 2 if strategy == "independent_consult" else 1}
+    if strategy == "raise_effort":
+        cur = str(current_effort or "").strip().lower()
+        nxt = "high"
+        if cur in DYN_EFFORT_LADDER:
+            nxt = DYN_EFFORT_LADDER[min(DYN_EFFORT_LADDER.index(cur) + 1, len(DYN_EFFORT_LADDER) - 1)]
+        out["effort_after"] = nxt
+    return out
+
+
+def dyn_loop(q, ctx=None, recs=None, collab=None, quota=None, perf=None, usage=None):
+    """동적 지능 순환 1회 판정(무토큰 Python). route() 가 부르고 단독 호출도 된다.
+    원장이 없거나 깨져도 예외 없이 '지금 있는 정보만'으로 판정한다(fail-open)."""
+    t0 = time.perf_counter()
+    ctx = ctx if isinstance(ctx, dict) else {}
+    if collab is None:
+        try:
+            collab = decide_collab_level(q, ctx, recs)
+        except Exception:  # noqa: BLE001
+            collab = {"level": "L2", "label": COLLAB_LEVELS["L2"]["label"], "reason": "collab_fallback"}
+    level = str((collab or {}).get("level") or "L2").upper()
+    if level not in DYN_EFFORT_BY_LEVEL:
+        level = "L2"
+    effort_base = DYN_EFFORT_BY_LEVEL[level]
+    simple = level in ("L0", "L1", "L2")
+    low_risk = (simple and not ctx.get("is_high_risk_structural")
+                and str(ctx.get("risk") or "").strip().lower() not in ("high", "critical", "높음", "치명", "심각")
+                and not ctx.get("system_wide")
+                and str(ctx.get("priority") or "").strip().lower() not in ("high", "urgent", "p0", "p1"))
+    # ① 실행 방법 — L0 는 모델 없이 Python/SQL(0토큰), 나머지는 추론 강도를 붙여 LLM
+    top_zero = next((h for h in (recs or []) if isinstance(h, dict) and h.get("zero_won")
+                     and h.get("axis") in ("script", "core", "watch") and h.get("command")), None)
+    if effort_base == "python_sql":
+        execution = {"method": "python_sql", "zero_token": True, "command": (top_zero or {}).get("command"),
+                     "why": "L0 — 기존 해결법·Python/SQL 직접 해결(모델 호출 0토큰)"}
+    else:
+        execution = {"method": "llm", "zero_token": False,
+                     "command": (top_zero or {}).get("command") if (top_zero and level == "L1") else None,
+                     "why": "%s — 추론 강도 %s%s" % (level, effort_base,
+                                                   (" · 0원 기존 도구 매칭=%s" % top_zero.get("name")) if top_zero else "")}
+    multi_verify = level == "L5" or (level == "L4" and bool(ctx.get("cross_validate") or ctx.get("needs_cross_check")))
+    # 원장 셋 읽기(fail-open) — 한도 원장(수 ms) 먼저 → 후보 이름이 정해지면 성과 원장은 그 이름 행만 조회
+    if not isinstance(quota, dict):
+        try:
+            quota = quota_assign()
+        except Exception:  # noqa: BLE001
+            quota = {"available": False, "ledger_error": "exception"}
+    quota_state = "ok" if quota.get("available") else str(quota.get("ledger_error") or quota.get("error") or "missing")
+    qmap = _dyn_quota_map(quota)
+    want_perf = set()
+    for _acct in qmap:
+        for _w in (quota_worker_aliases(_acct) or [_acct]):
+            want_perf.add(str(_w).lower())
+            want_perf.add(str(_acct).lower())
+    if isinstance(perf, dict):
+        perf_state = "injected"
+    else:
+        try:
+            perf, perf_state = _dyn_perf_lookup(want_perf)
+        except Exception:  # noqa: BLE001
+            perf, perf_state = {}, "error"
+    if isinstance(usage, dict):
+        usage_state = "injected"
+    else:
+        try:
+            usage, usage_state = _dyn_usage_ledger()
+        except Exception:  # noqa: BLE001
+            usage, usage_state = {}, "error"
+    by_worker = (usage or {}).get("by_worker") or {}
+    tickets = (usage or {}).get("tickets") or {}
+    ticket_key = str(ctx.get("ticket") or "").strip()
+    ticket_workers = tickets.get(ticket_key) if ticket_key else None
+    try:
+        _qled, _ = _quota_load()
+    except Exception:  # noqa: BLE001
+        _qled = None
+    # ② 후보 점수 — 기존 한도 원장 계정(+워커 별칭)에 성과·실행 지표를 붙여 0~100
+    cands = []
+    for acct, st in qmap.items():
+        _ent = quota_entry_for(_qled, acct) if _qled else None
+        for w in (quota_worker_aliases(acct) or [acct]):
+            wl = str(w).lower()
+            p = (perf or {}).get(wl) or (perf or {}).get(str(acct).lower())
+            p = p if isinstance(p, dict) else None
+            u = by_worker.get(wl) or by_worker.get(str(acct).lower()) or {}
+            u = u if isinstance(u, dict) else {}
+            used_vals = [x for x in (st.get("primary_5h_used_percent"), st.get("secondary_7d_used_percent"))
+                         if isinstance(x, (int, float)) and not isinstance(x, bool)]
+            used_eff = max(used_vals) if used_vals else None
+            rem_vals = [x for x in (st.get("primary_5h_remaining_percent"), st.get("secondary_7d_remaining_percent"))
+                        if isinstance(x, (int, float)) and not isinstance(x, bool)]
+            quota_rem = min(rem_vals) if rem_vals else None
+            s_success = s_speed = None
+            if p and p.get("first_ok_pct") is not None:
+                s_success = max(0.0, min(1.0, ((p.get("first_ok_pct") or 0.0) + (p.get("verify_pass_pct") or 0.0)) / 200.0))
+            if s_success is None and isinstance(u.get("ok_rate"), (int, float)):
+                s_success = max(0.0, min(1.0, float(u["ok_rate"])))
+            if p and p.get("avg_min") is not None:
+                s_speed = max(0.0, 1.0 - min(1.0, float(p["avg_min"]) / DYN_SPEED_REF_MIN))
+            if s_speed is None and isinstance(u.get("avg_ms"), (int, float)):
+                s_speed = max(0.0, 1.0 - min(1.0, float(u["avg_ms"]) / (DYN_SPEED_REF_MIN * 60000.0)))
+            s_cost = 0.5 if not isinstance(u.get("tokens_avg"), (int, float)) else max(
+                0.0, 1.0 - min(1.0, float(u["tokens_avg"]) / DYN_TOKEN_REF))
+            s_rework = 0.5 if (not p or p.get("rework_pct") is None) else max(
+                0.0, 1.0 - min(1.0, float(p["rework_pct"]) / 100.0))
+            if not ticket_workers:
+                s_ctx = 0.5
+            else:
+                s_ctx = 1.0 if (wl in ticket_workers or str(acct).lower() in ticket_workers) else 0.0
+            s_quota = 0.5 if quota_rem is None else max(0.0, min(1.0, float(quota_rem) / 100.0))
+            breakdown = {"success": round(s_success if s_success is not None else 0.5, 4),
+                         "speed": round(s_speed if s_speed is not None else 0.5, 4),
+                         "cost": round(s_cost, 4), "rework": round(s_rework, 4),
+                         "context": round(s_ctx, 4), "quota": round(s_quota, 4)}
+            base = 100.0 * sum(DYN_WEIGHTS[k] * breakdown[k] for k in DYN_WEIGHTS)
+            low_quota = bool(used_eff is not None and used_eff >= DYN_RESERVE_USED_PCT)
+            conserve = bool(low_quota and simple)      # ④ 단순 작업에서 회피(기회비용)
+            preserve = bool(low_quota and not simple)  # ④ 중요 작업에 보존
+            samples = int((p or {}).get("done") or 0)
+            exploration = bool(p is None or samples < DYN_MIN_SAMPLES)
+            uncertain_important = bool(exploration and not simple)  # ③ 표본 부족 후보는 중요 작업에서 감점(배제는 아님)
+            score = base - (DYN_CONSERVE_PENALTY if conserve else 0.0) - (DYN_UNCERTAIN_PENALTY if uncertain_important else 0.0)
+            exhausted = bool(st.get("exhausted")) or (used_eff is not None and used_eff >= QUOTA_THRESHOLD_DEFAULT)
+            cands.append({
+                "worker": wl, "account": acct, "provider": str(st.get("provider") or ""),
+                "model": u.get("top_model") or ((_ent or {}).get("model") if isinstance(_ent, dict) else None),
+                "score": round(max(0.0, score), 1), "base_score": round(base, 1), "breakdown": breakdown,
+                "samples": samples, "usage_n": int(u.get("n") or 0),
+                "exploration": exploration, "uncertain_important": uncertain_important,
+                "conserve": conserve, "preserve": preserve, "low_quota": low_quota,
+                "exhausted": exhausted, "quota_selected": bool(st.get("quota_selected")),
+                "quota_state": st.get("state"), "remaining_5h": st.get("primary_5h_remaining_percent"),
+                "remaining_7d": st.get("secondary_7d_remaining_percent"),
+                "perf_score": (p or {}).get("perf_score"), "ok_rate": u.get("ok_rate"),
+                "avg_min": (p or {}).get("avg_min"), "tokens_avg": u.get("tokens_avg"),
+                "rework_pct": (p or {}).get("rework_pct"),
+            })
+    cands.sort(key=lambda c: (-c["score"], 0 if c["quota_selected"] else 1, c["worker"]))
+    healthy = [c for c in cands if not c["exhausted"]]
+    explore_pool = [c for c in healthy if c["exploration"] and not c["conserve"]]
+    # ③ 표본 부족 후보는 저위험 작업에서만, 3회 중 1회(키 해시 회전) 탐색 기회
+    key = ticket_key or str(q or "")
+    due = bool(low_risk and explore_pool and int(hashlib.sha256(key.encode("utf-8")).hexdigest()[:8], 16)
+               % DYN_EXPLORE_EVERY == 0)
+    picked, via = None, None
+    if due:
+        picked, via = explore_pool[0], "exploration_trial"
+    elif healthy:
+        picked, via = healthy[0], "best_score"
+    elif cands:
+        picked, via = cands[0], "all_exhausted_best_effort"
+    assign = None
+    if picked:
+        assign = {"worker": picked["worker"], "account": picked["account"], "provider": picked["provider"],
+                  "model": picked["model"], "score": picked["score"], "via": via,
+                  "exploration": picked["exploration"], "conserve": picked["conserve"],
+                  "preserve_for_important": picked["preserve"], "breakdown": picked["breakdown"]}
+    # ⑤ 실패 신호가 있으면 재시도 전략
+    retry = None
+    try:
+        retry = dyn_retry_strategy(ctx, current_effort=effort_base)
+        if retry:
+            if retry.get("strategy") == "switch_model":
+                alt = next((c for c in healthy if picked is None or c["worker"] != picked["worker"]), None)
+                if alt:
+                    retry["switch_to"] = {"worker": alt["worker"], "account": alt["account"],
+                                          "model": alt["model"], "score": alt["score"]}
+            elif retry.get("strategy") == "independent_consult":
+                multi_verify = True
+    except Exception:  # noqa: BLE001
+        retry = None
+    effort = effort_base
+    if retry and retry.get("strategy") == "raise_effort" and retry.get("effort_after") in DYN_EFFORT_LADDER:
+        if DYN_EFFORT_LADDER.index(retry["effort_after"]) > DYN_EFFORT_LADDER.index(effort):
+            effort = retry["effort_after"]
+    cand_keys = ("worker", "account", "provider", "model", "score", "breakdown", "samples", "usage_n",
+                 "exploration", "uncertain_important", "conserve", "preserve", "exhausted", "quota_state", "remaining_5h",
+                 "remaining_7d", "perf_score", "ok_rate", "avg_min", "tokens_avg", "rework_pct")
+    return {
+        "version": DYN_VERSION, "zero_token": True, "enabled": True,
+        "difficulty": {"level": level, "label": (COLLAB_LEVELS.get(level) or {}).get("label"),
+                       "reason": str((collab or {}).get("reason") or "")[:120]},
+        "reasoning_effort": effort, "effort_base": effort_base,
+        "multi_verify": bool(multi_verify), "verifiers": 2 if multi_verify else (1 if effort != "python_sql" else 0),
+        "execution": execution, "assignment": assign,
+        "candidates_total": len(cands), "candidates": [{k: c[k] for k in cand_keys} for c in cands[:5]],
+        "opportunity_cost": {"threshold_used_percent": DYN_RESERVE_USED_PCT, "simple_task": simple,
+                             "held_back_simple": [c["worker"] for c in cands if c["conserve"]],
+                             "preserved_important": [c["worker"] for c in cands if c["preserve"]],
+                             "note": "잔여 한도 낮은 계정(사용률 %d%%↑)은 단순 작업에서 회피(−%s점)·중요 작업에 보존"
+                                     % (int(DYN_RESERVE_USED_PCT), DYN_CONSERVE_PENALTY)},
+        "exploration": {"min_samples": DYN_MIN_SAMPLES, "under_sampled": [c["worker"] for c in cands if c["exploration"]],
+                        "low_risk": low_risk, "rotation_mod": DYN_EXPLORE_EVERY, "trial_due": due,
+                        "note": "성과 표본 %d건 미만 후보는 저위험 작업에서 %d회 중 1회 탐색(미지 지표는 중립 0.5, 영구 배제 없음)"
+                                % (DYN_MIN_SAMPLES, DYN_EXPLORE_EVERY)},
+        "retry_strategy": retry, "weights": DYN_WEIGHTS,
+        "sources": {"perf": perf_state, "usage": usage_state, "quota": quota_state},
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+    }
+
+
+# ───────────────────────── 270101 COLLAB3: 사건 기반 협업 단계(L0~L5) 동적 판정 ─────────────────────────
+#  기본은 단독 실행(L0~L2). 명시적 복합·고위험·반복 실패일 때만 L3~L5 로 올린다(신규 DB·스위치·LLM 호출 0).
+#  L0 Python·SQL 직접 해결(기존 해결법) · L1 단일 무료 모델(단순 분류·추출·요약) · L2 단일 적합 모델(일반 분석·설계)
+#  L3 전문가 국소 자문 · L4 전문가 2인 교차 검증 · L5 전문가 3~4인 회의
+COLLAB_LEVELS = {
+    "L0": {"label": "Python·SQL 직접 해결", "use": "기존 해결법이 존재", "experts": []},
+    "L1": {"label": "단일 무료 모델", "use": "단순 분류·추출·요약", "experts": ["free_llm"]},
+    "L2": {"label": "단일 적합 모델", "use": "일반 분석·설계", "experts": ["single"]},
+    "L3": {"label": "전문가 국소 자문", "use": "특정 판단이 어려울 때", "experts": ["Astra"]},
+    "L4": {"label": "전문가 2인 교차 검증", "use": "중요한 변경·복합 난제", "experts": ["Neon", "Astra"]},
+    "L5": {"label": "전문가 3~4인 회의", "use": "시스템 전체 구조·고위험 의사결정", "experts": ["Neon", "Astra", "Sol", "Claude"]},
+}
+COLLAB_L0_RX = re.compile(r"파이썬|python|sql|쿼리|스크립트|정규식|일괄\s*치환|기계적|단순\s*변경", re.I)
+COLLAB_L1_RX = re.compile(r"요약|분류|추출|번역|정리|포맷|목록화|태그\s*붙|맞춤법|오타")
+COLLAB_L2_RX = re.compile(r"분석|설계|검토|조사|원인|개선안|계획|평가|리뷰")
+COLLAB_L3_RX = re.compile(r"판정|자문|전문가|국소|최소\s*수정|근본\s*원인|영향\s*범위|어느\s*쪽|상충|모호")
+COLLAB_L4_RX = re.compile(r"교차\s*검증|2인|두\s*명|복합\s*난제|중요한\s*변경|계약\s*변경|스키마\s*변경|여러\s*파일|다중\s*파일|전면\s*개편")
+COLLAB_L5_RX = re.compile(r"전체\s*구조|시스템\s*전체|전수|마이그레이션|고위험|전면\s*재설계|다중\s*서비스|전사|아키텍처\s*재설계|근본\s*구조")
+
+
+def decide_collab_level(q, ctx=None, recs=None):
+    """질의·문맥·추천 결과로 사건 기반 협업 단계(L0~L5)를 고른다. 반환: level·label·reason·experts·escalated.
+    기본은 단독 실행(L0~L2) — ctx 의 명시적 신호(복합·고위험·반복 실패·회의)나 질의의 명시 표현이 있을 때만 L3~L5 로 올린다."""
+    ctx = ctx if isinstance(ctx, dict) else {}
+    text = str(q or "")
+    _ex = str(ctx.get("collab_level") or "").strip().upper()
+    if _ex in COLLAB_LEVELS:
+        return {"level": _ex, "label": COLLAB_LEVELS[_ex]["label"], "reason": "명시 지정(collab_level=%s)" % _ex,
+                "experts": list(COLLAB_LEVELS[_ex]["experts"]), "escalated": _ex not in ("L0", "L1", "L2")}
+    # 1) 기본 단독 단계 (L0~L2)
+    lvl, base_reason = 2, "기본 단독 실행(일반 분석·설계)"
+    _tt = str(ctx.get("task_type") or "").strip().lower()
+    _l1 = bool(COLLAB_L1_RX.search(text) or _tt in ("classify", "extract", "summary", "translate", "format"))
+    _l2 = bool(COLLAB_L2_RX.search(text) or _tt in ("analysis", "design", "review", "research"))
+    if _l2:
+        lvl, base_reason = 2, "일반 분석·설계 신호"
+    elif _l1:
+        lvl, base_reason = 1, "단순 분류·추출·요약 신호"
+    if (COLLAB_L0_RX.search(text) or _tt in ("python", "sql", "script", "bulk", "mechanical", "fix")
+            or ctx.get("has_reusable_recipe") or ctx.get("existing_solution")):
+        lvl, base_reason = 0, "기존 해결법·Python·SQL 직접 해결"
+    if recs and isinstance(recs, list) and not _l2:
+        _top = recs[0] if recs else None
+        if (isinstance(_top, dict) and _top.get("zero_won") and _top.get("axis") in ("script", "watch", "core")
+                and float(_top.get("relevance") or 0) >= 50):
+            lvl, base_reason = 0, "0원 기존 도구·코어 직접 호출 매칭(%s)" % (_top.get("name") or _top.get("id") or "")
+    # 2) 상승 신호 — 있을 때만 L3~L5
+    esc = []
+    try:
+        _rf = int(ctx.get("prior_failures", ctx.get("repeat_failures", ctx.get("fail_count", 0))) or 0)
+    except Exception:  # noqa: BLE001
+        _rf = 0
+    if _rf >= 3:
+        esc.append((5, "반복 실패 %d회" % _rf))
+    elif _rf == 2:
+        esc.append((4, "반복 실패 2회"))
+    elif _rf == 1:
+        esc.append((3, "직전 실패 1회 — 국소 자문 필요"))
+    _risk = str(ctx.get("risk") or ctx.get("risk_level") or "").strip().lower()
+    _syswide = (bool(ctx.get("system_wide")) or str(ctx.get("scope") or "").strip().lower() in ("system", "전체", "all")
+                or bool(COLLAB_L5_RX.search(text)))
+    _cx = str(ctx.get("complexity") or "").strip().lower()
+    try:
+        _files = ctx.get("files")
+        _nfiles = len(_files) if isinstance(_files, (list, tuple, set)) else int(ctx.get("files_count") or 0)
+    except Exception:  # noqa: BLE001
+        _nfiles = 0
+    if _risk in ("critical", "치명", "심각"):
+        esc.append((5, "치명 위험(critical)"))
+    if ctx.get("is_high_risk_structural") or _risk in ("high", "높음"):
+        if _syswide or _cx in ("extreme", "매우복합"):
+            esc.append((5, "고위험 구조 변경 + 시스템 전체 범위"))
+        else:
+            esc.append((4, "고위험 구조 변경"))
+    if _syswide:
+        esc.append((5, "시스템 전체 구조·고위험 의사결정 신호"))
+    if ctx.get("meeting") or ctx.get("expert_meeting") or re.search(r"전문가\s*회의|[34]\s*인\s*회의|교차\s*토론", text):
+        esc.append((5, "전문가 회의 명시"))
+    if _cx in ("extreme", "매우복합", "system"):
+        esc.append((5, "초고난도(complexity=%s)" % _cx))
+    if ctx.get("cross_validate") or ctx.get("needs_cross_check") or COLLAB_L4_RX.search(text):
+        esc.append((4, "중요한 변경·복합 난제(교차 검증)"))
+    if _cx in ("complex", "복합", "high"):
+        esc.append((4, "복합 난제(complexity=%s)" % _cx))
+    if _nfiles >= 10:
+        esc.append((5, "대상 파일 %d개(시스템 전체)" % _nfiles))
+    elif _nfiles >= 4:
+        esc.append((4, "대상 파일 %d개(복합 변경)" % _nfiles))
+    if ctx.get("needs_consult") or COLLAB_L3_RX.search(text):
+        esc.append((3, "특정 판단 어려움 — 국소 자문 신호"))
+    _escalated = False
+    if esc:
+        _top_lvl = max(e[0] for e in esc)
+        if _top_lvl > lvl:
+            lvl = _top_lvl
+            _escalated = True
+            base_reason = " + ".join(dict.fromkeys(
+                r for l, r in sorted(esc, key=lambda x: -x[0]) if l == _top_lvl))
+    _key = "L%d" % lvl
+    return {"level": _key, "label": COLLAB_LEVELS[_key]["label"], "reason": base_reason,
+            "experts": list(COLLAB_LEVELS[_key]["experts"]), "escalated": _escalated}
+
+
+# ───────────────────────── 270101 할당량 원장: 제공자별로 안전한 계정 배정 ─────────────────────────
 def route(q, limit=5, ctx=None):
     t0 = time.perf_counter()
     q = unicodedata.normalize("NFC", str(q or "")).strip()
@@ -1317,7 +2537,8 @@ def route(q, limit=5, ctx=None):
                 "query": q, "recommended": [], "axes_queried": 0,
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1)}
 
-    with ThreadPoolExecutor(max_workers=5) as ex:
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        _dyn_pref = ex.submit(_dyn_preload)  # 270101 DYNLOOP: 축 조회와 겹쳐 원장 읽기(지연 숨김)
         futs = {
             "script": ex.submit(_axis_script, q),
             "skill": ex.submit(_axis_skill, q),
@@ -1349,6 +2570,11 @@ def route(q, limit=5, ctx=None):
     # 추천 항목에서 불필요한 내부 키 정리(투명성은 유지)
     for h in recs:
         h.pop("speed_score", None)
+    try:
+        _collab = decide_collab_level(q, ctx, recs)
+    except Exception:  # noqa: BLE001 — 판정 실패해도 라우팅은 그대로(fail-open)
+        _collab = {"level": "L2", "label": COLLAB_LEVELS["L2"]["label"],
+                   "reason": "collab_level_fallback", "experts": ["single"]}
 
     by_axis = {}
     for ax in AXIS_ORDER:
@@ -1409,6 +2635,22 @@ def route(q, limit=5, ctx=None):
         except Exception as e:  # noqa: BLE001 — 순이익 라우터 실패는 본 라우팅을 막지 않는다(fail-open)
             net_gain = {"enabled": True, "flag": NETGAIN_WIRE_FLAG, "error": type(e).__name__}
 
+    # 270101 할당량 원장: 제공자별로 안전한 계정 배정 + 위임 경로 한도 회피(원장 없으면 fail-open)
+    _quota = None
+    try:
+        _quota = quota_assign()
+        if net_gain is not None:
+            net_gain = _quota_apply_net_gain(net_gain, _quota)
+    except Exception:  # noqa: BLE001 — 원장 문제로 본 라우팅을 막지 않는다
+        _quota = {"available": False, "error": "exception"}
+
+    # 270101 DYNLOOP: 성과·실행·한도 원장만 읽어(무토큰) 추론 강도·실행 방법·후보·재시도 전략을 고른다
+    _dyn = None
+    try:
+        _dyn = dyn_loop(q, ctx=ctx, recs=recs, collab=_collab, quota=_quota)
+    except Exception as e:  # noqa: BLE001 — 동적 순환 실패는 본 라우팅을 막지 않는다(fail-open)
+        _dyn = {"enabled": True, "error": type(e).__name__}
+
     elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
     _out = {
         "ok": True, "router": "router_core", "version": VERSION, "enabled": True, "bypass": False,
@@ -1416,10 +2658,15 @@ def route(q, limit=5, ctx=None):
         "axes_queried": 5, "recommended": recs,
         "by_axis": by_axis, "fastest_axis": fastest,
         "stats_link": stats_link, "hints": hints,
+        "collab_level": _collab.get("level"), "collab_reason": _collab.get("reason"),
         "elapsed_ms": elapsed,
     }
     if axis3_meta is not None:
         _out["axis3_exec"] = axis3_meta
+    if _quota is not None:
+        _out["quota"] = _quota
+    if _dyn is not None:
+        _out["dyn_loop"] = _dyn
     if net_gain is not None:
         _out["net_gain"] = net_gain
     return _out
@@ -1569,6 +2816,16 @@ def _print_route_text(r):
         return
     recs = r.get("recommended") or []
     print("[router_core] 0원 우선 추천 %d건 (%.0fms) · 질의: %s" % (len(recs), r.get("elapsed_ms") or 0, r.get("query")))
+    if r.get("collab_level"):
+        print(" 협업 단계: %s (%s) — %s" % (
+            r.get("collab_level"), (COLLAB_LEVELS.get(r.get("collab_level")) or {}).get("label", ""),
+            r.get("collab_reason") or ""))
+    _dl = r.get("dyn_loop") if isinstance(r.get("dyn_loop"), dict) else None
+    if _dl and _dl.get("reasoning_effort"):
+        _da = _dl.get("assignment") or {}
+        print(" 동적 순환: 추론 %s · 실행 %s%s" % (
+            _dl.get("reasoning_effort"), (_dl.get("execution") or {}).get("method"),
+            (" · 배정 %s(%s)" % (_da.get("worker"), _da.get("via")) if _da else " · 배정 후보 없음")))
     for h in recs:
         print(" %d. [%s] %s (적합도 %s · ~%sms · %s)" % (
             h["rank"], h["axis"], h["name"], h["relevance"], h["est_ms"],
@@ -1848,6 +3105,395 @@ def selftest():
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
+
+        # 10) 270101 할당량 원장: measured/stale/unknown · 임계 회피 · 같은 풀 중복 합산 금지 · route 훅
+        global _QUOTA_PATH_OVERRIDE
+        _old_qpath = _QUOTA_PATH_OVERRIDE
+        _old_qenv = {k: os.environ.get(k) for k in (NETGAIN_WIRE_FLAG, "PICKLE_ROUTING_V1", "ENV")}
+        _qd = tempfile.mkdtemp(prefix="router_core_q_")
+        try:
+            _qp = os.path.join(_qd, "quota_ledger_latest.json")
+            _now = time.time()
+            _nowiso = _quota_iso(_now)
+
+            def _qe(acct, prov, pool, u5, u7, mt, r5=3600, r7=86400):
+                return {"account": acct, "provider": prov, "pool_id": pool, "measured_at": mt,
+                        "primary_5h_used_percent": u5,
+                        "primary_5h_resets_at_epoch": (int(_now + r5) if u5 is not None else None),
+                        "secondary_7d_used_percent": u7,
+                        "secondary_7d_resets_at_epoch": (int(_now + r7) if u7 is not None else None)}
+
+            _qled = {"schema": QUOTA_SCHEMA, "updated_at": _nowiso, "accounts": {
+                "codex_auto": _qe("codex_auto", "codex", "codex:acct1", 99.0, 10.0, _nowiso),
+                "codex_auto_2": _qe("codex_auto_2", "codex", "codex:acct2", 20.0, 30.0, _nowiso),
+                "codex_auto_3": _qe("codex_auto_3", "codex", "codex:acct3", None, None, None),
+                "gemini_pro": _qe("gemini_pro", "gemini", "gemini:pool:same", 11.0, 73.0, _nowiso),
+                "gemini_2": _qe("gemini_2", "gemini", "gemini:pool:same", 11.0, 73.0, _nowiso),
+            }}
+            with open(_qp, "w", encoding="utf-8") as fh:
+                json.dump(_qled, fh, ensure_ascii=False)
+            _QUOTA_PATH_OVERRIDE = _qp
+            _qcodex = quota_pick_account("codex")
+            rec("quota_pick_avoid_threshold",
+                _qcodex.get("selected") == "codex_auto_2" and _qcodex.get("reason") == "best_remaining" and
+                (_qcodex.get("account") or {}).get("safe") is True,
+                {"selected": _qcodex.get("selected"), "reason": _qcodex.get("reason"),
+                 "states": {c["account"]: c["state"] for c in _qcodex.get("candidates") or []}})
+            _qgem = quota_pick_account("gemini")
+            _gpools = _qgem.get("pools") or []
+            rec("quota_pool_no_double_count",
+                _qgem.get("selected") in ("gemini_pro", "gemini_2") and len(_gpools) == 1 and
+                sorted(_gpools[0].get("members") or []) == ["gemini_2", "gemini_pro"] and
+                _gpools[0].get("counted_once") is True and _gpools[0].get("shared") is True and
+                "sum" not in _gpools[0] and "added_remaining_percent" not in _gpools[0],
+                {"pools": [(p.get("pool_id"), p.get("members")) for p in _gpools], "selected": _qgem.get("selected")})
+            _qled2 = {"schema": QUOTA_SCHEMA, "accounts": {
+                "codex_auto": _qe("codex_auto", "codex", "codex:a", 97.0, 10.0, _nowiso),
+                "codex_auto_2": _qe("codex_auto_2", "codex", "codex:b", None, None, None)}}
+            _q2 = quota_pick_account("codex", ledger=_qled2, candidates=("codex_auto", "codex_auto_2"))
+            rec("quota_unknown_fallback_not_plenty",
+                _q2.get("selected") == "codex_auto_2" and _q2.get("reason") == "unknown_fallback" and
+                (_q2.get("account") or {}).get("safe") is False,
+                {"selected": _q2.get("selected"), "reason": _q2.get("reason"),
+                 "safe": (_q2.get("account") or {}).get("safe")})
+            _qled3 = {"schema": QUOTA_SCHEMA, "accounts": {
+                "codex_auto": _qe("codex_auto", "codex", "codex:a", 99.0, 10.0, _nowiso),
+                "codex_auto_2": _qe("codex_auto_2", "codex", "codex:b", 96.0, 10.0, _nowiso),
+                "codex_auto_3": _qe("codex_auto_3", "codex", "codex:c", 97.0, 10.0, _nowiso)}}
+            with open(_qp, "w", encoding="utf-8") as fh:
+                json.dump(_qled3, fh, ensure_ascii=False)
+            os.environ.pop("ENV", None)
+            os.environ.pop("PICKLE_ROUTING_V1", None)
+            os.environ[NETGAIN_WIRE_FLAG] = "1"
+            _ngq = net_gain_decide("codepack", "patch parser", direct_cost=100, external_cost=10,
+                                   source_sha="abc123def456", acceptance_criteria=["pass tests"],
+                                   allowed_scope=["parser.py"])
+            _ngq = _quota_apply_net_gain(_ngq, quota_assign(providers=("codex",)))
+            rec("quota_netgain_block_all_exhausted",
+                _ngq.get("route") == "pickle_direct" and _ngq.get("quota_blocked") is True and
+                _ngq.get("route_original") == "codex_codepack" and
+                str(_ngq.get("reason") or "").startswith("quota_exhausted"),
+                {"route": _ngq.get("route"), "reason": _ngq.get("reason"), "orig": _ngq.get("route_original")})
+            _old_iso = _quota_iso(_now - 7200)
+            _qs = quota_account_state({"account": "x", "provider": "codex", "primary_5h_used_percent": 88.0,
+                                       "primary_5h_resets_at_epoch": int(_now - 60),
+                                       "measured_at": _old_iso}, now=_now)
+            rec("quota_stale_and_reset_window",
+                _qs.get("state") == "stale" and _qs.get("primary_5h_reset_passed") is True and
+                _qs.get("primary_5h_remaining_percent") == 100.0 and _qs.get("safe") is True,
+                {"state": _qs.get("state"), "reset_passed": _qs.get("primary_5h_reset_passed"),
+                 "remaining_5h": _qs.get("primary_5h_remaining_percent")})
+            _pa = quota_parse_agy_usage("Gemini Models\tWeekly Limit Remaining\t28%\t2027-01-05T14:12:58Z\n"
+                                        "Gemini Models\tFive Hour Limit Remaining\t90%\t2027-01-01T08:19:19Z\n"
+                                        "Claude and GPT models\tWeekly Limit Remaining\t100%\t\n"
+                                        "Claude and GPT models\tFive Hour Limit Remaining\t100%\t\n")
+            _g = (_pa.get("groups") or {}).get("gemini_models") or {}
+            rec("quota_agy_usage_parse",
+                _pa.get("signed_in") is True and _g.get("weekly_remaining_percent") == 28.0 and
+                _g.get("five_hour_remaining_percent") == 90.0 and
+                _g.get("weekly_resets_at") == "2027-01-05T14:12:58Z" and
+                ((_pa.get("groups") or {}).get("claude_and_gpt_models") or {}).get("weekly_remaining_percent") == 100.0,
+                {"groups": list((_pa.get("groups") or {}).keys()), "gemini": _g})
+            _pb = quota_parse_agy_usage("Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n")
+            rec("quota_agy_usage_signin_unknown",
+                _pb.get("signed_in") is False and not (_pb.get("groups") or {}),
+                {"signed_in": _pb.get("signed_in"), "error": _pb.get("error")})
+            with open(_qp, "w", encoding="utf-8") as fh:
+                json.dump(_qled, fh, ensure_ascii=False)
+            _rrq = route("부하 상태 점검")
+            _rq = _rrq.get("quota") or {}
+            rec("quota_route_hook",
+                _rq.get("available") is True and
+                ((_rq.get("providers") or {}).get("gemini") or {}).get("selected") in ("gemini_pro", "gemini_2") and
+                ((_rq.get("providers") or {}).get("codex") or {}).get("selected") == "codex_auto_2",
+                {"available": _rq.get("available"),
+                 "gemini": ((_rq.get("providers") or {}).get("gemini") or {}).get("selected"),
+                 "codex": ((_rq.get("providers") or {}).get("codex") or {}).get("selected")})
+            _QUOTA_PATH_OVERRIDE = os.path.join(_qd, "nope.json")
+            _rrq2 = route("부하 상태 점검")
+            rec("quota_route_fail_open",
+                isinstance(_rrq2.get("quota"), dict) and _rrq2["quota"].get("available") is False and
+                bool(_rrq2.get("ok")),
+                {"available": (_rrq2.get("quota") or {}).get("available"),
+                 "ledger_error": (_rrq2.get("quota") or {}).get("ledger_error")})
+        except Exception as e:  # noqa: BLE001
+            rec("quota_exception", False, "%s: %s" % (type(e).__name__, e))
+        finally:
+            _QUOTA_PATH_OVERRIDE = _old_qpath
+            for k, v in _old_qenv.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            shutil.rmtree(_qd, ignore_errors=True)
+
+        # 11) 270101 COLLAB3: 사건 기반 협업 단계(L0~L5) + 워커명↔한도 원장 별칭
+        try:
+            _cl0 = decide_collab_level("부하 상태 점검", {"has_reusable_recipe": True})
+            _cl1 = decide_collab_level("긴 문서 요약과 분류", {"task_type": "summary"})
+            _cl2 = decide_collab_level("라우터 설계 분석 검토")
+            _cl3 = decide_collab_level("L2_behavior 원인 판정과 최소 수정안 자문", {"needs_consult": True})
+            _cl3f = decide_collab_level("티켓 완료 오류 고치기", {"prior_failures": 1})
+            _cl4 = decide_collab_level("여러 파일 계약 변경 설계", {"complexity": "complex",
+                                                                 "files": ["a.py", "b.py", "c.py", "d.py"]})
+            _cl4r = decide_collab_level("구조 변경 검토", {"is_high_risk_structural": True})
+            _cl5 = decide_collab_level("시스템 전체 구조 재설계 검토", {"system_wide": True, "risk": "high"})
+            _cl5f = decide_collab_level("완료 차단 원인", {"prior_failures": 3})
+            _cld = decide_collab_level("공지 문구 확인")
+            _clx = decide_collab_level("임의 질의", {"collab_level": "L4"})
+            rec("collab_level_l0", _cl0.get("level") == "L0" and bool(_cl0.get("reason")), _cl0)
+            rec("collab_level_l1", _cl1.get("level") == "L1" and bool(_cl1.get("reason")), _cl1)
+            rec("collab_level_l2_default", _cl2.get("level") == "L2" and _cld.get("level") == "L2"
+                and _cl2.get("escalated") is False and _cld.get("escalated") is False,
+                {"l2": _cl2.get("level"), "default": _cld.get("level")})
+            rec("collab_level_l3_consult",
+                _cl3.get("level") == "L3" and _cl3f.get("level") == "L3" and bool(_cl3.get("reason")),
+                {"consult": _cl3.get("level"), "prior1": _cl3f.get("level")})
+            rec("collab_level_l4_crosscheck",
+                _cl4.get("level") == "L4" and _cl4r.get("level") == "L4"
+                and _cl4.get("experts") == ["Neon", "Astra"],
+                {"complex": _cl4.get("level"), "highrisk": _cl4r.get("level"), "experts": _cl4.get("experts")})
+            rec("collab_level_l5_meeting",
+                _cl5.get("level") == "L5" and _cl5f.get("level") == "L5"
+                and len(_cl5.get("experts") or []) == 4 and _clx.get("level") == "L4",
+                {"system": _cl5.get("level"), "prior3": _cl5f.get("level"),
+                 "experts": _cl5.get("experts"), "explicit": _clx.get("level")})
+            _rqcl = route("시스템 전체 구조 전수 조사와 마이그레이션 설계 검토")
+            rec("collab_level_route_field",
+                _rqcl.get("collab_level") == "L5" and bool(_rqcl.get("collab_reason"))
+                and "collab_level" in _rqcl and "collab_reason" in _rqcl,
+                {"collab_level": _rqcl.get("collab_level"), "reason": str(_rqcl.get("collab_reason"))[:80]})
+            _rqdefault = route("부하 상태 점검")
+            rec("collab_level_route_default_low",
+                _rqdefault.get("collab_level") in ("L0", "L1", "L2") and bool(_rqdefault.get("collab_reason")),
+                {"collab_level": _rqdefault.get("collab_level"), "reason": _rqdefault.get("collab_reason")})
+            _na = time.time()
+            _naiso = _quota_iso(_na)
+            _led_a = {"schema": QUOTA_SCHEMA, "accounts": {
+                "gemini_pro": {"account": "gemini_pro", "provider": "gemini", "pool_id": "gemini:pool:same",
+                               "measured_at": _naiso, "primary_5h_used_percent": 11.0,
+                               "primary_5h_resets_at_epoch": int(_na + 3600),
+                               "secondary_7d_used_percent": 73.0, "secondary_7d_resets_at_epoch": int(_na + 86400)},
+                "gemini_2": {"account": "gemini_2", "provider": "gemini", "pool_id": "gemini:pool:same",
+                             "measured_at": _naiso, "primary_5h_used_percent": 11.0,
+                             "primary_5h_resets_at_epoch": int(_na + 3600),
+                             "secondary_7d_used_percent": 73.0, "secondary_7d_resets_at_epoch": int(_na + 86400)}}}
+            _ent_a = quota_entry_for(_led_a, "gemini_auto")
+            _ent_a2 = quota_entry_for(_led_a, "gemini_auto_2")
+            rec("quota_alias_entry_lookup",
+                isinstance(_ent_a, dict) and _ent_a.get("account") == "gemini_pro"
+                and isinstance(_ent_a2, dict) and _ent_a2.get("account") == "gemini_2",
+                {"gemini_auto": (_ent_a or {}).get("account"), "gemini_auto_2": (_ent_a2 or {}).get("account")})
+            _st_a = quota_account_state({"account": "gemini_auto", "provider": "gemini", "measured_at": _naiso,
+                                         "primary_5h_used_percent": 99.0,
+                                         "primary_5h_resets_at_epoch": int(_na + 3600)})
+            rec("quota_alias_state_exhausted",
+                _st_a.get("account") == "gemini_pro" and _st_a.get("account_alias_of") == "gemini_auto"
+                and _st_a.get("exhausted") is True and "gemini_auto" in (_st_a.get("worker_aliases") or []),
+                {"account": _st_a.get("account"), "alias_of": _st_a.get("account_alias_of"),
+                 "exhausted": _st_a.get("exhausted"), "aliases": _st_a.get("worker_aliases")})
+            _pa_a = quota_pick_account("gemini", candidates=("gemini_auto", "gemini_auto_2"),
+                                       ledger=_led_a, now=_na)
+            _pa_names = [c.get("account") for c in (_pa_a.get("candidates") or [])]
+            rec("quota_alias_pick_canonical",
+                _pa_a.get("selected") in ("gemini_pro", "gemini_2")
+                and sorted(_pa_names) == ["gemini_2", "gemini_pro"]
+                and [p.get("pool_id") for p in (_pa_a.get("pools") or [])] == ["gemini:pool:same"],
+                {"selected": _pa_a.get("selected"), "candidates": _pa_names,
+                 "pools": [p.get("pool_id") for p in (_pa_a.get("pools") or [])]})
+        except Exception as e:  # noqa: BLE001
+            rec("collab3_exception", False, "%s: %s" % (type(e).__name__, e))
+        # 12) 270101 DYNLOOP: 동적 지능 순환 — 성과·실행·한도 원장만 읽어(무토큰) route() 배정이 달라진다
+        global _DYN_PERF_PATH_OVERRIDE, _DYN_USAGE_PATH_OVERRIDE
+        _dd = tempfile.mkdtemp(prefix="router_core_dyn_")
+        _old_dyn = (_DYN_PERF_PATH_OVERRIDE, _DYN_USAGE_PATH_OVERRIDE, _QUOTA_PATH_OVERRIDE)
+        try:
+            _now_d = time.time()
+            _now_diso = _quota_iso(_now_d)
+
+            def _dyn_write(name, obj, jsonl=False):
+                pth = os.path.join(_dd, name)
+                with open(pth, "w", encoding="utf-8") as fh:
+                    if jsonl:
+                        for row in obj:
+                            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    else:
+                        json.dump(obj, fh, ensure_ascii=False)
+                return pth
+
+            def _dyn_ledger(used):
+                accts = {}
+                for acc, (u5, u7) in used.items():
+                    accts[acc] = {"account": acc, "provider": "codex", "measured_at": _now_diso,
+                                  "primary_5h_used_percent": u5, "primary_5h_resets_at_epoch": int(_now_d + 3600),
+                                  "secondary_7d_used_percent": u7, "secondary_7d_resets_at_epoch": int(_now_d + 86400),
+                                  "pool_id": "codex:pool:" + acc}
+                for acc in ("gemini_pro", "gemini_2"):  # 기본 후보 2개는 소진 상태 — codex 후보끼리 겨루게
+                    accts[acc] = {"account": acc, "provider": "gemini", "measured_at": _now_diso,
+                                  "primary_5h_used_percent": 99.0, "primary_5h_resets_at_epoch": int(_now_d + 3600),
+                                  "secondary_7d_used_percent": 99.0, "secondary_7d_resets_at_epoch": int(_now_d + 86400),
+                                  "pool_id": "gemini:pool:" + acc}
+                return {"schema": QUOTA_SCHEMA, "updated_at": _now_diso, "accounts": accts}
+
+            _dyn_perf_def = {"workers": [
+                {"who": "codex_auto", "done": 40, "first_ok_pct": 90.0, "verify_pass_pct": 95.0, "rework_pct": 10.0, "avg_min": 5.0},
+                {"who": "codex_auto_2", "done": 40, "first_ok_pct": 50.0, "verify_pass_pct": 50.0, "rework_pct": 60.0, "avg_min": 30.0},
+            ]}
+            _dyn_usage_def = [
+                {"ts": _now_diso, "worker_id": "codex_auto", "model": "m-test-a", "ok": True, "ms": 4000, "input_tokens": 200, "output_tokens": 100, "ticket_id": "T-OLD"},
+                {"ts": _now_diso, "worker_id": "codex_auto", "model": "m-test-a", "ok": True, "ms": 6000, "input_tokens": 200, "output_tokens": 100, "ticket_id": "T-OLD"},
+                {"ts": _now_diso, "worker_id": "codex_auto_2", "model": "m-test-b", "ok": True, "ms": 3000, "input_tokens": 150, "output_tokens": 150, "ticket_id": "T-CTX"},
+                {"ts": _now_diso, "worker_id": "codex_auto_2", "model": "m-test-b", "ok": False, "ms": 9000, "error": "boom", "ticket_id": "T-CTX"},
+                {"ts": _now_diso, "worker_id": "codex_auto_2", "model": "m-test-b", "ok": True, "ms": 3000, "input_tokens": 150, "output_tokens": 150, "ticket_id": "T-CTX"},
+            ]
+            _pf = _dyn_write("perf.json", _dyn_perf_def)
+            _uf = _dyn_write("usage.jsonl", _dyn_usage_def, jsonl=True)
+            _q1 = _dyn_write("q1.json", _dyn_ledger({"codex_auto": (10.0, 10.0), "codex_auto_2": (20.0, 20.0),
+                                                     "codex_auto_3": (0.0, 0.0)}))
+            _q2 = _dyn_write("q2.json", _dyn_ledger({"codex_auto": (90.0, 90.0), "codex_auto_2": (10.0, 10.0),
+                                                     "codex_auto_3": (99.0, 99.0)}))
+            _pf_swap = _dyn_write("perf_swap.json", {"workers": [
+                {"who": "codex_auto", "done": 40, "first_ok_pct": 50.0, "verify_pass_pct": 50.0, "rework_pct": 60.0, "avg_min": 30.0},
+                {"who": "codex_auto_2", "done": 40, "first_ok_pct": 90.0, "verify_pass_pct": 95.0, "rework_pct": 10.0, "avg_min": 5.0},
+            ]})
+            _DYN_PERF_PATH_OVERRIDE, _DYN_USAGE_PATH_OVERRIDE, _QUOTA_PATH_OVERRIDE = _pf, _uf, _q1
+            _due_key = next("T-%d" % i for i in range(500)
+                            if int(hashlib.sha256(("T-%d" % i).encode("utf-8")).hexdigest()[:8], 16) % DYN_EXPLORE_EVERY == 0)
+            _nodue_key = next("T-%d" % i for i in range(500)
+                              if int(hashlib.sha256(("T-%d" % i).encode("utf-8")).hexdigest()[:8], 16) % DYN_EXPLORE_EVERY != 0)
+
+            # ① 단순 반복 = 무토큰 python_sql · 낮은 난이도 = low
+            _r0 = route("파이썬으로 반복 로그 일괄 치환 스크립트", ctx={"ticket": _nodue_key})
+            _d0 = _r0.get("dyn_loop") or {}
+            _r1 = route("긴 문서 요약 정리", ctx={"ticket": _nodue_key})
+            _d1 = _r1.get("dyn_loop") or {}
+            rec("dyn_effort_simple",
+                _d0.get("reasoning_effort") == "python_sql" and (_d0.get("execution") or {}).get("method") == "python_sql"
+                and (_d0.get("execution") or {}).get("zero_token") is True
+                and _d1.get("reasoning_effort") == "low" and (_d1.get("execution") or {}).get("method") == "llm",
+                {"L0_effort": _d0.get("reasoning_effort"), "L0_method": (_d0.get("execution") or {}).get("method"),
+                 "L1_effort": _d1.get("reasoning_effort"), "L1_method": (_d1.get("execution") or {}).get("method"),
+                 "L1_pick": (_d1.get("assignment") or {}).get("worker")})
+
+            # ② 고난도/구조 변경 = high · 미해결 난제 = xhigh + 복수 독립 검증
+            _r4 = route("여러 파일 계약 변경 설계 검토", ctx={"ticket": _nodue_key})
+            _d4 = _r4.get("dyn_loop") or {}
+            _r5 = route("시스템 전체 구조 전수 조사와 마이그레이션 설계 검토", ctx={"ticket": _nodue_key})
+            _d5 = _r5.get("dyn_loop") or {}
+            rec("dyn_effort_hard",
+                _d4.get("reasoning_effort") == "high" and _d5.get("reasoning_effort") == "xhigh"
+                and _d5.get("multi_verify") is True and int(_d5.get("verifiers") or 0) >= 2,
+                {"L4_effort": _d4.get("reasoning_effort"), "L5_effort": _d5.get("reasoning_effort"),
+                 "L5_multi": _d5.get("multi_verify"), "L5_verifiers": _d5.get("verifiers")})
+
+            # ③ 신규/표본 부족 모델·계정 = 저위험 작업에서만 제한적 탐색(회전), 영구 배제 없음
+            _r3a = route("긴 문서 요약 정리", ctx={"ticket": _due_key})
+            _dl3a = _r3a.get("dyn_loop") or {}
+            _a3 = _dl3a.get("assignment") or {}
+            _r3b = route("긴 문서 요약 정리", ctx={"ticket": _nodue_key})
+            _b3 = (_r3b.get("dyn_loop") or {}).get("assignment") or {}
+            _r3c = route("시스템 전체 구조 전수 조사와 마이그레이션 설계 검토", ctx={"ticket": _due_key})
+            _dl3c = _r3c.get("dyn_loop") or {}
+            _c3 = _dl3c.get("assignment") or {}
+            rec("dyn_exploration_lowrisk",
+                _a3.get("worker") == "codex_auto_3" and _a3.get("via") == "exploration_trial"
+                and _b3.get("worker") == "codex_auto" and _c3.get("worker") == "codex_auto"
+                and (_dl3c.get("exploration") or {}).get("trial_due") is False
+                and "codex_auto_3" in [c.get("worker") for c in (_dl3c.get("candidates") or [])],
+                {"due_pick": _a3.get("worker"), "via": _a3.get("via"), "nodue_pick": _b3.get("worker"),
+                 "high_risk_pick": _c3.get("worker"),
+                 "under_sampled": (_dl3a.get("exploration") or {}).get("under_sampled")})
+
+            # ④ 한도 기회비용 — 고사용률 계정은 단순 작업에서 회피, 중요 작업에 보존
+            _DYN_PERF_PATH_OVERRIDE, _DYN_USAGE_PATH_OVERRIDE, _QUOTA_PATH_OVERRIDE = _pf, _uf, _q2
+            _r4a = route("긴 문서 요약 정리", ctx={"ticket": _nodue_key})
+            _dl4a = _r4a.get("dyn_loop") or {}
+            _r4b = route("여러 파일 계약 변경 설계 검토", ctx={"ticket": _nodue_key})
+            _dl4b = _r4b.get("dyn_loop") or {}
+            rec("dyn_quota_opportunity_cost",
+                (_dl4a.get("assignment") or {}).get("worker") == "codex_auto_2"
+                and "codex_auto" in ((_dl4a.get("opportunity_cost") or {}).get("held_back_simple") or [])
+                and (_dl4b.get("assignment") or {}).get("worker") == "codex_auto"
+                and "codex_auto" in ((_dl4b.get("opportunity_cost") or {}).get("preserved_important") or []),
+                {"simple_pick": (_dl4a.get("assignment") or {}).get("worker"),
+                 "simple_held_back": (_dl4a.get("opportunity_cost") or {}).get("held_back_simple"),
+                 "important_pick": (_dl4b.get("assignment") or {}).get("worker"),
+                 "important_preserved": (_dl4b.get("opportunity_cost") or {}).get("preserved_important")})
+
+            # ⑤ 실패 시 재시도 전략 분기 — 유형·횟수에 따라 다르게, 같은 전략 반복 금지
+            _DYN_PERF_PATH_OVERRIDE, _DYN_USAGE_PATH_OVERRIDE, _QUOTA_PATH_OVERRIDE = _pf, _uf, _q1
+            _q5 = "티켓 처리 흐름 분석 검토"
+            _dl5a = (route(_q5, ctx={"ticket": _nodue_key, "prior_failures": 1, "last_error": "문맥 잘림 토큰 부족"}) or {}).get("dyn_loop") or {}
+            _dl5b = (route(_q5, ctx={"ticket": _nodue_key, "prior_failures": 1, "last_error": "assertion 테스트 실패"}) or {}).get("dyn_loop") or {}
+            _dl5c = (route(_q5, ctx={"ticket": _nodue_key, "prior_failures": 2, "last_error": "rate limit 429 한도"}) or {}).get("dyn_loop") or {}
+            _dl5d = (route(_q5, ctx={"ticket": _nodue_key, "prior_failures": 4}) or {}).get("dyn_loop") or {}
+            _st_a = _dl5a.get("retry_strategy") or {}
+            _st_b = _dl5b.get("retry_strategy") or {}
+            _st_c = _dl5c.get("retry_strategy") or {}
+            _st_d = _dl5d.get("retry_strategy") or {}
+            _st_e = dyn_retry_strategy({"prior_failures": 1, "last_error": "context 잘림",
+                                        "retry_history": ["enrich_context"]}, current_effort="medium") or {}
+            rec("dyn_retry_strategy_branches",
+                _st_a.get("strategy") == "enrich_context" and _st_b.get("strategy") == "raise_effort"
+                and _st_b.get("effort_after") == "high" and _dl5b.get("reasoning_effort") == "high"
+                and _st_c.get("strategy") == "switch_model" and bool((_st_c.get("switch_to") or {}).get("worker"))
+                and _st_d.get("strategy") == "independent_consult" and _st_d.get("multi_verify") is True
+                and _dl5d.get("reasoning_effort") == "xhigh" and _dl5d.get("multi_verify") is True
+                and _st_e.get("strategy") == "raise_effort" and _st_e.get("avoid_repeat") is True,
+                {"context": _st_a.get("strategy"), "test_fail": _st_b.get("strategy"),
+                 "effort_after": _st_b.get("effort_after"), "rate_limit": _st_c.get("strategy"),
+                 "switch_to": (_st_c.get("switch_to") or {}).get("worker"), "repeat4": _st_d.get("strategy"),
+                 "repeat4_effort": _dl5d.get("reasoning_effort"), "same_strategy_again": _st_e.get("strategy")})
+
+            # ⑥ 성과·실행·한도 원장 부재 → fail-open(기존 route 그대로 + 사유 표기)
+            _DYN_PERF_PATH_OVERRIDE = os.path.join(_dd, "no_perf.json")
+            _DYN_USAGE_PATH_OVERRIDE = os.path.join(_dd, "no_usage.jsonl")
+            _QUOTA_PATH_OVERRIDE = os.path.join(_dd, "no_quota.json")
+            _rf = route("부하 상태 점검", ctx={"ticket": _nodue_key})
+            _dlf = _rf.get("dyn_loop") or {}
+            _sf = _dlf.get("sources") or {}
+            rec("dyn_fail_open_ledgers_missing",
+                bool(_rf.get("ok")) and bool(_rf.get("recommended")) and _sf.get("perf") == "missing"
+                and _sf.get("usage") == "missing" and _sf.get("quota") != "ok"
+                and bool(_dlf.get("reasoning_effort")) and isinstance(_dlf.get("assignment"), dict)
+                and bool(_dlf.get("candidates")),
+                {"ok": _rf.get("ok"), "sources": _sf, "effort": _dlf.get("reasoning_effort"),
+                 "picked": (_dlf.get("assignment") or {}).get("worker"),
+                 "recs": len(_rf.get("recommended") or [])})
+
+            # ⑦ route() 배정이 '성과 원장'에 따라 실제로 달라진다(+ 문맥 연속성·토큰 비용·모델명은 원장에서)
+            _DYN_PERF_PATH_OVERRIDE, _DYN_USAGE_PATH_OVERRIDE, _QUOTA_PATH_OVERRIDE = _pf, _uf, _q1
+            _q7 = "티켓 처리 흐름 분석 검토"
+            _rn = (route(_q7, ctx={"ticket": _nodue_key}) or {}).get("dyn_loop") or {}
+            _as1 = _rn.get("assignment") or {}
+            _DYN_PERF_PATH_OVERRIDE = _pf_swap
+            _rs = (route(_q7, ctx={"ticket": _nodue_key}) or {}).get("dyn_loop") or {}
+            _as2 = _rs.get("assignment") or {}
+            rec("dyn_route_assignment_varies_by_perf",
+                _as1.get("worker") == "codex_auto" and _as2.get("worker") == "codex_auto_2"
+                and _as1.get("model") == "m-test-a" and _as2.get("model") == "m-test-b",
+                {"perf_a_pick": _as1.get("worker"), "perf_b_pick": _as2.get("worker"),
+                 "model_a": _as1.get("model"), "model_b": _as2.get("model"),
+                 "score_a": _as1.get("score"), "score_b": _as2.get("score")})
+            _DYN_PERF_PATH_OVERRIDE = _pf
+            _rctx = (route(_q7, ctx={"ticket": "T-CTX"}) or {}).get("dyn_loop") or {}
+            _cc = {c.get("worker"): c for c in (_rctx.get("candidates") or [])}
+            _b1 = ((_cc.get("codex_auto") or {}).get("breakdown") or {})
+            _b2 = ((_cc.get("codex_auto_2") or {}).get("breakdown") or {})
+            rec("dyn_ledger_fields_context_token",
+                _b2.get("context") == 1.0 and _b1.get("context") == 0.0
+                and abs(float(_b1.get("cost") or 0.0) - 0.994) < 0.01
+                and (_cc.get("codex_auto_2") or {}).get("ok_rate") == 0.6667
+                and (_cc.get("codex_auto") or {}).get("tokens_avg") == 300.0,
+                {"ctx_self": _b2.get("context"), "ctx_other": _b1.get("context"),
+                 "cost_other": _b1.get("cost"), "ok_rate_2": (_cc.get("codex_auto_2") or {}).get("ok_rate"),
+                 "tokens_1": (_cc.get("codex_auto") or {}).get("tokens_avg")})
+        except Exception as e:  # noqa: BLE001
+            rec("dynloop_exception", False, "%s: %s" % (type(e).__name__, e))
+        finally:
+            _DYN_PERF_PATH_OVERRIDE, _DYN_USAGE_PATH_OVERRIDE, _QUOTA_PATH_OVERRIDE = _old_dyn
+            _DYN_CACHE.clear()
+            shutil.rmtree(_dd, ignore_errors=True)
     except Exception as e:  # noqa: BLE001
         rec("selftest_exception", False, "%s: %s" % (type(e).__name__, e))
     finally:
@@ -1887,6 +3533,16 @@ def main(argv=None):
             if _v is not None:
                 _ctx[_key] = _v
         for _flag, _key in (("--recipe", "has_reusable_recipe"), ("--high-risk", "is_high_risk_structural")):
+            if _flag in rest:
+                _ctx[_key] = True
+                rest = [a for a in rest if a != _flag]
+        for _opt, _key in (("--collab-level", "collab_level"), ("--risk", "risk"),
+                           ("--prior-failures", "prior_failures"), ("--complexity", "complexity")):
+            _v, rest = _pop_opt(rest, _opt)
+            if _v is not None:
+                _ctx[_key] = _v
+        for _flag, _key in (("--system-wide", "system_wide"), ("--meeting", "meeting"),
+                            ("--cross-validate", "cross_validate"), ("--needs-consult", "needs_consult")):
             if _flag in rest:
                 _ctx[_key] = True
                 rest = [a for a in rest if a != _flag]
@@ -1947,6 +3603,10 @@ def main(argv=None):
             source_sha=body.get("source_sha"), acceptance_criteria=body.get("acceptance_criteria"),
             allowed_scope=body.get("allowed_scope"), fingerprint=body.get("fingerprint"),
             recent_orders=body.get("recent_orders"), task_id=body.get("task_id") or "")
+        try:
+            r = _quota_apply_net_gain(r)
+        except Exception:  # noqa: BLE001
+            pass
         if as_json:
             print(json.dumps(r, ensure_ascii=False))
         elif r.get("enabled") is False:
@@ -1960,6 +3620,57 @@ def main(argv=None):
             if r.get("missing_fields"):
                 print("  누락 필드: %s" % ", ".join(r.get("missing_fields") or []))
         return 0 if not r.get("error") else 1
+
+    if cmd == "--quota":
+        _prov, rest = _pop_opt(rest, "--provider")
+        _thr, rest = _pop_opt(rest, "--threshold")
+        _stale, rest = _pop_opt(rest, "--if-stale")
+        _refresh = "--refresh" in rest
+        _quiet = "--quiet" in rest
+        rest = [a for a in rest if a not in ("--refresh", "--quiet")]
+        try:
+            _thr_f = float(_thr) if _thr is not None else QUOTA_THRESHOLD_DEFAULT
+        except (TypeError, ValueError):
+            _thr_f = QUOTA_THRESHOLD_DEFAULT
+        _ref = None
+        if _refresh or _stale is not None:
+            _stale_f = None
+            if _stale is not None:
+                try:
+                    _stale_f = float(_stale)
+                except (TypeError, ValueError):
+                    _stale_f = None
+            _ref = quota_refresh_agy(homes=QUOTA_AGY_HOMES, stale_sec=_stale_f)
+        _provs = (_prov,) if _prov else ("codex", "gemini")
+        _q = quota_assign(providers=_provs, threshold=_thr_f)
+        if as_json:
+            print(json.dumps({"quota": _q, "refresh": _ref, "schema_doc": _quota_schema_doc()}, ensure_ascii=False))
+            return 0
+        if _quiet:
+            return 0
+        print("[router_core] 할당량 원장: %s · %s" % (
+            "있음" if _q.get("available") else "없음(%s)" % _q.get("ledger_error"), _q.get("ledger_path")))
+        if _ref is not None:
+            if _ref.get("skipped"):
+                print("  agy 갱신 건너뜀(%s · age=%ss)" % (_ref.get("skipped"), _ref.get("age_sec")))
+            elif _ref.get("ok"):
+                print("  agy 갱신: %s (실패 %s)" % (", ".join(_ref.get("accounts") or []), _ref.get("errors") or "없음"))
+            else:
+                print("  agy 갱신 실패: %s" % _ref.get("reason"))
+        for _p, _r in (_q.get("providers") or {}).items():
+            _a = _r.get("account") or {}
+            print("  - %s → %s (%s · %s · 5h 잔여=%s%% · 7d 잔여=%s%% · 리셋 5h=%s 7d=%s)" % (
+                _p, _r.get("selected"), _r.get("reason"), _a.get("state"),
+                _a.get("primary_5h_remaining_percent"), _a.get("secondary_7d_remaining_percent"),
+                _a.get("primary_5h_resets_at"), _a.get("secondary_7d_resets_at")))
+            for _pl in _r.get("pools") or []:
+                if _pl.get("shared"):
+                    print("    같은 풀(합산 안 함): %s · 대표 %s" % (", ".join(_pl.get("members") or []), _pl.get("representative")))
+            for _c in _r.get("candidates") or []:
+                print("      · %-14s %-8s 사용 5h=%s%% 7d=%s%% 이유=%s" % (
+                    _c.get("account"), _c.get("state"), _c.get("primary_5h_used_percent"),
+                    _c.get("secondary_7d_used_percent"), _c.get("state_reason")))
+        return 0
 
     if cmd == "--axes":
         a = axes_status()

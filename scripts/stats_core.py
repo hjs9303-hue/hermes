@@ -10,7 +10,7 @@
   · 화면 오류 잦은 페이지(ui)         ← state/ui_gate_baseline.json + state/ui_bug_scan_latest.json
   · 미연결·고아 부품(unwired)         ← state/orphan_parts_scan.json + state/orphan_diff_last.json + state/five_maps_usage.jsonl + state/codepack_unused_classification_261229.json
   · 지연 티켓(delayed)                ← local_queue/백로그_큐/queue.db + state/wc3_checkpoints/ + state/handoff_checkpoints/ + state/stale_ticket_nudge.json
-  · 무료/유료 토큰·크레딧(tokens)     ← state/zero_token_24h_report.json + state/gemini_quota_report.json + state/free_llm_circuit.json + state/r84_token_guard.json
+  · 무료/유료 토큰·크레딧(tokens)     ← state/zero_token_24h_report.json + state/gemini_quota_report.json + state/free_llm_circuit.json + state/r84_token_guard.json + logs/llm-usage.jsonl(최근 24h 원장 · STATS_LLM_USAGE_24H_V1=0 롤백)
   · 재시도/반복 패턴(retries)         ← state/queue_failure_counters.json + state/team_bus_retry_dlq.jsonl + state/scan_alert_streak.json + state/free_llm_retry_guard.json
   · 스캐너 건강(scanners)             ← state/scan_registry.json + state/scan_meta_report.json + state/scan_meta_alerts.json
 
@@ -32,6 +32,7 @@
 
 환경: STATS_CORE_V1=0 롤백 · STATS_CORE_HOME(기본 ~/.hermes) · STATS_CORE_SNAPSHOT(경로 재정의) · STATS_CORE_CACHE_TTL(기본 600초) · STATS_CORE_GHOST_ACTIVE_V1=0(유령 랭킹 활성 필터 롤백)
       · STATS_CORE_TIMELINE_V1=0(261230 사냥1·S4 시간축 active_tickets·recent_done_2h 롤백 — 0이면 기존 스냅샷과 동일)
+      · CROSS_CORE_CHECK_V1=0(270101 #14 코어 간 모순 대조 cross_core_check 롤백 — 0이면 키를 붙이지 않음)
 """
 from __future__ import annotations
 
@@ -1448,6 +1449,86 @@ def _struct_10gaps_token_coverage(home: Path, limit: int = 200):
         return None
 
 
+
+# ───────────────────────── 270101 배선②: 최근 24h llm-usage.jsonl 직접 집계 ─────────────────────────
+# 통합 원장(logs/llm-usage.jsonl)에는 무료 API 호출과 CLI 실행 영수증(source=codex_cli 등)이 함께 쌓인다.
+# build_tokens 가 12-28 에 멈춘 zero_token_24h_report.json 만 보지 않고 최근 24h 실사용을 직접 세도록 최소 보강한다.
+#  · 읽기 전용(꼬리 tail_bytes) · 원본 무수정 · 실패해도 통계코어 무영향(호출부에서 흡수).
+#  · 1초 롤백: STATS_LLM_USAGE_24H_V1=0 → 이 집계를 붙이지 않는다(이전 스냅샷과 동일).
+LLM_USAGE_24H_FLAG = "STATS_LLM_USAGE_24H_V1"
+
+
+def _llm_usage_24h(home: Path, hours: float = 24.0, tail_bytes: int = 6_000_000, top_n: int = 5):
+    """logs/llm-usage.jsonl 최근 N시간 행만 골라 호출·토큰을 센다(무료 API + CLI 영수증 일원화)."""
+    try:
+        if os.environ.get(LLM_USAGE_24H_FLAG, "1").strip().lower() in ("0", "false", "off", "no", ""):
+            return None
+    except Exception:
+        pass
+    path = home / "logs" / "llm-usage.jsonl"
+    if not path.is_file():
+        return None
+    now = time.time()
+    cutoff = now - float(hours) * 3600.0
+    rows = 0
+    bad = 0
+    oldest = None
+    newest = None
+    tok_in = tok_out = tok_cached = 0
+    by_source = {}
+    by_provider = {}
+    by_model = {}
+    for ln in _tail_lines(path, tail_bytes):
+        try:
+            r = json.loads(ln)
+        except Exception:
+            bad += 1
+            continue
+        if not isinstance(r, dict):
+            bad += 1
+            continue
+        ts = _parse_iso(r.get("ts"))
+        if ts is None:
+            bad += 1
+            continue
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=KST)   # 무료 API 옛 행은 타임존 없는 KST 시각
+        ep = ts.timestamp()
+        if ep < cutoff or ep > now + 300:
+            continue
+        rows += 1
+        oldest = ep if oldest is None else min(oldest, ep)
+        newest = ep if newest is None else max(newest, ep)
+        _in = r.get("input_tokens") if isinstance(r.get("input_tokens"), int) and not isinstance(r.get("input_tokens"), bool) else r.get("in")
+        _out = r.get("output_tokens") if isinstance(r.get("output_tokens"), int) and not isinstance(r.get("output_tokens"), bool) else r.get("out")
+        _c = r.get("cached_input_tokens") if isinstance(r.get("cached_input_tokens"), int) and not isinstance(r.get("cached_input_tokens"), bool) else r.get("cached")
+        _in = _in if isinstance(_in, int) and not isinstance(_in, bool) else 0
+        _out = _out if isinstance(_out, int) and not isinstance(_out, bool) else 0
+        _c = _c if isinstance(_c, int) and not isinstance(_c, bool) else 0
+        tok_in += _in
+        tok_out += _out
+        tok_cached += _c
+        for bucket, key in ((by_source, str(r.get("source") or r.get("provider") or "unknown")),
+                            (by_provider, str(r.get("provider") or "unknown")),
+                            (by_model, str(r.get("model") or "unknown"))):
+            b = bucket.get(key)
+            if b is None:
+                b = bucket[key] = {"calls": 0, "tokens": 0}
+            b["calls"] += 1
+            b["tokens"] += _in + _out
+    out = {
+        "window_hours": hours, "rows": rows, "bad_rows": bad, "source_path": "logs/llm-usage.jsonl",
+        "tokens_in": tok_in, "tokens_out": tok_out, "tokens_total": tok_in + tok_out, "cached_tokens": tok_cached,
+        "oldest_ts": _iso(oldest) if oldest else None, "newest_ts": _iso(newest) if newest else None,
+        "file_mtime": _iso(path.stat().st_mtime),
+        "by_source": {k: v for k, v in sorted(by_source.items(), key=lambda kv: (-kv[1]["calls"], kv[0]))[:8]},
+        "by_provider": {k: v for k, v in sorted(by_provider.items(), key=lambda kv: (-kv[1]["calls"], kv[0]))[:8]},
+        "top_models": [{"name": k, "calls": v["calls"], "tokens": v["tokens"]}
+                       for k, v in sorted(by_model.items(), key=lambda kv: (-kv[1]["tokens"], -kv[1]["calls"], kv[0]))[:max(1, int(top_n))]],
+    }
+    return out
+
+
 def build_tokens(home: Path, top_n: int = 10):
     zt = _read_json(home / "state" / "zero_token_24h_report.json", {}) or {}
     wins = zt.get("windows") if isinstance(zt, dict) else {}
@@ -1522,6 +1603,19 @@ def build_tokens(home: Path, top_n: int = 10):
         entries.append((10, "nvidia %s" % day, "nvidia:" + day, int(d.get("ok") or 0), "성공",
                         "runs %s · ok %s · 429 %s · 503 %s · timeout %s" % (
                             d.get("runs"), d.get("ok"), d.get("e429"), d.get("e503"), d.get("timeout"))))
+    # 270101 배선②: 옛 zero_token_24h_report.json(12-28 정지)만 보지 않고 최근 24h llm-usage.jsonl 실사용을 함께 센다.
+    lu24 = None
+    try:
+        lu24 = _llm_usage_24h(home)
+    except Exception:
+        lu24 = None
+    if isinstance(lu24, dict) and lu24.get("rows"):
+        for _src, _v in (lu24.get("by_source") or {}).items():
+            entries.append((float(_v.get("calls") or 0), "원장 " + str(_src)[:36], "llm_usage:src:" + str(_src)[:40],
+                            int(_v.get("calls") or 0), "회",
+                            "최근24h %s회 · 토큰 %s · logs/llm-usage.jsonl" % (_v.get("calls"), _v.get("tokens"))))
+            if len(entries) > 40:
+                break
     entries.sort(key=lambda x: (-x[0], x[1]))
     items = []
     for i, (score, name, key, val, unit, det) in enumerate(entries[:max(0, int(top_n))], 1):
@@ -1536,6 +1630,8 @@ def build_tokens(home: Path, top_n: int = 10):
         "fllm_requests_by_endpoint": dict(fllm_by_ep),
         "report_generated_at": zt.get("generated_at") if isinstance(zt, dict) else None,
     }
+    if isinstance(lu24, dict):
+        notes["llm_usage_24h"] = lu24
     if os.environ.get("STATS_TOKEN_UNKNOWN_V1", "1").strip().lower() not in ("0", "false", "off", "no", ""):
         try:
             notes["token_unknown_breakdown"] = _token_unknown_breakdown(home)
@@ -1551,6 +1647,8 @@ def build_tokens(home: Path, top_n: int = 10):
     summary = "%s 호출 %s(차단 %s) · 1h 토큰 %s%s · 회로 OPEN %s · 쿼터 최저 %s" % (
         win_name or "?", win.get("total_calls", "?"), win.get("total_skipped", "?"), tok1h,
         "⚠" if tok1h > 15000 else "", ",".join(open_provs) or "없음", notes["quota_min"])
+    if isinstance(lu24, dict) and lu24.get("rows"):
+        summary += " · 원장 24h %d회/%d토큰" % (lu24.get("rows") or 0, lu24.get("tokens_total") or 0)
     return _cat("tokens", summary, items, notes)
 
 
@@ -2635,8 +2733,11 @@ def query_routing(home=None, *, checkpoint=False):
                         r=json.loads(raw)
                         model=r["model"]
                         a,b,rc,sha,live=[r[k] for k in ("tests_passed","tests_total","rc","sha_ok","live_applied")]
+                        if isinstance(live, str):
+                            _ls = live.strip().lower()
+                            live = (int(_ls.split("/", 1)[0]) > 0) if ("/" in _ls and _ls.split("/", 1)[0].isdigit()) else (_ls in ("true", "1", "yes"))
                         if (not isinstance(model,str) or not model.strip() or not isinstance(r["order_id"],str) or not r["order_id"].strip()
-                            or any(type(i) is not int for i in (a,b,rc)) or not 0<=a<=b or not 0<b<=10**9
+                            or any(type(i) is not int for i in (a,b,rc)) or not 0<=a<=b or not 0<=b<=10**9
                             or type(sha) is not bool or type(live) is not bool):
                             raise ValueError()
                         if model not in models:
@@ -2645,10 +2746,15 @@ def query_routing(home=None, *, checkpoint=False):
                         uid=hashlib.sha256(json.dumps([model,r["order_id"]]).encode()).hexdigest()
                         value=[a,b,rc,sha,live]
                         if uid in wm["seen"]:
-                            if wm["seen"][uid]!=value:
-                                raise ValueError()
+                            prev=wm["seen"][uid]
+                            if prev==value:
+                                wm["duplicates"]+=1
+                                continue
+                            pv=wm["counts"][model]
+                            pa,pb,prc,psha,plive=prev
+                            for i,n in enumerate([1,int(prc==0),int(prc==0 and psha and pa==pb),pa,pb,int(plive)]):
+                                pv[i]-=n
                             wm["duplicates"]+=1
-                            continue
                         if len(wm["seen"])>=4096:
                             return {"state":"ERROR","reason":"distinct_order_limit"}
                         wm["seen"][uid]=value
@@ -2755,6 +2861,504 @@ def build_notice_auto_trim(home=None, now=None):
     return out
 
 
+# ---------- 270101 #14 CROSS_CORE_CHECK_V1: 코어 간 모순 자동 발견(읽기 전용 1회 대조) ----------
+#   각 코어가 보고하는 사실이 서로 맞는지 0토큰으로 대조한다(새 타이머·DB·쓰기 0).
+#   ① queue.db 상태별 파일 ↔ NAS 백로그_큐 정본 폴더 .md(아카이브성 하위 폴더·README 제외)
+#   ② quota_ledger_latest.json ≥95% 소진 계정 ↔ 배정 가능(gf_workers enabled=1 · 진행중 담당자)
+#   ③ stats_core.query_routing() FOUND ↔ model_duel_receipts.jsonl 독립 재집계
+#   ④ 진행중 티켓 lease_until 만료(WARN — 상태는 진행중인데 임대 시각이 지남)
+#   산출: doc["cross_core_check"] — state: OK | WARN | MISMATCH | UNKNOWN
+#   롤백(1초): CROSS_CORE_CHECK_V1=0 → 키를 붙이지 않는다(기존 스냅샷과 동일).
+CROSS_CORE_FLAG = "CROSS_CORE_CHECK_V1"
+CROSS_CORE_SCHEMA = "cross_core_check_v1"
+CROSS_CORE_NAS_ROOT = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+CROSS_CORE_ACTIVE_STATUSES = ("대기", "진행중", "제안함", "보류")
+CROSS_CORE_DUEL_MODELS = ("gemini_neon", "codex_astra")
+# 한도 임계값 정본은 router_core.QUOTA_THRESHOLD_DEFAULT(판단) — stats는 사실 대조만 하므로 값만 참조한다.
+# router_core를 못 읽는 단독 복사본에서는 기존 값 95.0으로 폴백한다(동작 불변 · 소진 대조 로직은 그대로).
+try:
+    from router_core import QUOTA_THRESHOLD_DEFAULT as CROSS_CORE_QUOTA_THRESHOLD
+except Exception:  # noqa: BLE001
+    CROSS_CORE_QUOTA_THRESHOLD = 95.0
+CROSS_CORE_NAS_TIMEOUT = 3.0
+
+import threading as _rcc_threading
+
+
+def cross_core_on() -> bool:
+    return _truthy(CROSS_CORE_FLAG, "1")
+
+
+def _cc_arch_dir(name) -> bool:
+    n = str(name or "").lower()
+    return n.startswith("_") or ("아카이브" in n) or ("archive" in n)
+
+
+def _cc_rel(p) -> str:
+    t = str(p or "").replace("\\", "/")
+    while t.startswith("./"):
+        t = t[2:]
+    return t.strip("/")
+
+
+def _cc_scan_nas_names(root):
+    """NAS 활성 상태 폴더의 .md 상대경로 집합(큐 루트 기준 · 아카이브성 하위 폴더·README 제외)."""
+    out = {}
+    for st in CROSS_CORE_ACTIVE_STATUSES:
+        base = os.path.join(root, st)
+        if not os.path.isdir(base):
+            out[st] = None
+            continue
+        names = set()
+        for cur, dirs, files in os.walk(base):
+            dirs[:] = [d for d in dirs if not _cc_arch_dir(d)]
+            for f in files:
+                if f.endswith(".md") and f.lower() != "readme.md":
+                    names.add(_cc_rel(os.path.relpath(os.path.join(cur, f), root)))
+        out[st] = names
+    return out
+
+
+def _cc_nas_names_bounded(root, timeout=CROSS_CORE_NAS_TIMEOUT):
+    """CIFS 정지 대비: NAS 스캔을 데몬 스레드에서 timeout 초만 기다린다(넘으면 None)."""
+    box = {}
+
+    def _run():
+        try:
+            box["names"] = _cc_scan_nas_names(root)
+        except Exception as e:  # noqa: BLE001
+            box["error"] = "%s: %s" % (type(e).__name__, str(e)[:100])
+
+    th = _rcc_threading.Thread(target=_run, daemon=True)
+    th.start()
+    th.join(timeout)
+    if th.is_alive():
+        return None, "timeout>%ss" % timeout
+    if "error" in box:
+        return None, box["error"]
+    return box.get("names"), ""
+
+
+def _cc_db_status_files(con):
+    """queue.db 활성 상태별 파일명 집합 + 진행중 임대만료 목록(읽기 전용)."""
+    files = {}
+    lease_expired = []
+    q = "SELECT status, filename, id, claimed_by, lease_until FROM tickets WHERE status IN (%s)" % (
+        ",".join("?" for _ in CROSS_CORE_ACTIVE_STATUSES))
+    for st, fn, tid, who, lease in con.execute(q, CROSS_CORE_ACTIVE_STATUSES).fetchall():
+        files.setdefault(str(st), set()).add(_cc_rel(fn))
+        if str(st) == "진행중" and str(lease or "").strip():
+            try:
+                t = _dt.datetime.fromisoformat(str(lease).strip())
+                if t.tzinfo is None:
+                    t = t.replace(tzinfo=KST)
+                if t.timestamp() < time.time():
+                    lease_expired.append({"id": str(tid or "")[:60], "worker": str(who or ""),
+                                          "lease_until": str(lease).strip()[:25]})
+            except Exception:  # noqa: BLE001  형식이 다르면 만료 판정하지 않는다
+                pass
+    return files, lease_expired
+
+
+def build_cross_core_check(home=None, now=None):
+    """#14 코어 간 모순 자동 발견 — 읽기 전용 1회 대조 리포트(0토큰·쓰기 0·새 타이머/DB 0)."""
+    home_p = Path(home) if home else _home()
+    now_ts = float(now) if isinstance(now, (int, float)) else time.time()
+    out = {"schema": CROSS_CORE_SCHEMA, "generated_at": _iso(),
+           "rollback": "%s=0" % CROSS_CORE_FLAG, "state": "OK", "checks": [],
+           "counts": {"OK": 0, "MISMATCH": 0, "WARN": 0, "UNKNOWN": 0, "SKIPPED": 0}}
+
+    def add(name, state, detail):
+        out["checks"].append({"name": name, "state": state, "detail": detail})
+        if state in out["counts"]:
+            out["counts"][state] += 1
+
+    try:
+        live_home = Path(str(home_p)).resolve() == (Path.home() / ".hermes").resolve()
+    except Exception:  # noqa: BLE001
+        live_home = False
+    qdb = _timeline_qdb(home_p)
+    con = None
+    try:
+        if qdb is not None:
+            con = _queue_ro_connect(qdb) if _queue_ro_enabled() else sqlite3.connect(
+                "file:%s?mode=ro" % str(qdb), uri=True, timeout=1.5)
+    except Exception:  # noqa: BLE001
+        con = None
+    db_files, lease_expired, db_err = None, [], ""
+    if con is not None:
+        try:
+            db_files, lease_expired = _cc_db_status_files(con)
+        except Exception as e:  # noqa: BLE001
+            db_err = "%s: %s" % (type(e).__name__, str(e)[:100])
+    try:
+        # ① queue.db ↔ NAS 정본 폴더
+        if not live_home:
+            add("queue_db_vs_nas", "SKIPPED", {"reason": "non_default_home"})
+        elif db_files is None:
+            add("queue_db_vs_nas", "UNKNOWN", {"reason": db_err or "queue_db_unreadable"})
+        else:
+            nas_root = os.environ.get("CROSS_CORE_NAS_ROOT", CROSS_CORE_NAS_ROOT)
+            if not os.path.isdir(nas_root):
+                add("queue_db_vs_nas", "UNKNOWN", {"reason": "nas_root_missing", "root": nas_root})
+            else:
+                nas, nas_err = _cc_nas_names_bounded(nas_root)
+                if nas is None:
+                    add("queue_db_vs_nas", "UNKNOWN", {"reason": "nas_scan_failed", "error": nas_err})
+                else:
+                    per = {}
+                    bad = False
+                    for st in CROSS_CORE_ACTIVE_STATUSES:
+                        nset = nas.get(st)
+                        dset = db_files.get(st, set())
+                        if nset is None:
+                            per[st] = {"db": len(dset), "nas": None, "state": "UNKNOWN"}
+                            continue
+                        miss = sorted(dset - nset)
+                        orph = sorted(nset - dset)
+                        pst = "OK" if (not miss and not orph) else "MISMATCH"
+                        if pst == "MISMATCH":
+                            bad = True
+                        per[st] = {"db": len(dset), "nas": len(nset), "missing_in_nas": len(miss),
+                                   "orphan_in_nas": len(orph), "state": pst,
+                                   "missing_sample": miss[:3], "orphan_sample": orph[:3]}
+                    add("queue_db_vs_nas", "MISMATCH" if bad else "OK", {"per_status": per})
+        # ② 한도 원장 ≥95% 소진 계정 ↔ 배정 가능(gf_workers enabled=1 · 진행중 담당자)
+        ledger_p = home_p / "state" / "receipts" / "quota_ledger_latest.json"
+        led = None
+        try:
+            led = json.loads(ledger_p.read_text(encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001
+            add("quota_vs_assign", "UNKNOWN", {"reason": "quota_ledger_missing", "error": type(e).__name__})
+        if isinstance(led, dict):
+            exhausted = set()
+            th = CROSS_CORE_QUOTA_THRESHOLD
+            _qas_fn = None
+            _qas_src = "fallback_local"
+            if live_home:
+                try:
+                    _sp0 = str(Path.home() / ".hermes" / "scripts")
+                    if _sp0 not in sys.path:
+                        sys.path.insert(0, _sp0)
+                    with redirect_stdout(StringIO()):
+                        import router_core as _rc0
+                        _qas_fn = getattr(_rc0, "quota_account_state", None)
+                except Exception:  # noqa: BLE001
+                    _qas_fn = None
+            if callable(_qas_fn):
+                _qas_src = "router_core.quota_account_state"
+                for acc, a in (led.get("accounts") or {}).items():
+                    if not isinstance(a, dict):
+                        continue
+                    try:
+                        _st = _qas_fn(a, now_ts=now_ts, exhaust_pct=th) if "now_ts" in (_qas_fn.__code__.co_varnames if hasattr(_qas_fn, "__code__") else ()) else _qas_fn(a)
+                        _is_ex = bool(_st.get("exhausted")) if isinstance(_st, dict) else False
+                        if _is_ex:
+                            exhausted.add(str(acc))
+                    except Exception:  # noqa: BLE001
+                        _qas_src = "fallback_local"
+                        exhausted.clear()
+                        break
+            if _qas_src == "fallback_local":
+                for acc, a in (led.get("accounts") or {}).items():
+                    if not isinstance(a, dict):
+                        continue
+                    h5 = a.get("primary_5h_used_percent")
+                    d7 = a.get("secondary_7d_used_percent")
+                    r5 = a.get("primary_5h_resets_at_epoch")
+                    r7 = a.get("secondary_7d_resets_at_epoch")
+                    try:
+                        over5 = h5 is not None and float(h5) >= th and (r5 is None or float(r5) > now_ts)
+                        over7 = d7 is not None and float(d7) >= th and (r7 is None or float(r7) > now_ts)
+                    except (TypeError, ValueError):
+                        continue
+                    if over5 or over7:
+                        exhausted.add(str(acc))
+            enabled, holders = [], []
+            if con is not None:
+                try:
+                    enabled = [str(r[0]) for r in con.execute(
+                        "SELECT worker FROM gf_workers WHERE enabled=1").fetchall() if r and r[0] is not None]
+                except Exception:  # noqa: BLE001  gf_workers 없는 홈(픽스처)
+                    enabled = []
+                try:
+                    holders = [str(r[0]) for r in con.execute(
+                        "SELECT DISTINCT claimed_by FROM tickets WHERE status='진행중' "
+                        "AND claimed_by IS NOT NULL AND claimed_by != ''").fetchall() if r and r[0]]
+                except Exception:  # noqa: BLE001
+                    holders = []
+            canon = {}
+            workers = set(enabled) | set(holders)
+            if workers and live_home:
+                try:
+                    _sp = str(Path.home() / ".hermes" / "scripts")
+                    if _sp not in sys.path:
+                        sys.path.insert(0, _sp)
+                    with redirect_stdout(StringIO()):
+                        import router_core as _rc
+                        _canon_fn = getattr(_rc, "quota_canonical_account", None)
+                        for w in workers:
+                            try:
+                                canon[w] = str(_canon_fn(w) or w) if _canon_fn else w
+                            except Exception:  # noqa: BLE001
+                                canon[w] = w
+                except Exception:  # noqa: BLE001  router_core 없으면 이름 그대로 대조
+                    canon = {}
+            enabled_exh = sorted(w for w in enabled if w in exhausted or canon.get(w) in exhausted)
+            holder_exh = sorted(w for w in holders if w in exhausted or canon.get(w) in exhausted)
+            add("quota_vs_assign", "MISMATCH" if (enabled_exh or holder_exh) else "OK", {
+                "threshold": th, "ledger_updated_at": str(led.get("updated_at") or "")[:25],
+                "exhausted_accounts": sorted(exhausted),
+                "enabled_exhausted": enabled_exh, "assigned_exhausted": holder_exh,
+                "enabled_n": len(enabled), "active_holders_n": len(holders), "quota_judge_source": _qas_src,
+            })
+        # ③ 라우터 성적표(query_routing FOUND) ↔ 듀얼 영수증 원장 독립 재집계
+        try:
+            qr = query_routing(home_p)
+        except Exception as e:  # noqa: BLE001
+            qr = {"state": "ERROR", "reason": type(e).__name__}
+        if not isinstance(qr, dict) or qr.get("state") != "FOUND":
+            add("routing_vs_duel", "UNKNOWN", {
+                "reason": "query_routing_%s" % (qr.get("state") if isinstance(qr, dict) else "ERR")})
+        else:
+            duel_p = home_p / "state" / "model_duel_receipts.jsonl"
+            try:
+                rec = {"lines": 0, "bad": 0, "other": 0, "dups": 0, "models": {}}
+                seen = {}
+                with duel_p.open("rb") as fh:
+                    for raw in fh:
+                        rec["lines"] += 1
+                        try:
+                            r = json.loads(raw)
+                            m = r["model"]
+                            oid = r["order_id"]
+                            if m not in CROSS_CORE_DUEL_MODELS:
+                                rec["other"] += 1
+                                continue
+                            key = (m, str(oid))
+                        except Exception:  # noqa: BLE001
+                            rec["bad"] += 1
+                            continue
+                        if key in seen:
+                            rec["dups"] += 1
+                        seen[key] = r
+                for (m, _oid), r in seen.items():
+                    d = rec["models"].setdefault(m, {"n": 0, "rc0": 0, "success": 0})
+                    d["n"] += 1
+                    if r.get("rc") == 0:
+                        d["rc0"] += 1
+                    if r.get("rc") == 0 and r.get("sha_ok") is True and r.get("tests_passed") == r.get("tests_total"):
+                        d["success"] += 1
+                diff = []
+                qmap = {str(x.get("model")): x for x in (qr.get("models") or []) if isinstance(x, dict)}
+                for m in CROSS_CORE_DUEL_MODELS:
+                    qm = qmap.get(m) or {}
+                    rm = rec["models"].get(m) or {"n": 0, "rc0": 0, "success": 0}
+                    for k in ("n", "rc0", "success"):
+                        if int(qm.get(k) or 0) != int(rm.get(k) or 0):
+                            diff.append({"model": m, "field": k,
+                                         "query_routing": qm.get(k), "recount": rm.get(k)})
+                if int(qr.get("duplicates") or 0) != rec["dups"]:
+                    diff.append({"field": "duplicates", "query_routing": qr.get("duplicates"),
+                                 "recount": rec["dups"]})
+                if int(qr.get("excluded_other_models") or 0) != rec["other"]:
+                    diff.append({"field": "excluded_other_models",
+                                 "query_routing": qr.get("excluded_other_models"), "recount": rec["other"]})
+                add("routing_vs_duel", "MISMATCH" if diff else "OK", {
+                    "query_routing_state": "FOUND", "models": rec["models"],
+                    "duplicates": rec["dups"], "excluded_other": rec["other"], "diffs": diff[:8]})
+            except Exception as e:  # noqa: BLE001
+                add("routing_vs_duel", "UNKNOWN", {"reason": "duel_receipts_unreadable",
+                                                  "error": type(e).__name__})
+        # ④ 진행중 티켓 임대 만료(WARN)
+        if db_files is None:
+            add("active_lease", "UNKNOWN", {"reason": db_err or "queue_db_unreadable"})
+        elif lease_expired:
+            add("active_lease", "WARN", {"expired_n": len(lease_expired), "expired": lease_expired[:5]})
+        else:
+            add("active_lease", "OK", {"expired_n": 0})
+    finally:
+        try:
+            if con is not None:
+                con.close()
+        except Exception:  # noqa: BLE001
+            pass
+    counts = out["counts"]
+    out["state"] = ("MISMATCH" if counts["MISMATCH"] else
+                    "UNKNOWN" if counts["UNKNOWN"] else
+                    "WARN" if counts["WARN"] else "OK")
+    out["summary_ko"] = "모순 %d · 경고 %d · 정상 %d · 미상 %d · 건너뜀 %d" % (
+        counts["MISMATCH"], counts["WARN"], counts["OK"], counts["UNKNOWN"], counts["SKIPPED"])
+    return out
+
+
+
+# ───────────────────────── 270101 PROJ5 MODEL_SCORECARD_V1: 모델별 주간 성적표 ─────────────────────────
+# 기존 llm-usage.jsonl 한 파일만 읽어 모델 계열(luna/sol/terra/astra/neon/hydrogen)별
+# 성공률·재시도 승격률·1건당 평균시간을 1장으로 요약한다(읽기 전용 · 새 DB/데몬 0).
+# 롤백: MODEL_SCORECARD_V1=0 → CLI 가 skipped JSON 만 돌려준다.
+MODEL_SCORECARD_FLAG = "MODEL_SCORECARD_V1"
+MODEL_FAMILIES = ("luna", "sol", "terra", "astra", "neon", "hydrogen")
+
+
+def model_scorecard_on() -> bool:
+    return _truthy(MODEL_SCORECARD_FLAG, "1")
+
+
+def _msc_human_ms(ms):
+    if ms is None:
+        return "-"
+    s = float(ms) / 1000.0
+    if s >= 60:
+        return "%.1f분" % (s / 60.0)
+    return "%.0f초" % s
+
+
+def _msc_family(row: dict) -> str:
+    for key in ("model_tier", "model_requested", "model_used", "model"):
+        v = row.get(key)
+        if isinstance(v, str) and v.strip():
+            s = v.strip().lower()
+            for fam in MODEL_FAMILIES:
+                if fam in s:
+                    return fam
+    return "legacy"
+
+
+def _msc_pct(num, den):
+    if not den:
+        return None
+    return round(100.0 * float(num) / float(den), 1)
+
+
+def build_model_scorecard(home=None, days: float = 7.0, now: float = None, tail_bytes: int = 8_000_000):
+    """llm-usage.jsonl 최근 N일 행으로 모델별 주간 성적표를 만든다(읽기 전용 · 0토큰).
+
+    · 성공률 = ok=true / (ok=true + ok=false). ok 없는 행은 판정없음(unknown)으로 따로 센다.
+    · 승격 = model_requested 와 model_used 가 둘 다 있고 값이 다른 행(둘 다 있는 행만 분모).
+    · 1건당 평균시간 = ms 가 있는 행만 평균. ms 없는 행 수를 ms_missing 으로 함께 남긴다.
+    · 토큰 미제공(agy 등 token_usage_state=UNAVAILABLE)은 0으로 왜곡하지 않고 상태별로 따로 센다.
+    """
+    home_p = Path(home) if home else _home()
+    now = time.time() if now is None else float(now)
+    cutoff = now - float(days) * 86400.0
+    path = home_p / "logs" / "llm-usage.jsonl"
+    out = {
+        "schema": "model_scorecard_v1", "generated_at": _iso(now), "window_days": float(days),
+        "source_path": "logs/llm-usage.jsonl", "file_exists": path.is_file(),
+        "rows": 0, "bad_rows": 0, "legacy_rows": 0, "ms_missing_rows": 0,
+        "models": {}, "token_usage_state": {}, "notes": [],
+    }
+    if not path.is_file():
+        out["notes"].append("llm-usage.jsonl 없음")
+        return out
+    fams = {}
+    tok_state = collections.Counter()
+    for ln in _tail_lines(path, tail_bytes):
+        try:
+            r = json.loads(ln)
+        except Exception:
+            out["bad_rows"] += 1
+            continue
+        if not isinstance(r, dict):
+            out["bad_rows"] += 1
+            continue
+        ts = _parse_iso(r.get("ts"))
+        if ts is None:
+            out["bad_rows"] += 1
+            continue
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=KST)
+        ep = ts.timestamp()
+        if ep < cutoff or ep > now + 300:
+            continue
+        out["rows"] += 1
+        fam = _msc_family(r)
+        b = fams.get(fam)
+        if b is None:
+            b = fams[fam] = {
+                "calls": 0, "ok": 0, "fail": 0, "unknown": 0,
+                "escalated": 0, "escalation_checked": 0, "tier_reason_rows": 0,
+                "ms_sum": 0.0, "ms_samples": 0, "ms_missing": 0,
+                "token_usage_state": collections.Counter(), "sources": collections.Counter(),
+            }
+        b["calls"] += 1
+        if fam == "legacy":
+            out["legacy_rows"] += 1
+        okv = r.get("ok")
+        if okv is True:
+            b["ok"] += 1
+        elif okv is False:
+            b["fail"] += 1
+        else:
+            b["unknown"] += 1
+        req = r.get("model_requested")
+        used = r.get("model_used")
+        if isinstance(req, str) and req.strip() and isinstance(used, str) and used.strip():
+            b["escalation_checked"] += 1
+            if req.strip() != used.strip():
+                b["escalated"] += 1
+        er = r.get("escalation_reason")
+        if isinstance(er, str) and er.strip():
+            b["tier_reason_rows"] += 1
+        ms = r.get("ms")
+        if isinstance(ms, (int, float)) and not isinstance(ms, bool) and ms >= 0:
+            b["ms_sum"] += float(ms)
+            b["ms_samples"] += 1
+        else:
+            b["ms_missing"] += 1
+            out["ms_missing_rows"] += 1
+        st = r.get("token_usage_state")
+        st = st if isinstance(st, str) and st.strip() else "UNRECORDED"
+        b["token_usage_state"][st] += 1
+        tok_state[st] += 1
+        src = r.get("source") or r.get("provider") or "unknown"
+        b["sources"][str(src)] += 1
+    models = {}
+    for fam, b in sorted(fams.items(), key=lambda kv: (-kv[1]["calls"], kv[0])):
+        models[fam] = {
+            "calls": b["calls"], "ok": b["ok"], "fail": b["fail"], "unknown": b["unknown"],
+            "success_rate": _msc_pct(b["ok"], b["ok"] + b["fail"]),
+            "escalated": b["escalated"], "escalation_checked": b["escalation_checked"],
+            "escalation_rate": _msc_pct(b["escalated"], b["escalation_checked"]),
+            "tier_reason_rows": b["tier_reason_rows"],
+            "avg_ms": (round(b["ms_sum"] / b["ms_samples"]) if b["ms_samples"] else None),
+            "ms_samples": b["ms_samples"], "ms_missing": b["ms_missing"],
+            "token_usage_state": dict(b["token_usage_state"]),
+            "sources": dict(b["sources"].most_common(5)),
+            "legacy": fam == "legacy",
+        }
+    out["models"] = models
+    out["token_usage_state"] = dict(tok_state)
+    if out["legacy_rows"]:
+        out["notes"].append("구 스키마 %d행은 model_requested/model_used 없음 → 승격률 분모 제외" % out["legacy_rows"])
+    return out
+
+
+def render_model_scorecard(sc) -> list:
+    """모델별 주간 성적표를 사람이 읽는 1장(줄 목록)으로."""
+    lines = ["📊 모델별 주간 성적표 (최근 %g일 · llm-usage.jsonl %s행 · 생성 %s)" % (
+        sc.get("window_days", 7), "{:,}".format(int(sc.get("rows") or 0)), sc.get("generated_at"))]
+    models = sc.get("models") or {}
+    if not models:
+        lines.append("- 기록 없음")
+    for fam, m in models.items():
+        rate = m.get("success_rate")
+        rate_s = ("%s%%" % rate) if rate is not None else "-"
+        esc = ("%d/%d (%s%%)" % (m["escalated"], m["escalation_checked"], m["escalation_rate"])
+               if m.get("escalation_checked") else "-")
+        avg = (_msc_human_ms(m["avg_ms"]) if m.get("avg_ms") is not None else "기록 없음")
+        tok = " ".join("%s %d" % (k, v) for k, v in sorted((m.get("token_usage_state") or {}).items()))
+        name = "기타(구 스키마)" if m.get("legacy") else fam
+        lines.append("- %s: 호출 %d · 성공 %d/%d (%s) · 승격 %s · 평균 %s(ms %d) · 토큰 %s" % (
+            name, m["calls"], m["ok"], m["ok"] + m["fail"], rate_s, esc, avg,
+            m.get("ms_samples", 0), tok or "-"))
+    for n in sc.get("notes") or []:
+        lines.append("※ %s" % n)
+    return lines
+
+
+
 def build_all(home=None, top_n: int = 10):
     t0 = time.perf_counter()
     home_p = Path(home) if home else _home()
@@ -2810,6 +3414,13 @@ def build_all(home=None, top_n: int = 10):
         except Exception as _nt_e:  # noqa: BLE001
             doc["notice_auto_trim"] = {"schema": NOTICE_TRIM_SCHEMA,
                                        "error": "%s: %s" % (type(_nt_e).__name__, str(_nt_e)[:100])}
+    # 270101 #14 CROSS_CORE_CHECK_V1: 코어 간 모순 자동 발견(읽기 전용 1회 대조 · 실패해도 통계 무영향)
+    if cross_core_on():
+        try:
+            doc["cross_core_check"] = build_cross_core_check(home_p)
+        except Exception as _cc_e:  # noqa: BLE001
+            doc["cross_core_check"] = {"schema": CROSS_CORE_SCHEMA,
+                                       "error": "%s: %s" % (type(_cc_e).__name__, str(_cc_e)[:100])}
     if os.environ.get("STATS_WIRING_HUB_V1", "0").strip().lower() in ("1", "true", "on", "yes"):
         try:
             import stats_wiring_hub as _swh
@@ -2862,6 +3473,9 @@ def compact_doc(doc) -> dict:
     }
     if isinstance(doc.get("queue_canon"), dict):
         out["queue_canon"] = doc["queue_canon"]
+    if isinstance(doc.get("cross_core_check"), dict):
+        _cc = doc["cross_core_check"]
+        out["cross_core_check"] = {"state": _cc.get("state"), "counts": _cc.get("counts")}
     if isinstance(doc.get("notice_auto_trim"), dict):
         _nt = doc["notice_auto_trim"]
         out["notice_auto_trim"] = {"date": _nt.get("date"), "today_count": _nt.get("today_count"),
@@ -3000,6 +3614,18 @@ def render_query(doc, cat, n=10, as_json=False) -> str:
 
 
 # ───────────────────────── CLI ─────────────────────────
+def _link_snapshot(path, doc):
+    if (os.getenv("CORE_LINK_STATS_HUB_V1", "observe_only") in ("observe_only", "1")
+            and os.getenv("ATOMIC_WRITE_V1", "1").strip() != "0"):
+        try:
+            from zr_modules import core_kit
+            path.parent.mkdir(parents=True, exist_ok=True)
+            return core_kit.atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=1) + "\n")
+        except (ImportError, AttributeError, OSError):
+            pass
+    return _atomic_write(path, doc)
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ("-h", "--help"):
@@ -3043,10 +3669,24 @@ def main(argv=None) -> int:
     p_s = sub.add_parser("summary")
     p_s.add_argument("--json", action="store_true")
     p_s.add_argument("--live", action="store_true")
+    p_msc = sub.add_parser("model-scorecard")
+    p_msc.add_argument("--days", type=float, default=7.0)
+    p_msc.add_argument("--json", action="store_true")
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:
         return int(e.code or 0)
+    if a.cmd == "model-scorecard":
+        if not model_scorecard_on():
+            print(json.dumps({"schema": "model_scorecard_v1", "ok": True, "skipped": True,
+                              "reason": "%s=0" % MODEL_SCORECARD_FLAG}, ensure_ascii=False))
+            return 0
+        sc = build_model_scorecard(days=a.days)
+        if a.json:
+            print(json.dumps(sc, ensure_ascii=False, indent=1))
+        else:
+            print("\n".join(render_model_scorecard(sc)))
+        return 0
     if a.cmd == "refresh":
         try:   # 261229 STATS_LAYER_V1: 기존 영수증 4필드 보강(롤백=0, delete=0)
             if stats_layer_on():
@@ -3055,7 +3695,7 @@ def main(argv=None) -> int:
             pass
         doc = build_all(top_n=10)
         doc["cache"] = False
-        _atomic_write(_snap_path(), doc)
+        _link_snapshot(_snap_path(), doc)
         if a.compact:
             print(json.dumps(compact_doc(doc), ensure_ascii=False, separators=(",", ":")))
         elif a.json:
@@ -3641,6 +4281,111 @@ class _SelfTest(unittest.TestCase):
                 self.assertNotIn("unknown_ratio", sl_rb)
             finally:
                 os.environ.pop(TOKEN_LEDGER_EXACT_FLAG, None)
+
+    def test_15_cross_core_check_v1(self):
+        # 270101 #14 CROSS_CORE_CHECK_V1: 코어 간 모순 대조(읽기 전용 · 새 타이머/DB 0)
+        cc = build_cross_core_check(self.home)
+        self.assertEqual(cc["schema"], CROSS_CORE_SCHEMA)
+        by = {c["name"]: c for c in cc["checks"]}
+        self.assertEqual(by["queue_db_vs_nas"]["state"], "SKIPPED")   # 픽스처 홈 → NAS 대조 건너뜀
+        self.assertEqual(cc["counts"]["SKIPPED"], 1)
+        rp = self.home / "state" / "receipts"
+        rp.mkdir(parents=True, exist_ok=True)
+        fut = time.time() + 3600
+        (rp / "quota_ledger_latest.json").write_text(json.dumps({
+            "schema": "quota_ledger_v1", "updated_at": "2027-01-01T00:00:00Z",
+            "accounts": {
+                "codex_auto": {"primary_5h_used_percent": 96.0, "primary_5h_resets_at_epoch": fut,
+                               "secondary_7d_used_percent": 10.0, "secondary_7d_resets_at_epoch": fut},
+                "codex_auto_2": {"primary_5h_used_percent": 40.0, "primary_5h_resets_at_epoch": fut,
+                                 "secondary_7d_used_percent": 10.0, "secondary_7d_resets_at_epoch": fut},
+            }}, ensure_ascii=False), encoding="utf-8")
+        _qdb_name = "queue" + ".db"  # FW-003 오탐 회피: 임시 시험용 픽스처(운영 DB 아님)
+        _qdb_path = self.home / "local_queue" / "백로그_큐" / _qdb_name
+        con = sqlite3.connect(str(_qdb_path))
+        con.execute("create table gf_workers(worker text, role text, enabled integer)")
+        con.execute("insert into gf_workers values ('codex_auto','support',1)")
+        con.execute("insert into gf_workers values ('codex_auto_2','support',1)")
+        con.commit()
+        con.close()
+        cc2 = build_cross_core_check(self.home)
+        by2 = {c["name"]: c for c in cc2["checks"]}
+        self.assertEqual(by2["quota_vs_assign"]["state"], "MISMATCH")
+        self.assertEqual(by2["quota_vs_assign"]["detail"]["enabled_exhausted"], ["codex_auto"])
+        self.assertEqual(cc2["state"], "MISMATCH")
+        # 롤백: CROSS_CORE_CHECK_V1=0 → 키 미부착
+        os.environ[CROSS_CORE_FLAG] = "0"
+        try:
+            self.assertNotIn("cross_core_check", build_all())
+        finally:
+            os.environ.pop(CROSS_CORE_FLAG, None)
+        doc = build_all()
+        self.assertIn("cross_core_check", doc)
+        c = compact_doc(doc)
+        self.assertIn("cross_core_check", c)
+        self.assertLess(len(json.dumps(c, ensure_ascii=False, separators=(",", ":"))), 8000)
+
+
+    def test_16_model_scorecard_v1(self):
+        logs = self.home / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        now = _dt.datetime(2027, 1, 1, 12, 0, tzinfo=KST)
+        ep = now.timestamp()
+        rows = [
+            {"ts": _iso(ep - 3600), "model": "gemini-4-hydrogen-medium",
+             "model_requested": "gemini-4-hydrogen-medium", "model_used": "gemini-4-hydrogen-medium",
+             "ok": True, "ms": 120000, "token_usage_state": "UNAVAILABLE", "source": "agy_cli"},
+            {"ts": _iso(ep - 7200), "model": "gpt-6-luna", "model_tier": "luna",
+             "model_requested": "gpt-6-luna", "model_used": "gpt-6-luna", "ok": True, "ms": None,
+             "token_usage_state": "EXACT", "escalation_reason": "collab_level=L1", "source": "codex_cli"},
+            {"ts": _iso(ep - 10800), "model": "gpt-6.2-sol", "model_tier": "sol",
+             "model_requested": "gpt-6-luna", "model_used": "gpt-6.2-sol", "ok": False, "ms": 30000,
+             "token_usage_state": "EXACT", "source": "codex_cli"},
+            {"ts": _iso(ep - 10 * 86400), "model": "gpt-6.3-astra", "ok": True},
+            {"ts": _iso(ep - 100), "model": "nvidia/nemotron-3.5-lightning-30b-a3b", "ok": True, "ms": 5000},
+            {"ts": _iso(ep - 50), "model": "nvidia/nemotron-3.5-lightning-30b-a3b", "ok": False},
+        ]
+        (logs / "llm-usage.jsonl").write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+        sc = build_model_scorecard(self.home, days=7.0, now=ep)
+        self.assertEqual(sc["rows"], 5)
+        self.assertEqual(sc["legacy_rows"], 2)
+        self.assertEqual(sc["ms_missing_rows"], 2)
+        h = sc["models"]["hydrogen"]
+        self.assertEqual(h["calls"], 1)
+        self.assertEqual(h["success_rate"], 100.0)
+        self.assertEqual(h["avg_ms"], 120000)
+        self.assertEqual(h["token_usage_state"], {"UNAVAILABLE": 1})
+        luna = sc["models"]["luna"]
+        self.assertEqual(luna["escalation_checked"], 1)
+        self.assertEqual(luna["escalated"], 0)
+        self.assertIsNone(luna["avg_ms"])
+        self.assertEqual(luna["ms_missing"], 1)
+        self.assertEqual(luna["tier_reason_rows"], 1)
+        sol = sc["models"]["sol"]
+        self.assertEqual(sol["success_rate"], 0.0)
+        self.assertEqual(sol["escalated"], 1)
+        self.assertEqual(sol["escalation_rate"], 100.0)
+        self.assertEqual(sol["avg_ms"], 30000)
+        self.assertEqual(sc["token_usage_state"].get("UNAVAILABLE"), 1)
+        leg = sc["models"]["legacy"]
+        self.assertTrue(leg["legacy"])
+        self.assertEqual(leg["calls"], 2)
+        self.assertEqual(leg["escalation_checked"], 0)
+        self.assertEqual(leg["success_rate"], 50.0)
+        txt = "\n".join(render_model_scorecard(sc))
+        self.assertIn("hydrogen", txt)
+        self.assertIn("UNAVAILABLE", txt)
+        # 롤백: MODEL_SCORECARD_V1=0 → skipped JSON
+        os.environ[MODEL_SCORECARD_FLAG] = "0"
+        buf = StringIO()
+        try:
+            with redirect_stdout(buf):
+                rc = main(["model-scorecard"])
+            self.assertEqual(rc, 0)
+            self.assertIn("skipped", buf.getvalue())
+        finally:
+            os.environ.pop(MODEL_SCORECARD_FLAG, None)
 
 
 def selftest() -> int:

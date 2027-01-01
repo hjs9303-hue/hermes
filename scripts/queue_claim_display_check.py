@@ -255,11 +255,28 @@ def scan(root, registry=None, agent_state_path=None, wake_log=None, now=None):
         "hb_min": HB_MIN,
         "대기": len(wait), "ready_없음": [], "claimable_없음": [], "prereq_없음": [],
         "ready_claimable_불일치": [], "ready_claimable_불일치_사유": {}, "claimable_ready_불일치": [],
+        "표시선점가능_실제차단": [], "표시선점가능_실제차단_사유": {},
         "진행중": len(prog), "담당_없음": [], "비인격": [], "미등록_가족레인": [],
         "생존_프로세스": 0, "생존_심박": 0,
         "낡음_심박끊김": [], "낡음_임대만료": [],
         "판정": "정상",
     }
+    # 2027-01-01 muse(261231-791 1단계): 반대 방향 어긋남 — ready+claimable=true 인데
+    # 정적 조건(진행중 동일 파일·차단사유 잔존·재개시각·담당지정·선행·유효임대)으로 실제 선점이 막힌 건.
+    # 자리(pool)·순서·홀드 같은 실행 시점 차단은 여기서 못 보므로 하한값이다.
+    # 롤백: CLAIM_DISPLAY_FALSE_CLAIMABLE_V1=0
+    _fc_on = str(os.environ.get("CLAIM_DISPLAY_FALSE_CLAIMABLE_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
+    _prog_targets = {}
+    if _fc_on:
+        for _pp in prog:
+            if os.path.basename(_pp).startswith(".") or ".bak" in _pp:
+                continue
+            _pd = fm(_pp)
+            for _k in ("target_file", "files"):
+                for _v in str(_pd.get(_k) or "").split(","):
+                    _b = os.path.basename(_v.strip().strip('"').strip("'"))
+                    if _b:
+                        _prog_targets.setdefault(_b, _pd.get("id") or os.path.basename(_pp))
     for p in wait:
         if os.path.basename(p).startswith(".") or ".bak" in p:
             continue
@@ -279,6 +296,29 @@ def scan(root, registry=None, agent_state_path=None, wake_log=None, now=None):
             out["ready_claimable_불일치_사유"][tid] = str(d.get("claim_block") or "")[:120]
         elif r == "false" and cl == "true":
             out["claimable_ready_불일치"].append(tid)
+        if _fc_on and r == "true" and cl == "true":
+            _why = []
+            if str(d.get("claim_block") or "").strip():
+                _why.append("차단사유 잔존: " + str(d.get("claim_block"))[:80])
+            for _k in ("target_file", "files"):
+                for _v in str(d.get(_k) or "").split(","):
+                    _b = os.path.basename(_v.strip().strip('"').strip("'"))
+                    if _b and _b in _prog_targets:
+                        _why.append(f"진행중 동일 파일 {_b} ({_prog_targets[_b]})")
+            _ra = _to_epoch(d.get("resume_after"))
+            if _ra and _ra > now:
+                _why.append("재개시각 미도래: " + str(d.get("resume_after")))
+            _own = str(d.get("owner") or "").strip()
+            if _own and _own.lower() not in ("any", "공용"):
+                _why.append("담당 지정: " + _own)
+            if str(d.get("depends_on") or "").strip():
+                _why.append("선행 잔존: " + str(d.get("depends_on"))[:60])
+            _lu = _to_epoch(d.get("lease_until"))
+            if _lu and _lu > now and str(d.get("leased_by") or "").strip():
+                _why.append("유효 임대: " + str(d.get("leased_by")))
+            if _why:
+                out["표시선점가능_실제차단"].append(tid)
+                out["표시선점가능_실제차단_사유"][tid] = "; ".join(sorted(set(_why)))[:200]
     for p in prog:
         if os.path.basename(p).startswith(".") or ".bak" in p:
             continue
@@ -325,6 +365,7 @@ def scan(root, registry=None, agent_state_path=None, wake_log=None, now=None):
             out["낡음_임대만료"].append(f"{tid}:{holder}:lease_until={d.get('lease_until') or '없음'}")
     out["ready_claimable_불일치_건수"] = len(out["ready_claimable_불일치"])
     out["claimable_ready_불일치_건수"] = len(out["claimable_ready_불일치"])
+    out["표시선점가능_실제차단_건수"] = len(out["표시선점가능_실제차단"])
     try:
         _smt = os.path.getmtime(STATE_OUT)
         out["상태기록_시각"] = datetime.datetime.fromtimestamp(_smt).astimezone().isoformat(timespec="seconds")
@@ -335,7 +376,8 @@ def scan(root, registry=None, agent_state_path=None, wake_log=None, now=None):
         out["상태기록_나이_분"] = None
         out["상태기록_갱신"] = "없음"
     if (out["ready_없음"] or out["claimable_없음"] or out["prereq_없음"] or out["담당_없음"]
-            or out["비인격"] or out["ready_claimable_불일치"] or out["claimable_ready_불일치"]):
+            or out["비인격"] or out["ready_claimable_불일치"] or out["claimable_ready_불일치"]
+            or out["표시선점가능_실제차단"]):
         out["판정"] = "막힘"
     elif out["낡음_심박끊김"] or out["낡음_임대만료"]:
         out["판정"] = "낡음"
@@ -356,6 +398,15 @@ def main(argv=None):
                     help="기본 자동 상태 기록을 끈다(읽기 전용 실행)")
     ap.add_argument("--state-path", dest="state_path", default=None, help="기록 파일 경로(시험용)")
     a = ap.parse_args(argv)
+    # 261231-786 체크2: 없는 큐루트/빈 큐를 대기0·진행중0·판정 정상으로 거짓통과시키지 않는다.
+    #   빈입력=못봤다(NOT_SEEN rc2). 롤백 CLAIM_DISPLAY_EMPTY_GUARD=0.
+    if str(os.environ.get("CLAIM_DISPLAY_EMPTY_GUARD", "1")).strip().lower() not in ("0", "false", "off", "no"):
+        _missing = [d for d in ("대기", "진행중") if not os.path.isdir(os.path.join(a.root, d))]
+        _seen = 0 if _missing else len(glob.glob(os.path.join(a.root, "대기", "*.md"))) + len(glob.glob(os.path.join(a.root, "진행중", "*.md"))) + len(glob.glob(os.path.join(a.root, "진행중", "*", "*.md")))
+        if _missing or _seen == 0:
+            _r = {"판정": "못봤다", "NOT_SEEN": True, "root": a.root, "missing_dirs": _missing, "seen_tickets": _seen}
+            print(json.dumps(_r, ensure_ascii=False) if a.json else f"[선점표시점검] 판정=못봤다(NOT_SEEN) root={a.root} missing={_missing} seen={_seen}")
+            return 2
     r = scan(a.root, registry=a.registry, agent_state_path=a.agent_state,
              wake_log=a.wake_log, now=a.now_ts)
     # 261230-129: 상태 기록이 04:32(하루 1회 queue_hygiene_daily) 이후 끊겨 낡았다.
@@ -392,8 +443,10 @@ def main(argv=None):
     print(f"[선점표시점검] 준비·선점가능 불일치 {r.get('ready_claimable_불일치_건수', 0)}건 "
           f"{r.get('ready_claimable_불일치', [])[:8]} · 역방향(선점가능·준비미달) "
           f"{r.get('claimable_ready_불일치_건수', 0)}건 {r.get('claimable_ready_불일치', [])[:8]} · "
+          f"표시선점가능·실제차단 {r.get('표시선점가능_실제차단_건수', 0)}건 {r.get('표시선점가능_실제차단', [])[:8]} · "
           f"상태기록 {r.get('상태기록_시각', '')} ({r.get('상태기록_나이_분')}분 전·{r.get('상태기록_갱신', '')})")
     for k in ("ready_없음", "claimable_없음", "prereq_없음", "ready_claimable_불일치", "claimable_ready_불일치",
+              "표시선점가능_실제차단",
               "담당_없음", "비인격", "미등록_가족레인", "낡음_심박끊김", "낡음_임대만료"):
         if r[k]:
             print(f"  {k}: " + ", ".join(r[k][:8]) + (" …" if len(r[k]) > 8 else ""))

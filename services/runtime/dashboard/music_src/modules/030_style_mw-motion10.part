@@ -1,0 +1,20 @@
+<style id="mw-motion10">
+/* 모션 10종 토큰 — --m-dur / --m-ease / --m-scale / --m-shift. 기본 apple(라이트) / te(다크) */
+html[data-mw-atoms][data-music-theme]{--m-dur:280ms;--m-ease:cubic-bezier(0.22,1,0.36,1);--m-scale:0.96;--m-shift:10px}
+html[data-mw-atoms][data-motion="apple"][data-music-theme]{--m-dur:280ms;--m-ease:cubic-bezier(0.22,1,0.36,1);--m-scale:0.96;--m-shift:10px}
+html[data-mw-atoms][data-motion="te"][data-music-theme]{--m-dur:120ms;--m-ease:cubic-bezier(0.2,0,0,1);--m-scale:0.98;--m-shift:4px}
+html[data-mw-atoms][data-motion="soft-spring"][data-music-theme]{--m-dur:280ms;--m-ease:cubic-bezier(0.22,1,0.36,1);--m-scale:0.96;--m-shift:10px}
+html[data-mw-atoms][data-motion="crisp"][data-music-theme]{--m-dur:120ms;--m-ease:cubic-bezier(0.2,0,0,1);--m-scale:0.98;--m-shift:4px}
+html[data-mw-atoms][data-motion="drift"][data-music-theme]{--m-dur:480ms;--m-ease:cubic-bezier(0.16,1,0.3,1);--m-scale:0.985;--m-shift:16px}
+html[data-mw-atoms][data-motion="silk"][data-music-theme]{--m-dur:240ms;--m-ease:cubic-bezier(0.32,0.72,0,1);--m-scale:0.97;--m-shift:8px}
+html[data-mw-atoms][data-motion="quiet"][data-music-theme]{--m-dur:160ms;--m-ease:ease-out;--m-scale:0.99;--m-shift:2px}
+html[data-mw-atoms][data-motion="gauge"][data-music-theme]{--m-dur:90ms;--m-ease:cubic-bezier(0.4,0,0.2,1);--m-scale:0.95;--m-shift:3px}
+html[data-mw-atoms][data-motion="fluid"][data-music-theme]{--m-dur:260ms;--m-ease:cubic-bezier(0.05,0.7,0.1,1);--m-scale:0.96;--m-shift:12px}
+html[data-mw-atoms][data-motion="brutal"][data-music-theme]{--m-dur:60ms;--m-ease:steps(2,end);--m-scale:0.94;--m-shift:0px}
+html[data-mw-atoms][data-motion="pop"][data-music-theme]{--m-dur:300ms;--m-ease:cubic-bezier(0.34,1.56,0.64,1);--m-scale:0.95;--m-shift:10px}
+html[data-mw-atoms][data-motion="zen"][data-music-theme]{--m-dur:0ms;--m-ease:linear;--m-scale:1;--m-shift:0px}
+/* 아톰 모션 연결: 눌림 스케일·전환은 --m-* 만 쓴다 */
+html[data-mw-atoms] .pbtn:active,html[data-mw-atoms] .cbtn:active,html[data-mw-atoms] .icon-btn:active,html[data-mw-atoms] .chip:active{transform:scale(var(--m-scale))}
+html[data-mw-atoms] .icon-btn,html[data-mw-atoms] .chip,html[data-mw-atoms] .cbtn,html[data-mw-atoms] .pbtn{transition:transform var(--m-dur) var(--m-ease),background-color var(--m-dur) var(--m-ease),color var(--m-dur) var(--m-ease)}
+@media (prefers-reduced-motion:reduce){html[data-mw-atoms][data-music-theme]{--m-dur:0ms;--m-ease:linear;--m-scale:1;--m-shift:0px}html[data-mw-atoms] .pbtn:active,html[data-mw-atoms] .cbtn:active,html[data-mw-atoms] .icon-btn:active,html[data-mw-atoms] .chip:active{transform:none}}
+</style>

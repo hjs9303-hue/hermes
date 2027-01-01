@@ -247,8 +247,8 @@ def discover_channels(probe_ntfy: bool = True) -> list[dict]:
                     _au = _ncp.apprise_url("jiwoo-alert")
                     _host = _au.split("://", 1)[-1]
                     add("ntfy:" + _host, "ntfy", "ntfy(%s)" % _host, _au, "probe:" + _nh)
-        except Exception:
-            pass
+        except Exception as _e:
+            print(f"[silent-io] apprise_alert_pipe ntfy probe failed: {_e}", file=sys.stderr)
 
     # 4) Discord / Slack 웹훅이 .env 에 있으면
     durl = env.get("DISCORD_WEBHOOK_URL") or env.get("DISCORD_WEBHOOK") or ""

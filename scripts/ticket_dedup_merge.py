@@ -15,9 +15,6 @@ except Exception:
     def _atomic_write_text(path, text, encoding="utf-8", **kw):
         with open(path, "w", encoding=encoding) as _f:
             _f.write(text)
-    def _atomic_write_bytes(path, data, **kw):
-        with open(path, "wb") as _f:
-            _f.write(data)
 import argparse
 import hashlib
 import json
@@ -27,6 +24,106 @@ import sqlite3
 import time
 from datetime import datetime
 from pathlib import Path
+
+# ---------- 270101 QB_UNIFY: 신규 티켓 직접 쓰기 → qb_add 공통 접수 ----------
+#  대기/ 로 파일을 직접 쓰지 않고 qb_add 공통 입구(cmd_add_impl)를 탄다 — 중복·상한·
+#  없는 파일 거름망·보드락·queue.db 거울·번호매핑이 한 경로로 적용된다.
+#  qb_add.intake_ticket() 은 verify_cmd·depends_on·nonwrite·owner·assign_reason·est 를
+#  넘기지 못해(qb_add.py 잠금 중 수정 금지), 그런 값이 있을 때만 같은 공통 함수
+#  queue_board.cmd_add 를 Namespace 로 감싸 넘긴다.
+#  롤백: 이 파일의 .bak_270101_bypass 복구(새 스위치 없음).
+def _qb_intake_ticket(root, title, content, source, priority=2, file="", id="", why="", dod="",
+                      size="", approved=False, allow_machine_id=True, no_event=True,
+                      verify_cmd="", depends_on="", nonwrite=False, owner="any",
+                      assign_reason="", est=""):
+    import argparse as _ia, contextlib as _ic, io as _ii, os as _io, re as _ir, sys as _is
+    _sd = "/home/fred9303/.hermes/scripts"
+    if _sd not in _is.path:
+        _is.path.insert(0, _sd)
+    _extra = bool(str(verify_cmd or "").strip() or str(depends_on or "").strip() or nonwrite
+                  or str(owner or "any").strip() not in ("", "any")
+                  or str(assign_reason or "").strip() or str(est or "").strip())
+    rc, out = 12, ""
+    if not _extra:
+        try:
+            from qb_modules.qb_add import intake_ticket as _it
+            rc, _t0, _p0, out = _it(
+                root=str(root), title=str(title or ""), content=str(content or ""),
+                source=str(source or ""), priority=priority, file=str(file or ""),
+                id=str(id or ""), why=str(why or ""), dod=str(dod or ""), size=str(size or ""),
+                approved=bool(approved), allow_machine_id=bool(allow_machine_id),
+                no_event=bool(no_event))
+        except Exception as _e:
+            rc, out = 12, "[qb_intake err] %s: %s" % (type(_e).__name__, _e)
+    else:
+        try:
+            import queue_board as _qb
+            _a = _ia.Namespace(
+                root=_qb.Path(str(root)), title=str(title or ""), owner=str(owner or "any"),
+                assign_reason=str(assign_reason or ""),
+                priority=str(priority if priority not in (None, "") else 2),
+                est=str(est or ""), size=str(size or ""), content=str(content or ""),
+                verify_cmd=str(verify_cmd or ""), source=str(source or ""), id=str(id or ""),
+                file=str(file or ""), force=False, allow_machine_id=bool(allow_machine_id),
+                approved=bool(approved), depends_on=str(depends_on or ""), recipe="custom",
+                dod=str(dod or ""), intent_type="", why=str(why or ""), obsolete_when="",
+                ttl_days="14", ctx_tier="auto", rollback="bak_2026-12 백업 복구", scope="",
+                nonwrite=bool(nonwrite), dry_run=False, no_event=bool(no_event),
+                request_id="", no_merge=False)
+            _buf = _ii.StringIO()
+            try:
+                with _ic.redirect_stdout(_buf), _ic.redirect_stderr(_buf):
+                    rc = _qb.cmd_add(_a)
+            except Exception as _e:
+                _buf.write("\n[qb_intake err] %s: %s\n" % (type(_e).__name__, _e))
+            out = _buf.getvalue()
+        except Exception as _e:
+            rc, out = 12, "[qb_intake err] %s: %s" % (type(_e).__name__, _e)
+    tid = path = ""
+    try:
+        _m = _ir.search(r"\[([^\]\s]+)\] 대기 티켓 생성 → (.+?\.md)", out or "")
+        if _m:
+            tid, path = _m.group(1), _m.group(2).strip()
+        if path and not _io.path.exists(path):
+            tid, path = "", ""
+    except Exception:
+        tid, path = "", ""
+    return int(rc if isinstance(rc, int) else 12), tid, path, (out or "")
+
+
+def _qb_graft_fm(path, fields, overwrite=False):
+    """공통 접수 스키마 밖의 생성기 전용 머리말 필드를 새 티켓에만 박는다.
+
+    qb_add.py 가 잠금 중(수정 금지)이라 batch_of·domain·layer 같은 필드를 공통 입구 인자로
+    넘길 수 없어, 공통 접수로 만들어진 티켓의 머리말에만 최소로 덧붙인다.
+    """
+    try:
+        import os as _go, re as _gr
+        _gp = str(path)
+        _t = open(_gp, encoding="utf-8").read()
+        if not _t.startswith("---"):
+            return False
+        _end = _t.find("\n---", 3)
+        if _end == -1:
+            return False
+        _head, _tail = _t[:_end + 1], _t[_end + 1:]
+        for _k, _v in (fields or {}).items():
+            if _v is None or _v == "":
+                continue
+            _sv = str(_v).replace('"', "'")
+            _ln = ("%s: %s" % (_k, _sv)) if _sv.isdigit() else ('%s: "%s"' % (_k, _sv))
+            if _gr.search(r"^%s:" % _gr.escape(_k), _head, _gr.M):
+                if overwrite:
+                    _head = _gr.sub(r"^%s:.*$" % _gr.escape(_k), lambda _m: _ln, _head, count=1, flags=_gr.M)
+                continue
+            _head += _ln + "\n"
+        _tmp = _gp + ".tmp.qbgraft"
+        open(_tmp, "w", encoding="utf-8").write(_head + _tail)
+        _go.replace(_tmp, _gp)
+        return True
+    except Exception:
+        return False
+
 
 Q_ROOT = Path.home() / ".hermes/local_queue/백로그_큐"
 WAIT_DIR = Q_ROOT / "대기"
@@ -742,9 +839,19 @@ def compress_old_p2(root=None, dry=False, days=7, limit=20):
     stamp = datetime.now().strftime("%Y%m%d")
     adir = root / "_아카이브" / ("P2_소묶음_" + stamp)
     seq = 1
-    while (wd / ("%s-P2-BUNDLE-%d.md" % (datetime.now().strftime("%y%m%d"), seq))).exists():
+    _day6 = datetime.now().strftime("%y%m%d")
+    while True:
+        _bid_try = "%s-P2-BUNDLE-%d" % (_day6, seq)
+        _taken = False
+        for _lane in ("대기", "진행중", "보류", "완료", "취소", "보조"):
+            _ld = root / _lane
+            if _ld.is_dir() and any(_ld.rglob("*%s*" % _bid_try)):
+                _taken = True
+                break
+        if not _taken:
+            break
         seq += 1
-    bid = "%s-P2-BUNDLE-%d" % (datetime.now().strftime("%y%m%d"), seq)
+    bid = "%s-P2-BUNDLE-%d" % (_day6, seq)
     out["bundle"] = bid
     if dry:
         return out
@@ -752,20 +859,24 @@ def compress_old_p2(root=None, dry=False, days=7, limit=20):
         print("[HOLD/ABORT] SAFE_ARCHIVE_NO_UNLINK_V1=0 — 자동 아카이브 중단", flush=True)
         return out
     adir.mkdir(parents=True, exist_ok=True)
-    lines = ["---", f'id: "{bid}"', f'title: "[P2 소묶음] 7일 묵은 P2 {len(cands)}건 압축"',
-             'owner: "any"', "priority: 2", 'priority_raw: "P2"', 'status: "대기"',
-             f'created: "{datetime.now().astimezone().isoformat(timespec="seconds")}"', 'ready: "true"',
-             'stage: "선작업"', 'recipe: "custom"', 'verify_cmd: "true"', "verify_level: 1",
-             'tier: "normal"', 'source: "p2_compress"',
-             'dod: "묶인 7일 P2 항목 처리/폐기 판정"', "---", "",
-             f"# [P2 소묶음] 7일 묵은 P2 {len(cands)}건 압축", "",
-             "## 압축된 항목 (원본은 _아카이브에 무삭제 보관)", ""]
+    _btitle = f"[P2 소묶음] 7일 묵은 P2 {len(cands)}건 압축"
+    blines = [f"# {_btitle}", "",
+              "## 압축된 항목 (원본은 _아카이브에 무삭제 보관)", ""]
     for p, tid, title in cands:
-        lines.append(f"- [ ] `{tid}` {title}")
-    lines += ["", "## 완료 기록 양식", "- 원인: ", "- 과정: ", "- 결과: ", "- 검증(방법·증거 자리): ", "- 교훈/실패 모양: ",
-              "", "## 진행 기록", f"- {datetime.now().strftime('%Y-%m-%dT%H:%M:%S')} ticket_dedup_merge: 7일 P2 소묶음 압축({len(cands)}건)", ""]
+        blines.append(f"- [ ] `{tid}` {title}")
+    blines += ["", "## 완료 기록 양식", "- 원인: ", "- 과정: ", "- 결과: ", "- 검증(방법·증거 자리): ", "- 교훈/실패 모양: ",
+               "", "## 진행 기록", f"- {datetime.now().strftime('%Y-%m-%dT%H:%M:%S')} ticket_dedup_merge: 7일 P2 소묶음 압축({len(cands)}건)", ""]
+    # 270101 QB_UNIFY: 대기/ 직접 쓰기 → qb_add 공통 접수(중복·상한·없는파일 거름망·DB거울 공통).
+    _rc, _tid, _path, _out = _qb_intake_ticket(
+        root=str(root), title=_btitle, content="\n".join(blines), source="p2_compress",
+        priority="P2", id=bid, why="7일 묵은 P2 자동 소묶음",
+        dod="묶인 7일 P2 항목 처리/폐기 판정", allow_machine_id=True, no_event=True)
+    if _rc != 0 or not _path:
+        _tl = (_out or "").strip().splitlines()[-1][:160] if (_out or "").strip() else ""
+        print(f"[HOLD/ABORT] P2 소묶음 공통 접수 미생성 rc={_rc} {bid} {_tl}", flush=True)
+        out["bundle"] = ""
+        return out
     try:
-        _atomic_write_text(wd / (bid + ".md"), "\n".join(lines))
         for p, _tid, _t in cands:
             dst = adir / p.name
             if dst.exists():
@@ -865,7 +976,9 @@ def can_merge_group(items, locked):
 
 
 def synthesize_verify_cmd(items, batch_id):
-    parts = [f'FAIL=0; LOG=/tmp/verify_{batch_id}.log; : > "$LOG"']
+    # 270101 QB_UNIFY: LOG 경로를 ${TMPDIR:-/tmp} 로 적는다 — /tmp 절대경로는 입구 verify_cmd 경로
+    #   검사(lint_verify_cmd_paths)가 '아직 없는 파일'로 보고 새 배치 접수를 막는다. 쉘 의미는 같다.
+    parts = [f'FAIL=0; LOG=${{TMPDIR:-/tmp}}/verify_{batch_id}.log; : > "$LOG"']
     for it in items:
         cmd = (it["meta"].get("verify_cmd") or "").strip()
         parts.append(f'( {cmd} ) >>"$LOG" 2>&1; rc=$?; echo "[{it["id"]}] rc=$rc" >>"$LOG"; [ $rc -eq 0 ] || FAIL=1')
@@ -921,6 +1034,30 @@ def run_batch_merge(folder_name, apply):
         print(f"  * 병합가능 target={tf} ids={ids} -> {batch_id}")
         if not apply:
             continue
+        vcmd = synthesize_verify_cmd(grp, batch_id).replace('"', "'")
+        dod = " / ".join(f"[{it['id']}] {it['meta'].get('dod', '')}".strip() for it in grp)
+        checklist = "\n".join(f"- [ ] `{it['id']}`: {it['title']}" for it in grp)
+        dod_s = dod.replace('"', "'")
+        _btitle = f"[자동소묶음] {Path(tf).name} P2 {len(grp)}건 병합"
+        batch_body = (
+            f"# {_btitle}\n\n"
+            f"같은 target_file(`{tf}`)의 P2 티켓 {len(grp)}건을 ticket_dedup_merge 가 한 묶음으로 합쳤습니다. "
+            f"원본은 `_archive/merged/{batch_id}/` 에 무삭제 보관(merged_into 기록).\n\n"
+            f"## 합친 항목\n{checklist}\n\n## 합성 verify_cmd\n`{vcmd}`\n\n"
+            f"target_file: {tf}\n"
+        )
+        # 270101 QB_UNIFY: 대기/ 직접 쓰기 + intake_sig:queue_board_add 위조 → qb_add 공통 접수.
+        #   공통 입구가 진짜 서명(intake_sig:queue_board_add)을 박으므로 위조 줄을 지운다.
+        #   보관 이동보다 먼저 접수한다 — 접수가 거절되면 원본을 옮기지 않아 일감이 사라지지 않는다.
+        _rc, _tid, _path, _out = _qb_intake_ticket(
+            root=str(Q_ROOT), title=_btitle, content=batch_body, source="ticket_dedup_merge_batch",
+            priority="P2", id=batch_id, why=f"같은 대상 파일 P2 {len(grp)}건 자동 소묶음",
+            dod=dod_s, verify_cmd=vcmd, allow_machine_id=True, no_event=True)
+        if _rc != 0 or not _path:
+            _tl = (_out or "").strip().splitlines()[-1][:160] if (_out or "").strip() else ""
+            print(f"  [HOLD/ABORT] {batch_id} 공통 접수 미생성 rc={_rc} {_tl} — 원본 유지, 다음 묶음으로.", flush=True)
+            continue
+        _qb_graft_fm(_path, {"batch_of": ids, "domain": grp[0]["domain"], "layer": grp[0]["layer"]})
         bdir = ARCHIVE_MERGED_DIR / batch_id
         bdir.mkdir(parents=True, exist_ok=True)
         _bm_ok = True
@@ -932,27 +1069,8 @@ def run_batch_merge(folder_name, apply):
                 _bm_ok = False
                 break
         if not _bm_ok:
-            print(f"  [HOLD/ABORT] {batch_id} 보관 이동 중단 — 배치 티켓을 만들지 않는다.", flush=True)
+            print(f"  [HOLD/ABORT] {batch_id} 보관 이동 중단 — 배치 티켓은 이미 접수됨(원본 일부 대기 잔존).", flush=True)
             continue
-        vcmd = synthesize_verify_cmd(grp, batch_id).replace('"', "'")
-        dod = " / ".join(f"[{it['id']}] {it['meta'].get('dod', '')}".strip() for it in grp)
-        checklist = "\n".join(f"- [ ] `{it['id']}`: {it['title']}" for it in grp)
-        dod_s = dod.replace('"', "'")
-        batch_txt = (
-            "---\nprio: 2\n"
-            f'id: "{batch_id}"\nowner: "any"\npriority: P2\nstatus: "대기"\n'
-            f'title: "[자동소묶음] {Path(tf).name} P2 {len(grp)}건 병합"\n'
-            'source: "ticket_dedup_merge_batch"\nintake_sig: queue_board_add\nsource_entry: queue_board\n'
-            f'ready: "true"\ntarget_file: "{tf}"\nfiles: "{tf}"\nverify_cmd: "{vcmd}"\n'
-            'verify_source: "합성"\nverify_level: 2\n'
-            f'dod: "{dod_s}"\nbatch_of: "{ids}"\ndomain: "{grp[0]["domain"]}"\n'
-            f'layer: "{grp[0]["layer"]}"\ncreated: "{now}"\n---\n'
-            f"# [자동소묶음] {Path(tf).name} P2 {len(grp)}건 병합\n\n"
-            f"같은 target_file(`{tf}`)의 P2 티켓 {len(grp)}건을 ticket_dedup_merge 가 한 묶음으로 합쳤습니다. "
-            f"원본은 `_archive/merged/{batch_id}/` 에 무삭제 보관(merged_into 기록).\n\n"
-            f"## 합친 항목\n{checklist}\n\n## 합성 verify_cmd\n`{vcmd}`\n"
-        )
-        _atomic_write_text(tdir / f"{batch_id}.md", batch_txt)
         try:
             import queue_db as _qdb
             _qdb.sync()

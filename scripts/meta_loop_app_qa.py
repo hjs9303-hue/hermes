@@ -28,9 +28,6 @@ except Exception:
     def _atomic_write_text(path, text, encoding="utf-8", **kw):
         with open(path, "w", encoding=encoding) as _f:
             _f.write(text)
-    def _atomic_write_bytes(path, data, **kw):
-        with open(path, "wb") as _f:
-            _f.write(data)
 import argparse, fcntl, hashlib, json, os, re, sys, time, urllib.request
 from pathlib import Path
 
@@ -137,27 +134,20 @@ def _app_file(app):
     return "index.html"
 
 
+def _intake_ticket(**kw):
+    """270101 QB_UNIFY meta_loop: 대기/ 직접 쓰기 대신 qb_add 공통 접수 함수(cmd_add_impl)를 탄다."""
+    if "/home/fred9303/.hermes/scripts" not in sys.path:
+        sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+    from qb_modules.qb_add import intake_ticket
+    return intake_ticket(**kw)
+
+
 def make_ticket(app, project, defects, sig, shot, prio=2):
     tid = f"QA-{time.strftime('%y%m%d')}-{sig[:6]}"
-    fname = f"auto_{tid}_메타루프자동검사_{app}.md"
     lines = "\n".join(f"- {d['kind']}: {d['detail']}" for d in defects)
     app_file = _app_file(app)
-    body = f"""---
-id: {tid}
-owner: "any"
-prio: {prio}
-status: 대기
-ready: true
-project: {project}
-title: [자동검사] {app} 고장 발견
-files: "{app_file}"
-target_file: "{app_file}"
-source: "meta_loop_app_qa"
-intake_sig: "meta_loop_app_qa"
-source_entry: meta_loop_app_qa
----
-
-# [자동검사] {app} 고장 발견
+    title = f"[자동검사] {app} 고장 발견"
+    body = f"""# [자동검사] {app} 고장 발견
 
 메타루프 자동 앱 검사가 찾은 고장이에요. 같은 고장은 해시로 한 번만 발행돼요.
 meta-loop-qa:{sig}
@@ -182,9 +172,15 @@ meta-loop-qa:{sig}
 - 작은 건 총괄팀이 바로 고치고 재캡처로 확인, 비용 크면 이 티켓으로 처리.
 - 모듈화 → 테스트페이지 → 검수 → 라이브. 눈검수 스킬 기준, 다크모드 대비 확인.
 """
-    dest = QUEUE / "대기" / fname
-    _atomic_write_text(dest, body)
-    return tid
+    # 270101 QB_UNIFY meta_loop: 대기/ 직접 쓰기 → qb_add 공통 접수 함수(중복·없는 파일·상한·DB거울 공통).
+    rc, _got, _path, _out = _intake_ticket(
+        root=str(QUEUE), title=title, content=body, source="meta_loop_app_qa",
+        priority=prio, file=app_file, id=tid, allow_machine_id=True, no_event=True)
+    if rc == 0:
+        return tid
+    _tail = (_out or "").strip().splitlines()[-1][:160] if (_out or "").strip() else ""
+    print(f"[make_ticket] 공통 접수 미생성 rc={rc} tid={tid} {_tail}", file=sys.stderr)
+    return ""
 
 
 def ticket_template_selftest():
@@ -192,23 +188,49 @@ def ticket_template_selftest():
     import tempfile
     global QUEUE
     orig = QUEUE
+    _old_db = os.environ.get("QUEUE_DB_PATH")
     try:
         with tempfile.TemporaryDirectory() as td:
             QUEUE = Path(td)
+            os.environ["QUEUE_DB_PATH"] = str(Path(td) / "queue.db")  # 270101 QB_UNIFY: 시험 중 실제 queue.db 무접촉
             (QUEUE / "대기").mkdir()
             tid = make_ticket("교번앱", "교번앱", [{"kind": "합성", "detail": "시험"}], "selftest885", None)
+            for _sub in ("진행중", "보류"):
+                (QUEUE / _sub).mkdir(exist_ok=True)
+            _g = {"tracks": {"방어": [
+                {"root": ["queue", "선행", "hold"], "symptoms": ["hold:선행"], "samples": 37,
+                 "category": "구조개선", "score": None, "components": [__file__],
+                 "evidence_backed": False},
+                {"root": ["selftest", "cause", "inv"], "symptoms": ["s1"], "samples": 3,
+                 "category": "복구", "score": None, "components": [__file__],
+                 "evidence_backed": True},
+                {"root": ["selftest", "notarget", "inv"], "symptoms": ["s2"], "samples": 9,
+                 "category": "복구", "score": "99", "components": ["/nonexistent/x.py"],
+                 "evidence_backed": True}], "발전": []}}
+            _acted1 = _growth_act(_g)
+            _acted2 = _growth_act(_g)
             made = list((QUEUE / "대기").glob("*.md"))
-            text = made[0].read_text(encoding="utf-8") if made else ""
+            _qa = [f for f in made if "GROWTH" not in f.name]
+            text = _qa[0].read_text(encoding="utf-8") if _qa else ""
             checks = {
                 "files_shift": 'files: "shift.html"' in text,
                 "forbidden_section": "## 금지 경계" in text,
                 "six_sections": all(s in text for s in
                     ("## 대상 파일", "## 이미 조사된 경로", "## 패치 자리", "## 확인 명령", "## 금지 경계")),
                 "unknown_app_fallback": _app_file("없는앱") == "index.html",
+                "growth_act_created": len(_acted1) == 1 and _acted1[0].startswith("QA-GROWTH-"),
+                "growth_act_dedup": len(_acted2) == 1 and "이미있음" in _acted2[0],
+                "growth_act_ready": any(('ready: "true"' in f.read_text(encoding="utf-8")
+                                         or "ready: true" in f.read_text(encoding="utf-8"))
+                                        for f in made if "GROWTH" in f.name),
             }
             return {"ok": all(checks.values()), "tid": tid, **checks}
     finally:
         QUEUE = orig
+        if _old_db is None:
+            os.environ.pop("QUEUE_DB_PATH", None)
+        else:
+            os.environ["QUEUE_DB_PATH"] = _old_db
 
 
 TASTE_DEFAULT = {
@@ -707,12 +729,161 @@ def save_state(state):
     _atomic_write_text(STATE_PATH, json.dumps(state, ensure_ascii=False, indent=1))
 
 
+GATE_PROMOTE_SAMPLES = 3  # 상태 기반 승격: 오탐 0 인 채 확정 표본 3회 이상
+GATE_STATE_FLAG = "STATE_GATE_V1"  # 0 이면 기존 7일 날짜 기준으로 롤백
+
+
+def _gate_state_on():
+    """상태 기반 승격 스위치 — 기본 ON. STATE_GATE_V1=0 이면 기존 날짜(7일) 기준."""
+    if str(os.environ.get("ENV", "1")).strip() == "0":
+        return False
+    return str(os.environ.get(GATE_STATE_FLAG, "1")).strip().lower() in ("1", "true", "on", "yes")
+
+
 def gate_mode(state, kind, now):
-    """예방 게이트: 처음 경고, 7일 오탐 없으면 차단 승격."""
+    """예방 게이트: 처음 경고 -> 오탐 0 인 채 확정 표본이 3회 이상 쌓이면 차단 승격.
+
+    STATE_GATE_V1=0 이면 기존처럼 7일 경과(날짜 대기)로 승격한다(롤백 스위치).
+    """
     g = state["gate"].setdefault(kind, {"first_seen": now, "false_positives": 0, "mode": "warn"})
-    if g["mode"] == "warn" and g["false_positives"] == 0 and now - g["first_seen"] >= 7 * 86400:
-        g["mode"] = "block"
+    if g["mode"] == "warn" and g["false_positives"] == 0:
+        if _gate_state_on():
+            if g.get("last_sample_at") != now:  # 같은 회차 중복 호출은 표본 1개로 센다
+                g["last_sample_at"] = now
+                g["samples"] = int(g.get("samples", 0)) + 1
+            if g["samples"] >= GATE_PROMOTE_SAMPLES:
+                g["mode"] = "block"
+        elif now - g["first_seen"] >= 7 * 86400:
+            g["mode"] = "block"
     return g["mode"]
+
+
+
+# 270101-357 증분조사 전환: 앱 파일+참조 자산+호출자(검사기 자신)+취향규칙 지문이
+# 지난번 정상 검사와 같으면 가벼운 회차에서 건너뛴다(대상 0·AI 0). 파일 1개가 바뀌면
+# 그 앱만, 호출자만 바뀌면 전 앱이 다시 검증 대상이 된다. 전수(--full, 매일 23시)는
+# 그대로 전부 검사해 런타임 자료 변화까지 잡는 안전망으로 남는다.
+# 롤백: INCREMENTAL_QA_V1=0 (기존 주기 기반 전수 가벼운 검사로 복귀)
+INCREMENTAL_FLAG = "INCREMENTAL_QA_V1"
+
+
+def _incremental_on():
+    return str(os.environ.get(INCREMENTAL_FLAG, "1")).strip().lower() in ("1", "true", "on", "yes")
+
+
+def _sha256_file(p):
+    try:
+        h = hashlib.sha256()
+        with open(p, "rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return "missing"
+
+
+def _app_dependency_files(app_tuple, dash=None):
+    """앱 진입 파일 + 그 파일이 참조하는 로컬 자산(src/href) 목록. dash 밖은 제외."""
+    dash = Path(dash) if dash else DASH
+    entry = dash / app_tuple[2]
+    files = [entry]
+    try:
+        txt = entry.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return files
+    seen = {str(entry)}
+    for ref in re.findall(r"""(?:src|href)\s*=\s*["']([^"']+)["']""", txt):
+        ref = ref.split("?")[0].split("#")[0].strip()
+        if not ref or ref.startswith(("http://", "https://", "data:", "mailto:", "javascript:")):
+            continue
+        cand = (dash / ref.lstrip("/")) if ref.startswith("/") else (entry.parent / ref)
+        try:
+            cand = cand.resolve()
+            cand.relative_to(dash.resolve())
+        except (OSError, ValueError):
+            continue
+        if cand.is_file() and str(cand) not in seen:
+            seen.add(str(cand))
+            files.append(cand)
+        if len(files) >= 512:
+            break
+    return files
+
+
+def app_fingerprint(app_tuple, dash=None, caller_files=None):
+    """앱 의존 파일 + 호출자 파일 지문. 호출자 기본값=이 검사기+취향규칙."""
+    if caller_files is None:
+        caller_files = [Path(__file__), TASTE_PATH]
+    h = hashlib.sha256()
+    h.update(app_tuple[0].encode())
+    for p in _app_dependency_files(app_tuple, dash):
+        h.update(f"\ndep:{p.name}:{_sha256_file(p)}".encode())
+    for p in caller_files:
+        h.update(f"\ncaller:{Path(p).name}:{_sha256_file(p)}".encode())
+    return h.hexdigest()
+
+
+def incremental_plan(candidates, state, dash=None, caller_files=None):
+    """(검사할 앱, 건너뛸 앱 이름, 지문 dict). 지난번 정상+지문 동일일 때만 건너뛴다."""
+    prev = state.get("incremental_fp") or {}
+    clean = state.get("incremental_clean") or {}
+    check, skipped, fps = [], [], {}
+    for a in candidates:
+        fp = app_fingerprint(a, dash=dash, caller_files=caller_files)
+        fps[a[0]] = fp
+        if prev.get(a[0]) == fp and clean.get(a[0]) is True:
+            skipped.append(a[0])
+        else:
+            check.append(a)
+    return check, skipped, fps
+
+
+def _record_incremental(state, fps, final_results):
+    """실제로 검사한 앱만 지문·정상 여부를 기록한다(건너뛴 앱 기록은 그대로)."""
+    fp_map = state.setdefault("incremental_fp", {})
+    clean_map = state.setdefault("incremental_clean", {})
+    for r in final_results:
+        if "defects" in r and r["app"] in fps:
+            fp_map[r["app"]] = fps[r["app"]]
+            clean_map[r["app"]] = not r["defects"]
+
+
+def incremental_selftest():
+    """합성 시험: 변경0→대상0, 자산1개 변경→그 앱만, 호출자만 변경→전부, 절감 숫자."""
+    import tempfile
+    cases = {}
+    with tempfile.TemporaryDirectory() as td:
+        dash = Path(td)
+        (dash / "a.js").write_text("v1", encoding="utf-8")
+        (dash / "a.html").write_text('<script src="a.js"></script>', encoding="utf-8")
+        (dash / "b.html").write_text("<p>b</p>", encoding="utf-8")
+        caller = dash / "caller.py"
+        caller.write_text("c1", encoding="utf-8")
+        apps = [("앱A", "/a.html", "a.html", "A", 1), ("앱B", "/b.html", "b.html", "B", 1)]
+        check, skipped, fps = incremental_plan(apps, {}, dash=dash, caller_files=[caller])
+        cases["first_run_checks_all"] = [a[0] for a in check] == ["앱A", "앱B"] and not skipped
+        state = {"incremental_fp": dict(fps),
+                 "incremental_clean": {"앱A": True, "앱B": True}}
+        check, skipped, _ = incremental_plan(apps, state, dash=dash, caller_files=[caller])
+        cases["no_change_zero_targets"] = check == [] and skipped == ["앱A", "앱B"]
+        (dash / "a.js").write_text("v2", encoding="utf-8")
+        check, skipped, fps2 = incremental_plan(apps, state, dash=dash, caller_files=[caller])
+        cases["one_asset_change_only_owner"] = [a[0] for a in check] == ["앱A"] and skipped == ["앱B"]
+        state = {"incremental_fp": dict(fps2),
+                 "incremental_clean": {"앱A": True, "앱B": True}}
+        caller.write_text("c2", encoding="utf-8")
+        check, skipped, _ = incremental_plan(apps, state, dash=dash, caller_files=[caller])
+        cases["caller_only_change_all"] = [a[0] for a in check] == ["앱A", "앱B"] and not skipped
+        dirty = {"incremental_fp": dict(fps2),
+                 "incremental_clean": {"앱A": False, "앱B": True}}
+        caller.write_text("c1", encoding="utf-8")
+        check, skipped, _ = incremental_plan(apps, dirty, dash=dash, caller_files=[caller])
+        cases["defect_app_never_skipped"] = [a[0] for a in check] == ["앱A"]
+    full = len(apps)
+    return {"ok": all(cases.values()), "cases": cases,
+            "savings": {"full_targets": full, "no_change_targets": 0,
+                        "no_change_ai_calls": 0,
+                        "saved_pct_no_change": 100 if full else 0}}
 
 
 def run_round(browser, apps, full, shot_dir, app_budget=30.0, button_budget=15.0,
@@ -908,6 +1079,7 @@ def _growth_plan(confirmed, sweep, resolved, state, now, preview=False):
             if raw.is_finite():
                 score = max(score or 0, min(100,raw),0)
         row.update(category=category, samples=n, components=parts,
+                   evidence_backed=any(e.get("evidence_source") for e in evidence),
                    score=None if score is None else str(Decimal(score).quantize(Decimal(".01"), rounding=ROUND_HALF_UP)))
         tracks["방어" if category in ("복구","구조개선") else "발전"].append(row)
     for lane in tracks.values():
@@ -922,6 +1094,76 @@ def _growth_plan(confirmed, sweep, resolved, state, now, preview=False):
         "공통 원인":[r["root"] for r in all_rows if r["samples"]>1],
         "최고 파급 개선":best, "과잉 방어 여부":{"hold":sweep.get("hold",{}).get("reason_counts",{}),"판정":"[미확인]"},
         "실제 증가한 능력":{"재검사 해소":len(resolved),"순증":"[미확인]"}}}
+
+
+def _growth_act(growth, preview=False):
+    """성장 계획 자문에서 멈추지 않는다: 증거 있는 최상위 1건을 ready 티켓으로 승격.
+
+    게이트: evidence_source 있는 행만(집계 hold 행 제외), 대상 파일 실재만,
+    루트 해시 중복 방지, 회차당 1건. 롤백은 기존 META_GROWTH_ENGINE_V1=0.
+    """
+    if preview or not isinstance(growth, dict):
+        return []
+    rows = []
+    for lane in (growth.get("tracks") or {}).values():
+        rows.extend(lane or [])
+    rows = [r for r in rows if r.get("evidence_backed")]
+    rows.sort(key=lambda r: (float(r["score"]) if r.get("score") is not None else -1,
+                             r.get("samples") or 0), reverse=True)
+    for r in rows:
+        target = None
+        for c in r.get("components") or []:
+            for cand in (Path(c), Path(__file__).parent / c):
+                if cand.is_file():
+                    target = str(cand)
+                    break
+            if target:
+                break
+        if not target:
+            continue
+        root = r.get("root") or []
+        sig = hashlib.sha1(("growth|" + "|".join(map(str, root)) + "|" + target).encode()).hexdigest()[:10]
+        if ticket_exists(sig):
+            return [f"성장승격:이미있음:{sig}"]
+        tid = f"QA-GROWTH-{sig[:6]}"
+        title = f"[메타루프 성장] {root[0] if root else '구조'} 근본원인 해결"
+        body = f"""# [메타루프 성장] 근본원인 해결
+
+메타루프 성장 계획이 증거 있는 발견을 자문으로 끝내지 않고 승격한 티켓이에요.
+meta-loop-qa:{sig}
+
+## 대상 파일
+- {target}
+
+## 이미 조사된 경로
+- 루트: {root}
+- 증상: {r.get('symptoms')}
+- 표본: {r.get('samples')}건, 분류: {r.get('category')}, 점수: {r.get('score')}
+
+## 발견 내용
+- 같은 근본원인이 증거와 함께 반복 확인됐어요. 표면 증상이 아니라 루트를 고치세요.
+
+## 패치 자리
+- {target} 에서 루트 원인을 고치고, 같은 증상이 재발하지 않게 기존 검사 경로에 연결하세요.
+
+## 확인 명령
+- 고친 뒤 메타루프 재실행에서 같은 루트가 다시 승격되지 않고, 관련 검사 통과 증거를 남기세요.
+
+## 금지 경계
+- 신규 코어·DB·데몬·스위치·문서 신설 금지. 기존 부품으로 해결하세요.
+- 같은 파일 동시 수정 금지, 삭제 금지.
+"""
+        # 270101 QB_UNIFY meta_loop: 대기/ 직접 쓰기 → qb_add 공통 접수 함수(중복·없는 파일·상한·DB거울 공통).
+        rc, _got, _path, _out = _intake_ticket(
+            root=str(QUEUE), title=title, content=body, source="meta_loop_growth",
+            priority=2, file=target, id=tid, allow_machine_id=True, no_event=True)
+        if rc != 0:
+            _tail = (_out or "").strip().splitlines()[-1][:160] if (_out or "").strip() else ""
+            print(f"[_growth_act] 공통 접수 미생성 rc={rc} tid={tid} {_tail}", file=sys.stderr)
+            return []
+        post_event(f"총괄팀: 메타루프 성장 발견을 ready 티켓 {tid}로 승격했어요 (루트 {root}, 표본 {r.get('samples')}건).")
+        return [tid]
+    return []
 
 
 def main():
@@ -942,9 +1184,14 @@ def main():
     ap.add_argument("--ignore-load", action="store_true", help="수동 시험용 부하 게이트 무시")
     ap.add_argument("--queue-only", action="store_true", help="제안함·보류 자동훑기만 실행")
     ap.add_argument("--ticket-template-selftest", action="store_true", help="QA 티켓 양식 합성 시험")
+    ap.add_argument("--incremental-selftest", action="store_true", help="증분조사 지문 합성 시험 (270101-357)")
     args = ap.parse_args()
     if args.ticket_template_selftest:
         res = ticket_template_selftest()
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+    if args.incremental_selftest:
+        res = incremental_selftest()
         print(json.dumps(res, ensure_ascii=False))
         return 0 if res.get("ok") else 1
     if args.auto and time.localtime().tm_hour == 23:
@@ -1012,19 +1259,51 @@ def main():
     app_latest = {}
     final_results = []
     period_skipped = []
+    apps = []
+    only_raw = ",".join(x for x in (args.only, args.app) if x)
+    only = {x.strip() for x in only_raw.split(",") if x.strip()}
+    for a in APPS:
+        if only and a[0] not in only:
+            continue
+        last = state["last_checked"].get(a[0], 0)
+        if args.full or args.force_all or only or now - last >= a[4] * 3600:
+            apps.append(a)
+        else:
+            period_skipped.append(a[0])
+    # 270101-357 증분 게이트: 전수/강제/지정 검사는 그대로, 가벼운 회차만 지문 동일 앱을 건너뛴다
+    incremental_skipped = []
+    _inc_check, incremental_skipped, incremental_fps = incremental_plan(apps, state)
+    if not (args.full or args.force_all or only) and _incremental_on():
+        apps = _inc_check
+    else:
+        incremental_skipped = []
+    incremental_info = {"candidates": len(incremental_fps), "checked": len(apps),
+                        "skipped": incremental_skipped,
+                        "saved_pct": round(100 * len(incremental_skipped) / len(incremental_fps), 1) if incremental_fps else 0}
+    if not apps:
+        # 변경 0건 회차: 브라우저·AI 호출 없이 기록만 남기고 끝낸다
+        weekly = weekly_summary(state, now, args.no_ticket)
+        save_state(state)
+        elapsed_sec = round(time.monotonic() - run_t0, 2)
+        rec = {"ts": ts, "mode": mode, "run_id": run_id, "load": round(load1(), 2),
+               "elapsed_sec": elapsed_sec, "rounds": [], "confirmed_defects": 0,
+               "observations": [], "tickets_created": [], "resolved_since_last": 0,
+               "judgments": [], "proposals": [], "reopened": [], "weekly": weekly,
+               "apps_checked": [], "apps_period_skipped": period_skipped,
+               "apps_incremental_skipped": incremental_skipped,
+               "incremental": incremental_info,
+               "apps_skipped": [], "apps_excluded": EXCLUDED_APPS,
+               "queue_sweep": queue_sweep, "server_lock": server_lock}
+        write_progress("done", mode=mode, elapsed_sec=elapsed_sec,
+                       apps_checked=[], confirmed=0)
+        with open(LOG_DIR / "history.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        _atomic_write_text(LOG_DIR / "latest.json", json.dumps(rec, ensure_ascii=False, indent=1))
+        write_status_json(rec, state)
+        print(json.dumps(rec, ensure_ascii=False))
+        return 0
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True, args=["--no-sandbox"])
-        apps = []
-        only_raw = ",".join(x for x in (args.only, args.app) if x)
-        only = {x.strip() for x in only_raw.split(",") if x.strip()}
-        for a in APPS:
-            if only and a[0] not in only:
-                continue
-            last = state["last_checked"].get(a[0], 0)
-            if args.full or args.force_all or only or now - last >= a[4] * 3600:
-                apps.append(a)
-            else:
-                period_skipped.append(a[0])
         for rnd in range(1, args.max_rounds + 1):
             if time.monotonic() >= overall_deadline:
                 break
@@ -1057,6 +1336,7 @@ def main():
                 if kind:
                     state["gate"].setdefault(kind, {"first_seen": now, "false_positives": 0, "mode": "warn"})
                     state["gate"][kind]["false_positives"] += 1
+                    state["gate"][kind]["samples"] = 0  # 오탐이 나오면 연속 표본 초기화
             rec_r = {"round": rnd, "role": {1: "앱 고장 찾기", 2: "검사기 오탐·미탐 교차검증"}.get(rnd, "고친 것 재검사·새 발견 확인"),
                      "apps": [r["app"] for r in results], "defects": len(round_sigs),
                      "new": len(new_sigs), "confirmed_so_far": len(confirmed),
@@ -1079,6 +1359,7 @@ def main():
             if load1() > 10 and not args.ignore_load:
                 break
         browser.close()
+    _record_incremental(state, incremental_fps, final_results)  # 270101-357
     # 확정 고장만 앱별로 묶어 티켓. 관찰(soft/의심)은 기록만.
     tickets, observations = [], []
     by_app = {}
@@ -1204,6 +1485,12 @@ def main():
         growth = _growth_plan(confirmed, queue_sweep, resolved, state, now, args.no_ticket)
     except (KeyError, TypeError, ValueError, ArithmeticError, AttributeError) as exc:
         growth = {"unverified":type(exc).__name__}
+    if isinstance(growth, dict) and "unverified" not in growth:
+        try:
+            growth["acted"] = _growth_act(growth, preview=args.no_ticket)
+            tickets.extend(growth["acted"])
+        except Exception as exc:
+            growth["acted"] = [f"승격실패:{type(exc).__name__}"]
     weekly = weekly_summary(state, now, args.no_ticket)
     save_state(state)
     elapsed_sec = round(time.monotonic() - run_t0, 2)
@@ -1216,6 +1503,8 @@ def main():
            "reopened": reopened, "weekly": weekly,
            "apps_checked": [r["app"] for r in final_results if "defects" in r],
            "apps_period_skipped": period_skipped,
+           "apps_incremental_skipped": incremental_skipped,
+           "incremental": incremental_info,
            "apps_skipped": [r["app"] for r in final_results if "skipped" in r],
            "apps_excluded": EXCLUDED_APPS,
            "queue_sweep": queue_sweep}
@@ -1510,7 +1799,7 @@ def run_ui6_runtime_qa(base_url="http://127.0.0.1:8082", apps=("invest.html", "m
 # === /QA_UI6_V1 ===
 
 if __name__ == "__main__":
-    if "--ticket-template-selftest" in sys.argv:
+    if "--ticket-template-selftest" in sys.argv or "--incremental-selftest" in sys.argv:
         sys.exit(main())
     sys.path.insert(0, os.path.expanduser("~/.hermes/shared/lib"))
     import receipt as _rcpt

@@ -543,6 +543,29 @@ def iter_tickets(root, only_folders=None):
                     yield "진행중", "진행중", sub.name, p
 
 
+PRIORITY_VALUES = {
+    "0": "P0", "P0": "P0", "1": "P1", "P1": "P1",
+    "2": "P2", "P2": "P2", "3": "P2", "P3": "P3", "5": "P3",
+    "URGENT": "P0", "CRITICAL": "P0", "HIGHEST": "P0", "긴급": "P0", "최우선": "P0",
+    "HIGH": "P1", "상": "P1", "중": "P2", "LOW": "P3", "하": "P3",
+}
+
+
+def canonical_priority(value):
+    return PRIORITY_VALUES.get(str(value if value is not None else "").strip().upper())
+
+
+def _db_priority(meta, status):
+    raw = meta.get("priority", "") or meta.get("prio", "")
+    if (status not in ("대기", "진행중") or os.getenv("ENV") == "0"
+            or not _arch_flag_on("QDB_PRIORITY_V1")):
+        return raw
+    # Existing frontmatter folds P0 to 1, keeping its original value here.
+    if str(raw).strip() == "1" and canonical_priority(meta.get("priority_raw")) == "P0":
+        return "P0"
+    return canonical_priority(raw) or "P2"
+
+
 def _row(folder, status, holder, p, m, id_override=""):
     try:
         mt = p.stat().st_mtime
@@ -554,7 +577,7 @@ def _row(folder, status, holder, p, m, id_override=""):
             _id, folder, status,
             m.get("owner", ""),
             m.get("claimed_by", "") or (holder if folder == "진행중" else ""),
-            m.get("priority", "") or m.get("prio", ""),
+            _db_priority(m, status),
             m.get("title", ""), m.get("stage", ""), m.get("tier", ""),
             to_iso(m.get("lease_until", "")) or m.get("lease_until", ""),
             to_iso(m.get("resume_after", "")) or m.get("resume_after", ""), mt)
@@ -1032,7 +1055,7 @@ def mirror(rel_path, meta, folder="", holder="", db=DB_PATH, return_status=False
             tid = str(meta.get("id") or "").strip() or _derive_id(rel_path)
             new = (rel, tid, folder, folder,
                    meta.get("owner", ""), meta.get("claimed_by", "") or holder,
-                   meta.get("priority", "") or meta.get("prio", ""),
+                   _db_priority(meta, folder),
                    meta.get("title", ""), meta.get("stage", ""), meta.get("tier", ""),
                    to_iso(meta.get("lease_until", "")) or meta.get("lease_until", ""),
                    to_iso(meta.get("resume_after", "")) or meta.get("resume_after", ""),

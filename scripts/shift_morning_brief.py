@@ -524,5 +524,30 @@ def main():
     return 0
 
 
+
+
+# opengym-shift-refresh-270101
+def _refresh_opengym_today_270101():
+    import os as _os, subprocess as _sp, datetime as _dt
+    if _os.environ.get("OPENGYM_SHIFT_REFRESH_V1", "1") == "0":
+        return
+    try:
+        today = _dt.date.today().isoformat()
+        out = _os.path.expanduser("~/.hermes/state/opengym_shift_adjuster/today_latest.json")
+        tmp = out + ".tmp"
+        r = _sp.run(
+            ["/usr/bin/python3", _os.path.expanduser("~/.hermes/scripts/opengym_shift_adjuster.py"), "today", "--date", today, "--json"],
+            capture_output=True, text=True, timeout=20
+        )
+        if r.returncode == 0 and r.stdout.strip().startswith("{"):
+            _os.makedirs(_os.path.dirname(out), exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as _f:
+                _f.write(r.stdout)
+            _os.replace(tmp, out)
+    except Exception:
+        pass
+
 if __name__ == "__main__":
-    sys.exit(main())
+    _rc_270101 = main()
+    _refresh_opengym_today_270101()
+    sys.exit(_rc_270101)

@@ -882,6 +882,8 @@ def _collect_scope_files(argv=None):
     """이번 티켓의 변경 파일 범위(--files / --ticket-files / env QUALITY_TICKET_FILES)."""
     argv = list(sys.argv if argv is None else argv)
     raw = [os.environ.get('QUALITY_TICKET_FILES', ''), os.environ.get('GATE_SCOPE_FILES', '')]
+    if os.getenv("ENV") != "0":
+        raw.append(os.environ.get("POLICY_TICKET_FILES", ""))
     for i, a in enumerate(argv):
         if a in ('--files', '--ticket-files') and i + 1 < len(argv):
             raw.append(argv[i + 1])
@@ -969,7 +971,8 @@ def _policy_l2_scope_split(stdout, scope, pg=None):
     if not scope:
         return lines, [], []
     for s in lines:
-        if any(t in s for t in _ABS_SAFETY_TOKENS):
+        if any(t in s for t in _ABS_SAFETY_TOKENS) or (
+                os.getenv("ENV") != "0" and s.startswith("HUB_GUARD_FAIL")):
             hard.append(s)
             continue
         files = re.findall(r"[\w./~-]+\.(?:py|sh|html|css|js|json)\b", s)
@@ -1628,7 +1631,127 @@ def _l7_latch():
         return {"status": "error", "reason": type(exc).__name__}
 
 
+
+# 270101-ADV5_COUNTERFACTUAL_V1: 반사실 실험 (git worktree 격리 + llm-usage 맥락).
+# 반복 비용 큰 작업만 기준군 vs 대안을 동일 입력으로 격리 실행해 비교하고,
+# 품질(종료코드·출력 해시) 저하 없이 더 빠를 때만 채택 판정, 아니면 복귀 판정 영수증을 남긴다.
+# 신규 DB/데몬/코어 없음. 롤백: COUNTERFACTUAL_V1=0 이면 항상 스킵(rc=0).
+_CF_MIN_REPEAT_WEEK = 10      # 주 반복 횟수 하한
+_CF_MIN_SAVE_SEC_WEEK = 60.0  # 주 예상 절약 하한(초)
+
+def _cf_run(cmd, cwd, timeout=60):
+    import shlex
+    t0 = time.perf_counter()
+    try:
+        r = subprocess.run(shlex.split(cmd), cwd=str(cwd), capture_output=True,
+                           text=True, timeout=timeout)
+        rc, out = r.returncode, r.stdout
+    except Exception as e:
+        rc, out = 124, "ERR:%s" % type(e).__name__
+    return {"cmd": cmd, "rc": rc, "sec": round(time.perf_counter() - t0, 4),
+            "out_sha": hashlib.sha256(out.encode()).hexdigest()[:16],
+            "out_head": out.strip()[:120]}
+
+def _counterfactual(argv):
+    """--counterfactual --cf-task 이름 --cf-repeat 주반복 --cf-save-sec 주절약초
+       --cf-base '명령' --cf-alt '명령' [--cf-receipt 경로]
+       기준 미달이면 실험 스킵 rc=0. 채택/복귀 판정은 영수증 JSON 으로 남긴다."""
+    opt = {}
+    it = iter(argv)
+    for a in it:
+        if a.startswith("--cf-"):
+            opt[a[5:]] = next(it, "")
+    task = opt.get("task", "unnamed")
+    if os.environ.get("COUNTERFACTUAL_V1", "1").strip() == "0":
+        print(json.dumps({"counterfactual": "off", "task": task}, ensure_ascii=False))
+        return 0
+    try:
+        repeat = float(opt.get("repeat", 0)); save = float(opt.get("save-sec", 0))
+    except ValueError:
+        repeat = save = 0.0
+    if repeat < _CF_MIN_REPEAT_WEEK or save < _CF_MIN_SAVE_SEC_WEEK:
+        print(json.dumps({"counterfactual": "skip", "task": task,
+                          "reason": "repeat/save below threshold",
+                          "repeat_week": repeat, "save_sec_week": save,
+                          "min_repeat": _CF_MIN_REPEAT_WEEK,
+                          "min_save_sec": _CF_MIN_SAVE_SEC_WEEK}, ensure_ascii=False))
+        return 0
+    if not opt.get("base") or not opt.get("alt"):
+        print(json.dumps({"counterfactual": "error", "task": task,
+                          "reason": "--cf-base/--cf-alt required"}, ensure_ascii=False))
+        return 2
+    repo = SDIR
+    def _git(*args):
+        return subprocess.run(["git", "-C", str(repo)] + list(args),
+                              capture_output=True, text=True, timeout=60)
+    status_before = hashlib.sha256(_git("status", "--porcelain").stdout.encode()).hexdigest()[:16]
+    wt = pathlib.Path.home() / ".hermes" / "tmp" / ("cf_wt_%d" % int(time.time()))
+    add = _git("worktree", "add", "--detach", str(wt), "HEAD")
+    if add.returncode != 0:
+        print(json.dumps({"counterfactual": "error", "task": task,
+                          "reason": "worktree add failed",
+                          "stderr": add.stderr.strip()[:200]}, ensure_ascii=False))
+        return 1
+    try:
+        base = _cf_run(opt["base"], wt)
+        alt = _cf_run(opt["alt"], wt)
+    finally:
+        _git("worktree", "remove", "--force", str(wt))
+    status_after = hashlib.sha256(_git("status", "--porcelain").stdout.encode()).hexdigest()[:16]
+    usage = pathlib.Path.home() / ".hermes" / "logs" / "llm-usage.jsonl"
+    quality_ok = (alt["rc"] == base["rc"] == 0 and alt["out_sha"] == base["out_sha"])
+    adopt = bool(quality_ok and alt["sec"] < base["sec"])
+    receipt = {
+        "counterfactual": "adopt" if adopt else "revert",
+        "task": task, "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "repeat_week": repeat, "save_sec_week_est": save,
+        "base": base, "alt": alt, "quality_ok": quality_ok,
+        "speedup": round(base["sec"] / alt["sec"], 3) if alt["sec"] > 0 else None,
+        "ops_untouched": status_before == status_after,
+        "llm_usage_bytes": usage.stat().st_size if usage.exists() else None,
+        "note": "채택은 판정 영수증까지만; 실제 교체는 소유 티켓에서 한다",
+    }
+    if opt.get("receipt"):
+        rp = pathlib.Path(opt["receipt"]); rp.parent.mkdir(parents=True, exist_ok=True)
+        rp.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
+        receipt["receipt_path"] = str(rp)
+    print(json.dumps(receipt, ensure_ascii=False))
+    return 0 if receipt["ops_untouched"] else 1
+
+def _counterfactual_selftest():
+    import tempfile
+    cases = []
+    # 1) 기준 미달 스킵
+    cases.append(("skip", _counterfactual(
+        ["--cf-task", "selftest-skip", "--cf-repeat", "1", "--cf-save-sec", "1",
+         "--cf-base", "true", "--cf-alt", "true"]) == 0))
+    with tempfile.TemporaryDirectory() as td:
+        rp = str(pathlib.Path(td) / "r.json")
+        rc = _counterfactual(
+            ["--cf-task", "selftest-adopt", "--cf-repeat", "50", "--cf-save-sec", "300",
+             "--cf-base", "python3 -c \"import time;time.sleep(0.3);print(42)\"",
+             "--cf-alt", "python3 -c \"print(42)\"", "--cf-receipt", rp])
+        rec = json.loads(pathlib.Path(rp).read_text(encoding="utf-8"))
+        cases.append(("adopt", rc == 0 and rec["counterfactual"] == "adopt"
+                      and rec["ops_untouched"] and rec["quality_ok"]))
+        rc2 = _counterfactual(
+            ["--cf-task", "selftest-revert", "--cf-repeat", "50", "--cf-save-sec", "300",
+             "--cf-base", "python3 -c \"print(42)\"",
+             "--cf-alt", "python3 -c \"print(43)\"", "--cf-receipt", rp])
+        rec2 = json.loads(pathlib.Path(rp).read_text(encoding="utf-8"))
+        cases.append(("revert_on_quality_diff",
+                      rc2 == 0 and rec2["counterfactual"] == "revert"
+                      and not rec2["quality_ok"] and rec2["ops_untouched"]))
+    ok = all(v for _, v in cases)
+    print("COUNTERFACTUAL_SELFTEST", "OK" if ok else "FAIL", cases)
+    return 0 if ok else 1
+
 def main():
+    # 270101-ADV5: 반사실 실험 진입점 (본 게이트와 분리, opt-in 플래그에서만)
+    if '--counterfactual-selftest' in sys.argv:
+        return _counterfactual_selftest()
+    if '--counterfactual' in sys.argv:
+        return _counterfactual(sys.argv[sys.argv.index('--counterfactual') + 1:])
     if sys.argv[1:] == ["--l7-latch"]:
         result = _l7_latch()
         print(json.dumps(result))

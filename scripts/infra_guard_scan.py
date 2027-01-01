@@ -100,8 +100,22 @@ def main() -> int:
     # 6) 127.0.0.1:18081 health (3s timeout, 2-strike alert)
     b18081 = _check_bridge_18081()
 
+    # 261231-786 체크2: 실패유닛/도커이상/백업실패/env권한/브리지경보 있어도
+    # ok없음+rc0 거짓통과 금지. 롤백 INFRA_GUARD_HONEST_V1=0.
+    hits = (len(failed_units) + len(docker_bad)
+            + int(backup_all_ok is False)
+            + int(env_mode != "0o600")
+            + int(bool(b18081["alert"])))
+    seen = (int(active_timers > 0) + int(docker_up > 0)
+            + int(backup_age_hours is not None)
+            + int(env_mode != "missing"))
+    honest = os.getenv("INFRA_GUARD_HONEST_V1", "1") != "0"
     out = {
         "scanner": "infra-guard-scan",
+        "ok": (hits == 0 and seen > 0) if honest else True,
+        "status": ("NOT_SEEN" if seen == 0 else ("HITS" if hits else "OK")) if honest else "OK",
+        "hits": hits,
+        "seen": seen,
         "failed_units": failed_units,
         "active_user_timers": active_timers,
         "docker_up_count": docker_up,
@@ -116,7 +130,9 @@ def main() -> int:
         "bridge_18081_alert": b18081["alert"],
     }
     print(json.dumps(out, ensure_ascii=False))
-    return 0
+    if not honest:
+        return 0
+    return 2 if seen == 0 else (1 if hits else 0)
 
 if __name__ == "__main__":
     sys.exit(main())

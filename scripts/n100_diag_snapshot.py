@@ -1082,12 +1082,22 @@ def build_ops_8_indicators(qbase: pathlib.Path | None = None, worker_dir: pathli
                     ts = p.stat().st_mtime
                 except OSError:
                     ts = now_ts
-            approval.append({"id": fm.get("id") or p.stem,
-                             "elapsed_min": round(max(0.0, (now_ts - ts) / 60), 1)})
+            elapsed_min = round(max(0.0, (now_ts - ts) / 60), 1)
+            row = {"id": fm.get("id") or p.stem, "elapsed_min": elapsed_min}
+            if _snap_local_readonly_fallback_on():
+                row["escalated"] = elapsed_min > 1440.0
+            approval.append(row)
     approval.sort(key=lambda x: -x["elapsed_min"])
     i1 = {"open_asks": open_asks, "approval_tickets": len(approval),
           "oldest_min": approval[0]["elapsed_min"] if approval else 0,
           "oldest_id": approval[0]["id"] if approval else ""}
+    if _snap_local_readonly_fallback_on():
+        esc_items = [x for x in approval if x.get("escalated") is True]
+        i1["threshold_min"] = 1440
+        i1["escalated"] = len(esc_items) > 0
+        i1["escalated_count"] = len(esc_items)
+        i1["escalated_ids"] = [x["id"] for x in esc_items]
+        i1["items"] = approval
 
     # 2) 오래된 티켓: 대기 >120분 / 진행중 >30분 무갱신
     stale_w, stale_d = [], []
@@ -2587,6 +2597,12 @@ def build_board(out: dict) -> list[str]:
     bc = out.get("boss_card_3line")
     if isinstance(bc, dict) and bc.get("ok") and isinstance(bc.get("lines"), list) and len(bc["lines"]) == 3:
         lines.extend(["## 퇴근길 3줄 결재 카드"] + [f"- {ln}" for ln in bc["lines"]] + [""])
+    _aec = out.get("approval_escalation_card")
+    _aec_extra = 0
+    if isinstance(_aec, dict) and _aec.get("active") is True and isinstance(_aec.get("lines"), list) and _aec["lines"]:
+        _aec_block = ["## 승인 대기 24h 초과 에스컬레이션"] + [f"- {ln}" for ln in _aec["lines"]] + [""]
+        lines.extend(_aec_block)
+        _aec_extra = len(_aec_block)
     _wrs = out.get("wait_ready_split")
     _wrs_txt = ""
     if isinstance(_wrs, dict) and isinstance(_wrs.get("runnable_count"), int):
@@ -2646,8 +2662,8 @@ def build_board(out: dict) -> list[str]:
             f"(전체 {ns.get('broken_ref_count')} · 자리표시 {ns.get('placeholder_broken_count', 0)} · 시험·백업 {ns.get('nonlive_broken_count', 0)})"
         )
     if isinstance(out.get("valid_done_canon"), dict):   # 261229-P2B: 유효완료 4칸 정본 줄 1줄 추가(21→22, NAS 줄 보존)
-        return lines[:23 if _recheck_line else 22]     # 261229 슬롯1 #5: 하루 뒤 재검사 줄 1줄(+1)
-    return lines[:21]  # 261228 구조개선-25: Day-N 추세 1줄 추가(20→21, NAS 줄 보존)
+        return lines[:(23 if _recheck_line else 22) + _aec_extra]     # 261229 슬롯1 #5: 하루 뒤 재검사 줄 1줄(+1)
+    return lines[:21 + _aec_extra]  # 261228 구조개선-25: Day-N 추세 1줄 추가(20→21, NAS 줄 보존)
 
 
 
@@ -2850,8 +2866,124 @@ def build_weekly_self_diag(home=None, days=7, now=None) -> dict:
     return out
 
 
+def _snap_local_readonly_fallback_on() -> bool:
+    """261231-687: ENV SNAP_LOCAL_READONLY_FALLBACK_V1=0 이면 1초 즉시 롤백."""
+    return os.environ.get("SNAP_LOCAL_READONLY_FALLBACK_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _is_http_403(primary) -> bool:
+    if not isinstance(primary, dict):
+        return False
+    if primary.get("http_status") == 403:
+        return True
+    err = str(primary.get("error") or "")
+    return "403" in err or "Forbidden" in err
+
+
+def _local_core_lock_status() -> dict:
+    """Read local core_lock status strictly read-only without mutating lock state."""
+    try:
+        scripts_dir = os.path.dirname(os.path.abspath(__file__))
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import core_lock as _cl
+        st = _cl.status()
+        if isinstance(st, dict) and st.get("ok") is True:
+            return st
+    except Exception:  # noqa: BLE001
+        pass
+    log_path = STATE / "core_lock_log.jsonl"
+    res_path = STATE / "core_lock_reservations.json"
+    live: dict = {}
+    if log_path.is_file():
+        for ln in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                ev = json.loads(ln)
+            except ValueError:
+                continue
+            f = ev.get("file")
+            if not f:
+                continue
+            if ev.get("action") == "unlock":
+                live[f] = ev
+            elif ev.get("action") == "relock":
+                live.pop(f, None)
+    rows = [{"file": f, "who": r.get("who"), "why": r.get("why")} for f, r in live.items()]
+    reservations = []
+    if res_path.is_file():
+        try:
+            rd = json.loads(res_path.read_text(encoding="utf-8", errors="replace"))
+            recs = rd.get("reservations") or {}
+            if isinstance(recs, dict):
+                reservations = [{"file": f, "who": v.get("who"), "why": v.get("why"), "deadline": v.get("deadline")}
+                                for f, v in recs.items() if isinstance(v, dict)]
+        except Exception:  # noqa: BLE001
+            pass
+    return {"ok": True, "open_count": len(rows), "open": rows,
+            "reservations_count": len(reservations), "reservations": reservations}
+
+
+def _acquire_core_lock_status(primary):
+    """Keep a successful core_lock_status response or fall back to local read-only state (0 retries)."""
+    if not _snap_local_readonly_fallback_on():
+        return primary
+    if isinstance(primary, dict) and primary.get("ok") is True:
+        return primary
+    try:
+        loc = _local_core_lock_status()
+    except Exception:  # noqa: BLE001
+        return primary
+    if not isinstance(loc, dict) or loc.get("ok") is not True:
+        return primary
+    is_403 = _is_http_403(primary)
+    return {
+        "ok": True,
+        "action": "core_lock_status",
+        "source": "local_readonly",
+        "upstream_403": is_403,
+        "upstream_error": "upstream_403" if is_403 else "diag_failed",
+        "open_count": int(loc.get("open_count") or 0),
+        "open": loc.get("open") or [],
+        "reservations_count": int(loc.get("reservations_count") or 0),
+        "reservations": loc.get("reservations") or [],
+        "data": loc,
+    }
+
+
+def build_approval_escalation_card(ops_indicators: dict | None, now: float | None = None) -> dict:
+    """261231-687: 승인 대기 24h(1,440분) 초과 티켓 요약 카드 — 조용 시간(00:00~06:00 KST) 제외."""
+    now_ts = time.time() if now is None else float(now)
+    kst = datetime.timezone(datetime.timedelta(hours=9))
+    dt_kst = datetime.datetime.fromtimestamp(now_ts, tz=kst)
+    quiet_hours = 0 <= dt_kst.hour < 6
+    ind = (ops_indicators or {}).get("indicators") if isinstance(ops_indicators, dict) else {}
+    aw = (ind or {}).get("1_approval_wait") if isinstance(ind, dict) else {}
+    items = [x for x in ((aw or {}).get("items") or []) if isinstance(x, dict) and x.get("escalated") is True]
+    if not items and isinstance(aw, dict):
+        oid, omin = aw.get("oldest_id"), aw.get("oldest_min")
+        if oid and isinstance(omin, (int, float)) and not isinstance(omin, bool) and float(omin) > 1440.0:
+            items = [{"id": oid, "elapsed_min": float(omin), "escalated": True}]
+    if not items:
+        return {"ok": True, "active": False, "quiet_hours": quiet_hours, "suppressed": False,
+                "quiet_window": "00:00~06:00", "escalated_count": 0, "items": [], "lines": [], "text": ""}
+    if quiet_hours:
+        return {"ok": True, "active": False, "quiet_hours": True, "suppressed": True,
+                "reason": "quiet_hours_00_06", "quiet_window": "00:00~06:00",
+                "escalated_count": len(items), "items": items, "lines": [], "text": ""}
+    lines = ["승인 대기 24h 초과 에스컬레이션 %d건: %s" % (
+        len(items), ", ".join("%s(%d분)" % (x.get("id", "?"), int(x.get("elapsed_min") or 0)) for x in items[:5]))]
+    return {"ok": True, "active": True, "quiet_hours": False, "suppressed": False,
+            "quiet_window": "00:00~06:00", "escalated_count": len(items),
+            "items": items, "lines": lines, "text": "\n".join(lines)}
+
+
 def _acquire_psi_mem(primary):
     """Keep a successful diagnostic response or sample this host on failure."""
+    if not _snap_local_readonly_fallback_on():
+        return primary
     if os.getenv("PSI_MEM_LOCAL_FALLBACK_V1", "1").strip() == "0":
         return primary
     if isinstance(primary, dict) and primary.get("ok") is True:
@@ -2869,9 +3001,10 @@ def _acquire_psi_mem(primary):
         available = int(re.search(r"^MemAvailable:\s+(\d+) kB$", info, re.M)[1])
     except (OSError, ValueError, StopIteration, TypeError):
         return primary
+    is_403 = _is_http_403(primary)
     return {"ok": True, "action": "psi_mem", "source": "local_proc",
-            "upstream_error": "HTTP 403" if isinstance(primary, dict) and
-            "HTTP Error 403" in str(primary.get("error")) else "diag_failed",
+            "upstream_403": is_403,
+            "upstream_error": "upstream_403" if is_403 else "diag_failed",
             "data": {"psi_some_avg10": pressure, "mem_available_kb": available}}
 
 
@@ -2888,6 +3021,7 @@ def build_snapshot(dry_run: bool = False) -> dict:
     #   직접 센다(diag queue_counts 와 같은 규칙·읽기 전용). consistency 의 queue_counts_unavailable 오탐 제거.
     out["queue_counts"] = _acquire_queue_counts(tok, out.get("queue_counts"))
     out["psi_mem"] = _acquire_psi_mem(out.get("psi_mem"))
+    out["core_lock_status"] = _acquire_core_lock_status(out.get("core_lock_status"))
 
     # [261229 슬롯2] WAIT_READY_SPLIT_V1(기본 1, 롤백 =0): 대기/ 를 실행(ready:true)과 승인·조건 대기(ready:false)로 분리
     if os.environ.get("WAIT_READY_SPLIT_V1", "1").strip() != "0":
@@ -2959,6 +3093,11 @@ def build_snapshot(dry_run: bool = False) -> dict:
             out["ops_8_indicators"] = build_ops_8_indicators()
         except Exception as e:  # noqa: BLE001
             out["ops_8_indicators"] = {"ok": False, "error": str(e)[:120]}
+    if _snap_local_readonly_fallback_on():
+        try:
+            out["approval_escalation_card"] = build_approval_escalation_card(out.get("ops_8_indicators"))
+        except Exception as e:  # noqa: BLE001
+            out["approval_escalation_card"] = {"ok": False, "error": str(e)[:120]}
     # 261228 EFFECT_SCORECARD_V1 ③: 하루 1장 효과 성적표(최근 24h vs 직전 24h) — =0 이면 건너뛴다
     if _esc_on():
         try:
@@ -3093,6 +3232,70 @@ def build_snapshot(dry_run: bool = False) -> dict:
     return out
 
 
+# ---------- 270101 DIAG_SNAP_DEDUP_V1: 2분 크론 stdout(≈19KB JSON) 로그 비대 근본 차단 ----------
+#   drive_box_0token_sync.sh 가 2분마다 이 스크립트를 불러 stdout 을 sync 로그에 붙인다(로그의 약 70%).
+#   직전 출력과 '핵심 해시'가 같으면 1줄 요약만, 바뀌었을 때만 전체 JSON 을 찍는다.
+#   핵심 해시 = 상태·판정 코어 + 섹션 구성(아래 DIAG_DEDUP_CORE_KEYS). mtime·timestamp·경과분
+#   (elapsed/age)·부하(load/psi)처럼 매 회차 흔들리는 값은 넣지 않는다.
+#   실측(12-29~31 sync 로그 189~509회): 본문 전체를 timestamp 제외해 비교하면 직전과 같은 회차가 0~11%뿐이라
+#   로그가 거의 안 줄지만, 상태 코어는 94~95% 동일해 이 기준이면 실효 절감이 난다.
+#   롤백(1초): DIAG_SNAP_DEDUP_V1=0 또는 ENV=0 → 예전처럼 매번 전체 JSON 출력(상태 파일도 안 씀).
+DIAG_DEDUP_FLAG = "DIAG_SNAP_DEDUP_V1"
+DIAG_DEDUP_STATE = STATE / "n100_diag_snapshot_stdout_dedup.json"
+DIAG_DEDUP_CORE_KEYS = ("queue_counts_ok", "queue_counts_source", "recent_team_bus_15",
+                        "bus_missing_from", "recent_team_bus_err", "consistency_ok",
+                        "consistency_mismatches", "dry_run")
+_DEDUP_ISO_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:[+-]\d{2}:?\d{2})?")
+
+
+def _diag_dedup_on() -> bool:
+    if os.environ.get("ENV", "1") == "0":
+        return False
+    return os.environ.get(DIAG_DEDUP_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _diag_dedup_strip(o):
+    """핵심 해시용 정규화 — 문자열 안의 ISO timestamp 는 <ts> 로 치환(mtime·timestamp 제외)."""
+    if isinstance(o, str):
+        return _DEDUP_ISO_RE.sub("<ts>", o)
+    if isinstance(o, list):
+        return [_diag_dedup_strip(x) for x in o]
+    if isinstance(o, dict):
+        return {k: _diag_dedup_strip(v) for k, v in o.items()}
+    return o
+
+
+def diag_snapshot_core_hash(payload: dict) -> str:
+    """핵심 해시(16hex) — 상태·판정 코어 + 섹션 구성. mtime·timestamp·경과·부하 제외."""
+    core = {k: payload.get(k) for k in DIAG_DEDUP_CORE_KEYS}
+    core["sections"] = sorted(payload.keys())
+    body = _diag_dedup_strip(core)
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+
+
+def _diag_dedup_summary_line(payload: dict, core_sha: str, state: dict) -> str:
+    """변동 없음일 때 찍는 1줄 요약(≈350B). 핵심 해시에 안 넣은 대표 수치는 여기 남긴다."""
+    wrs = payload.get("wait_ready_split")
+    short_wrs = ({k: wrs.get(k) for k in ("total", "ready_true_count", "runnable_count")}
+                 if isinstance(wrs, dict) else None)
+    summary = {
+        "diag_snap_dedup": "unchanged",
+        "core_sha": core_sha,
+        "repeat": state.get("repeat", 0),
+        "since": state.get("since"),
+        "generated_at": payload.get("generated_at"),
+        "in_progress_count": payload.get("in_progress_count"),
+        "queue_counts_ok": payload.get("queue_counts_ok"),
+        "wait_ready_split": short_wrs,
+        "recent_team_bus_15": payload.get("recent_team_bus_15"),
+        "bus_missing_from": payload.get("bus_missing_from"),
+        "consistency_ok": payload.get("consistency_ok"),
+        "dry_run": payload.get("dry_run"),
+        "full_bytes": state.get("full_bytes"),
+    }
+    return json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
+
+
 def main() -> int:
     argv = sys.argv[1:]
     if "--timeaxis-state" in argv:
@@ -3166,7 +3369,31 @@ def main() -> int:
         payload["user_slo_3"] = out.get("user_slo_3")
     if out.get("boss_card_canon4") is not None:
         payload["boss_card_canon4"] = out.get("boss_card_canon4")
-    print(json.dumps(payload, ensure_ascii=False))
+    # 270101 DIAG_SNAP_DEDUP_V1: 직전 출력과 핵심 해시가 같으면 1줄 요약만(롤백: DIAG_SNAP_DEDUP_V1=0/ENV=0).
+    line = None
+    if _diag_dedup_on() and not dry:
+        try:
+            line = json.dumps(payload, ensure_ascii=False)
+            core_sha = diag_snapshot_core_hash(payload)
+            try:
+                prev = json.loads(DIAG_DEDUP_STATE.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001 — 상태 파일 없음/깨짐 → 첫 회차처럼 전체 출력
+                prev = {}
+            now_iso = str(payload.get("generated_at") or time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+            if isinstance(prev, dict) and prev.get("core_sha") == core_sha:
+                state = {"schema": "diag_snap_dedup_v1", "core_sha": core_sha,
+                         "since": prev.get("since") or now_iso, "last_at": now_iso,
+                         "repeat": int(prev.get("repeat") or 0) + 1,
+                         "full_bytes": int(prev.get("full_bytes") or len(line))}
+                _write_out(DIAG_DEDUP_STATE, json.dumps(state, ensure_ascii=False))
+                print(_diag_dedup_summary_line(payload, core_sha, state))
+                return 0
+            state = {"schema": "diag_snap_dedup_v1", "core_sha": core_sha, "since": now_iso,
+                     "last_at": now_iso, "repeat": 0, "full_bytes": len(line)}
+            _write_out(DIAG_DEDUP_STATE, json.dumps(state, ensure_ascii=False))
+        except Exception:  # noqa: BLE001 — 기록·해시 실패 시 예전처럼 전체 출력
+            pass
+    print(line if line is not None else json.dumps(payload, ensure_ascii=False))
     return 0
 
 

@@ -12,7 +12,7 @@
     return false;
   }
   var MODES={
-    jiwoo:{label:'지우님 모드',sub:'투자·투자교재·오픈짐·시스템 카드를 먼저 보여요',
+    jiwoo:{label:'내 모드',sub:'투자·투자교재·오픈짐·시스템 카드를 먼저 보여요',
       hint:'투자·투자교재·오픈짐·시스템 카드부터',cards:[
         {n:'투자',d:'차트·타점·보유 점검',ic:'📈',act:'openInvestment',arg:'charts'},
         {n:'투자서재',d:'30일 투자교재',ic:'📚',href:'/invest_library.html'},

@@ -176,8 +176,8 @@ def collect(hermes_home=None, window_hours=24, now=None):
                     run_ok += line.count(":성공")
                     run_fail += line.count(":실패")
                 last_run = ts
-    except OSError:
-        pass
+    except OSError as _silent_e:
+        print("[silent-io] scripts/boost10x_baseline.py:179 %r" % (_silent_e,), file=sys.stderr)
 
     out["files"]["router5_ledger"] = {"path": led_path, "exists": os.path.isfile(led_path)}
     out["items"] = {
@@ -404,8 +404,8 @@ def write_out(res, out_path, jsonl_path=None):
                 fh.write(json.dumps({"ts": res["generated_at"], "window_hours": res["window_hours"],
                                      "goals": res["goals"], "one_line": res["one_line"]},
                                     ensure_ascii=False) + "\n")
-        except OSError:
-            pass
+        except OSError as _silent_e:
+            print("[silent-io] scripts/boost10x_baseline.py:407 %r" % (_silent_e,), file=sys.stderr)
 
 
 def selftest():

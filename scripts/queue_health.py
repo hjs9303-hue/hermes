@@ -179,7 +179,8 @@ def write_one_page_summary(R, rep, out_path=None):
                 nd = (json.loads(r.read()).get('nvidia') or {})
             nv = {'healthy': bool(nd.get('healthy')), 'keys_available': nd.get('keys_available', nd.get('keys')),
                   'open_circuits': nd.get('keys_in_cooldown', len(nd.get('key_circuits') or {}))}
-        except Exception: pass
+        except Exception as _silent_e:
+            print("[silent-io] scripts/queue_health.py:182 %r" % (_silent_e,), file=sys.stderr)
         ah_exp, ah_cd = [], []
         try:
             import account_health as _ah
@@ -215,8 +216,8 @@ def write_one_page_summary(R, rep, out_path=None):
                                'mapping_drift_count'):
                         if _k in _za2:
                             out[_k] = _za2[_k]
-        except Exception:
-            pass
+        except Exception as _silent_e:
+            print("[silent-io] scripts/queue_health.py:218 %r" % (_silent_e,), file=sys.stderr)
         blob = json.dumps(out, ensure_ascii=False, separators=(',', ':'))
         d = os.path.dirname(out_path)
         fd, tmp = tempfile.mkstemp(dir=d, prefix='.상태요약_', suffix='.tmp')

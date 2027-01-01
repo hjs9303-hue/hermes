@@ -36,9 +36,6 @@ except Exception:
     def _atomic_write_text(path, text, encoding="utf-8", **kw):
         with open(path, "w", encoding=encoding) as _f:
             _f.write(text)
-    def _atomic_write_bytes(path, data, **kw):
-        with open(path, "wb") as _f:
-            _f.write(data)
 import argparse, json, os, re, shutil, sys, tempfile
 from datetime import datetime, timedelta
 

@@ -415,9 +415,20 @@ def _plugin_ui(snap: dict, apply: bool = False) -> dict:
             capture_output=True, text=True, timeout=150,
         )
         out = (r.stdout or "").strip()
-        if r.returncode == 0 and out:
-            data = json.loads(out.splitlines()[-1])
-            return {"ok": True, "elapsed_ms": int((time.monotonic() - t0) * 1000), "apps": data}
+        # 261231-786 체크2: ui 적발 rc1이어도 JSON 상세를 버리지 않는다(롤백 UI_PLUGIN_HONEST_V1=0).
+        if out and (r.returncode == 0 or os.getenv("UI_PLUGIN_HONEST_V1", "1") != "0"):
+            try:
+                data = json.loads(out.splitlines()[-1])
+            except Exception:
+                data = None
+            if isinstance(data, dict):
+                failed = [k for k, v in data.items() if isinstance(v, dict) and (v.get("err") or (v.get("console_err") or 0) > 0 or (v.get("http_fail") or 0) > 0)]
+                res = {"ok": r.returncode == 0, "rc": r.returncode,
+                       "elapsed_ms": int((time.monotonic() - t0) * 1000),
+                       "apps": data, "failed_apps": failed}
+                if r.returncode != 0:
+                    res["err"] = "ui_scan_rc=%s failed=%s" % (r.returncode, failed)
+                return res
         return {"ok": False, "elapsed_ms": int((time.monotonic() - t0) * 1000), "rc": r.returncode, "err": (r.stderr or out)[-200:]}
     except Exception as e:
         return {"ok": False, "elapsed_ms": int((time.monotonic() - t0) * 1000), "err": str(e)[:120]}
@@ -454,7 +465,7 @@ def run_unified_scan(only: list[str] = None, skip_ui: bool = False, apply: bool 
         except Exception as e:
             res = {"ok": False, "err": str(e)[:160]}
         results[pid] = res
-        if not res.get("ok"):
+        if not res.get("ok") and not isinstance(res.get("counts"), dict):
             alerts.append({"scanner": pid, "kind": "plugin_error", "detail": res.get("err", "failed")})
             continue
         cnt = res.get("counts", {})
@@ -464,7 +475,7 @@ def run_unified_scan(only: list[str] = None, skip_ui: bool = False, apply: bool 
                     alerts.append({"scanner": pid, "kind": k, "count": v})
 
     payload = {
-        "ok": True,
+        "ok": os.getenv("UNIFIED_HONEST_V1", "1") == "0" or len(alerts) == 0,
         "ts": snap["iso"],
         "total_elapsed_ms": int((time.monotonic() - t0) * 1000),
         "plugin_count": len(results),
@@ -532,7 +543,11 @@ def main() -> int:
             cnt = pr.get("counts") or {}
             nonzero = {k: v for k, v in cnt.items() if v}
             print(f"  [{pid}] ok={pr.get('ok')} {pr.get('elapsed_ms', 0)}ms hits={nonzero or 0}")
-    return 0
+    # 261231-786 체크2: 경보 있는데 rc0 거짓통과 금지. 비JSON은 24h 지문 디듀프 억제 시 위에서 rc0(경보 1회만 rc1),
+    #   JSON은 항상 정직 rc. 롤백 UNIFIED_HONEST_V1=0 (기존 payload ok와 같은 스위치).
+    if os.getenv("UNIFIED_HONEST_V1", "1") == "0" or res.get("ok"):
+        return 0
+    return 1
 
 
 if __name__ == "__main__":

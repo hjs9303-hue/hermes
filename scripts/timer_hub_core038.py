@@ -795,6 +795,10 @@ ITEMS = {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "unified_zero_scan.py"), "--only", "ticket-bug-scan", "--apply", "--skip-ui"],
         "throttle": 180,
         "timeout": 180,
+        # 261219-Z0816: rc=1은 크래시가 아니라 경보 발견 신호(지문 변동 시 1회, 억제 시 rc0)라
+        # modular-zero-auto·error-sentinel과 같은 ok_rcs 규약. 경보 자체는 scan_meta_alerts·자동티켓으로 전달되고,
+        # rc=2 이상 진짜 실행 실패는 그대로 허브 실패로 남는다.
+        "ok_rcs": [0, 1],
     },
     "queue-self-heal": {     # 261225-GHOST-LEASE: hermes-reconcile.timer 은퇴(TIMER-CRON-UNIFY)로 끊긴 auto_queue_self_heal --once 주기 복구(새 타이머 0 · 3m 버킷 300s throttle)
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "auto_queue_self_heal.py"), "--once"],
@@ -867,6 +871,12 @@ ITEMS = {
                 "exec /home/fred9303/.local/bin/hot_sync"],
         "timeout": 300,
         "ok_rcs": [0, 100],
+    },
+    "auto-discovery": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "auto_discovery_loop.py")],
+        "throttle": 7000,
+        "timeout": 120,
+        "log_file": "auto_discovery_loop.log",
     },
     "policy-gate": {         # 기존 cron 매시 :15 흡수 (1h 버킷)
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "policy_gate.py")],
@@ -985,8 +995,9 @@ ITEMS = {
         # 261228 슬롯1: 화이트리스트 백업 실배선(본백업 60분+α → timeout 9000). 롤백 OFFSITE_WHITELIST_WIRE_V1=0
         "cmd": ["/bin/bash", str(SCRIPTS / "run_with_alert.sh"), "오프사이트백업", "--", "/bin/bash", "-c",
                 OFFSITE_WHITELIST_CHAIN if _offsite_whitelist_wire_v1() else "/home/fred9303/.hermes/scripts/offsite_backup.sh"],
-        "weekday": [6],
-        "min_hour": 4,
+        # 270101 지우님 07:12 승인(C+A): 주 1회(일 04:20) → 매일 1회(19:13 창, 세대 생성 09:00~11:30 이후 커버).
+        #   ASTRA 엄격 영수증(pending_latest HOLD=실패) ↔ 매일 세대 정합. 롤백: weekday [6] + min_hour 4 복원.
+        "min_hour": 19,
         "timeout": 9000 if _offsite_whitelist_wire_v1() else 3600,
     },
     "offsite-restore-test": {
@@ -1101,6 +1112,7 @@ GROUPS = {
         "radar112-payload",
     ],
     "1h": [
+        "auto-discovery",
         "paperless-sync",
         "zero-routines", "hq-checks",
         "hermes-compound-learning", "zero-token-hub-1h", "music-auto-meta-zero",
@@ -1215,9 +1227,9 @@ _ALERT_MEM = {}
 
 
 
-# 261225-ADVICE55: 자가수리 하루 상한 — 같은 대상은 하루 최대 3회까지만 자동 시도.
-# 넘으면 서킷 오픈(오늘 중단) + 로그 1줄 + 알림 1회. 무제한으로 되돌리기: HUB_SELFHEAL_DAILY_CAP=0.
-SELFHEAL_DAILY_CAP = int(os.getenv("HUB_SELFHEAL_DAILY_CAP", "3") or 3)
+# 261225-ADVICE55: 자가수리 하루 상한 — 같은 대상은 하루 최대 N회까지만 자동 시도.
+# 270101 지우님 07:04 승인: 기본 무제한(0). 상한을 걸려면 HUB_SELFHEAL_DAILY_CAP=3 (롤백=env 3). CB_ALERT_COOLDOWN_SEC·서킷 로직 보존.
+SELFHEAL_DAILY_CAP = int(os.getenv("HUB_SELFHEAL_DAILY_CAP", "0") or 0)
 
 
 
@@ -2228,6 +2240,68 @@ def _hub_zero_token_patrol_on() -> bool:
     return os.getenv("ZERO_TOKEN_PATROL_HUB_V1", "1").strip() != "0"
 
 
+# ══════════════════════ 270101 NI19: external_ingest_pipeline.py 호출 저우선순위(nice -n 19 ionice -c 3) ══════════════════════
+#   실측(2027-01-01 07:37): external_ingest_pipeline.py NI=10 · 71.0% CPU · IO full avg10=11.60.
+#   nice -n 19 (+ ionice -c 3) 접두로 낮춰 앞단 앱 체감 지연을 없앤다. nice/ionice 가 없으면 접두 없이 그대로 실행(무크래시).
+#   1초 롤백: TIMER_HUB_INGEST_LOWPRIO_V1=0 → 예전처럼 원래 cmd 그대로.
+def _hub_ingest_lowprio_on() -> bool:
+    """270101 NI19: external_ingest_pipeline.py 저우선순위 스위치(기본 ON · TIMER_HUB_INGEST_LOWPRIO_V1=0 → 1초 롤백)."""
+    return os.getenv("TIMER_HUB_INGEST_LOWPRIO_V1", "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _hub_ingest_lowprio_cmd(cmd):
+    """270101 NI19: external_ingest_pipeline.py 호출이면 nice -n 19 (+ 있으면 ionice -c 3) 접두를 붙인다."""
+    cmd = list(cmd or [])
+    if not cmd or not _hub_ingest_lowprio_on():
+        return cmd
+    if not any("external_ingest_pipeline.py" in str(a) for a in cmd):
+        return cmd
+    try:
+        import shutil
+        nice_bin = shutil.which("nice")
+        ionice_bin = shutil.which("ionice")
+    except Exception:
+        nice_bin, ionice_bin = None, None
+    prefix = []
+    if nice_bin:
+        prefix += [nice_bin, "-n", "19"]
+    if ionice_bin:
+        prefix += [ionice_bin, "-c", "3"]
+    return prefix + cmd
+
+
+# ══════════════════════ 270101-P0-CPU-DIET-TOP3: cpu_psi_brake → 무거운 ingest 항목 PSI 양보 ══════════════════════
+#   실측(2027-01-01 16:54): external_ingest_pipeline.py 79.7% CPU 가 포화 주범. nice -n 19/ionice -c 3(TIMER_HUB_INGEST_LOWPRIO)는
+#   이미 적용됨. CPU PSI avg300 ≥ 45(브레이크)면 external-ingest-15m 같은 무거운 항목을 이번 틱은 건너뛰고 다음 틱으로 미룬다.
+#   kill 0·읽기 전용 판정(cpu_psi_brake.should_defer). 롤백(1초): HUB_PSI_YIELD_V1=0 → 예전처럼 그대로 실행.
+HUB_PSI_YIELD_ITEMS = frozenset({"external-ingest-15m"})
+
+
+def _hub_psi_yield_on() -> bool:
+    return os.getenv("HUB_PSI_YIELD_V1", "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _hub_psi_yield_check(name: str):
+    """(defer, why). 실패는 양보 없음(원래대로 실행) — fail-open."""
+    if not _hub_psi_yield_on() or name not in HUB_PSI_YIELD_ITEMS:
+        return False, ""
+    try:
+        if str(SCRIPTS) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS))
+        import cpu_psi_brake as _cpb
+        _prev = os.environ.get("CPU_PSI_BRAKE_V1")
+        if _prev is None:
+            os.environ["CPU_PSI_BRAKE_V1"] = "1"
+        try:
+            defer, why = _cpb.should_defer(heavy=True)
+        finally:
+            if _prev is None:
+                os.environ.pop("CPU_PSI_BRAKE_V1", None)
+        return bool(defer), str(why)[:180]
+    except Exception:
+        return False, ""
+
+
 def _hub_soft_rc_update(name: str, failed: bool, rc: int) -> int:
     """항목별 연속 실패 횟수를 갱신하고 새 값을 돌려준다(성공이면 0)."""
     p = STAMP_DIR / "hub_soft_rc" / f"{name}.json"
@@ -2299,7 +2373,7 @@ def _run_item_commands(name, cfg, env, started):
     """One wall-clock budget for Gemini ingest + optional registry sync."""
     # 261228 슬롯4: queue-board-recheck 만 외부 상한을 동적으로 읽는다(HUB38_RECHECK_TIMEOUT_V1=0 → 180s).
     budget = hub38_recheck_timeout() if name == "queue-board-recheck" else cfg.get("timeout", 300)
-    rc, combined = _run_capture(cfg["cmd"], budget, env)
+    rc, combined = _run_capture(_hub_ingest_lowprio_cmd(cfg["cmd"]), budget, env)
     if rc != 0 or "post_cmd" not in cfg:
         return rc, combined
     if name == "gemini-box-sync":
@@ -2408,6 +2482,34 @@ def _fail_streak_alert_tick(group: str, obs, *, state_path=None, now=None, send_
             "fp": fp, "today": today, "state_path": str(sp)}
 
 
+def _link_order(names):
+    mode = os.getenv("CORE_LINK_STATS_HUB_V1", "observe_only")
+    target = "task-failure-watch"
+    if mode not in ("observe_only", "1") or target not in names:
+        return names
+    try:
+        path = Path(os.getenv("STATS_CORE_SNAPSHOT") or STAMP_DIR / "stats_core_snapshot.json")
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        ts = doc["generated_ts"]
+        ttl = float(os.getenv("STATS_CORE_CACHE_TTL") or 600)
+        if (doc["schema"] != "stats_core_snapshot_v1" or doc["ok"] is not True
+                or type(ts) not in (float, int) or not 0 <= time.time() - ts < ttl < float("inf")):
+            return names
+        cat = doc["categories"]["failures"]
+        notes = cat["notes"]
+        fail, total = notes["receipts_fail"], notes["receipts_total"]
+        if (cat["key"] != "failures" or type(fail) is not int or type(total) is not int
+                or not 0 <= fail <= total):
+            return names
+        if mode == "observe_only":
+            print(f"stats_hub observe_only ts={ts} failures={fail} promote={bool(fail)}")
+        elif fail:
+            return sorted(names, key=lambda n: n != target)
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        pass
+    return names
+
+
 def run_group(group: str, dry_run: bool = False) -> int:
     if os.getenv("TIMER_MERGE_CORE038_V1", "1") == "0":
         print("TIMER_MERGE_CORE038_V1=0 hub disabled")
@@ -2453,6 +2555,8 @@ def run_group(group: str, dry_run: bool = False) -> int:
         msg = f"AIMD_SKIP:{group}:{_lane_why}"
         print(msg)
         try:
+            if dry_run and os.getenv("HUB_DRY_RUN_NO_RECEIPT_V1", "1").strip() != "0":
+                raise RuntimeError("dry_run_receipt_skip")
             (RECEIPT_DIR / f"hub_core038_{group}.json").write_text(
                 json.dumps({"ts": datetime.now().isoformat(timespec="seconds"), "group": group,
                             "rc": 0, "skipped": "aimd", "reason": _lane_why,
@@ -2479,7 +2583,13 @@ def run_group(group: str, dry_run: bool = False) -> int:
     #   core038 1h 에도 겹쳐 등록돼 매시간 약 150초씩 2중 실행되던 것을 건너뛴다.
     #   롤백: CORE038_DEDUP_1228=0 → 예전처럼 1h 마다 실행.
     _dedup_drop = set() if os.getenv("CORE038_DEDUP_1228", "1").strip() == "0" else {"paperless-sync"}
-    for name in GROUPS[group]:
+    for name in _link_order(GROUPS[group]):
+        if name == "auto-discovery" and (
+            os.getenv("ENV") == "0"
+            or os.getenv("HUB038_DISCOVERY_V1", "1") == "0"
+            or os.getenv("SELF_EVOLVE_ENABLE", "0") != "1"
+        ):
+            continue
         if group == "1h" and name in _dedup_drop:
             print(f"{name}: skipped (HUB_DEDUP_1228: hub37 daily_night 정본)")
             continue
@@ -2523,8 +2633,15 @@ def run_group(group: str, dry_run: bool = False) -> int:
                 continue
 
         if dry_run:
-            print(f"[DRY-RUN] {name}: {' '.join(cfg['cmd'])}")
+            print(f"[DRY-RUN] {name}: {' '.join(_hub_ingest_lowprio_cmd(cfg['cmd']))}")
             results.append({"name": name, "rc": 0, "tail": "dry-run"})
+            continue
+
+        # 270101-P0-CPU-DIET-TOP3: CPU PSI 높으면 무거운 ingest 항목은 이번 틱 양보(다음 틱 실행).
+        _psi_defer, _psi_why = _hub_psi_yield_check(name)
+        if _psi_defer:
+            print(f"{name}: psi_yield_skip ({_psi_why})")
+            results.append({"name": name, "rc": 0, "tail": "psi_yield_skip:" + _psi_why})
             continue
 
         _opt_on = timer_hub_opt_enabled()
@@ -2662,9 +2779,15 @@ def run_group(group: str, dry_run: bool = False) -> int:
         "elapsed_ms": int((time.monotonic() - t0) * 1000),
         "results": hook_results + results,
     }
-    (RECEIPT_DIR / f"hub_core038_{group}.json").write_text(
-        json.dumps(receipt, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
+    # 270101-DRYRUN-RECEIPT: --dry-run 은 실제 실행이 아니므로 살아 있는 영수증(hub_core038_<group>.json)을
+    #   덮어쓰지 않는다(수동 dry-run 한 번에 실제 그룹 영수증이 dry-run 결과로 바뀌던 버그).
+    #   롤백(1초): HUB_DRY_RUN_NO_RECEIPT_V1=0 → 예전처럼 dry-run 도 영수증을 쓴다.
+    if (not dry_run) or os.getenv("HUB_DRY_RUN_NO_RECEIPT_V1", "1").strip() == "0":
+        (RECEIPT_DIR / f"hub_core038_{group}.json").write_text(
+            json.dumps(receipt, ensure_ascii=False, indent=1), encoding="utf-8"
+        )
+    else:
+        print(f"DRY_RUN: receipt not written ({group})")
     # 261226-80: 앱 콘텐츠 0토큰 통합 검색 색인 — daily 1회만(30분 스로틀)
     if group == "daily" and not dry_run:
         try:

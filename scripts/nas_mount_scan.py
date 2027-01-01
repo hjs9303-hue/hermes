@@ -37,8 +37,16 @@ def main() -> int:
             except OSError:
                 pass
 
+    # 261231-786 체크2: 미마운트/용량경보/오래된잠금 있어도 ok없음+rc0 거짓통과 금지.
+    # 롤백 NAS_MOUNT_HONEST_V1=0 (구 상시 rc0, ok/status/hits는 유지). JSON 상세는 그대로.
+    seen = int(bool(nas_10tb.get("mounted"))) + int(bool(nas_4tb.get("mounted")))
+    hits = (2 - seen) + (0 if nas_4tb_alert == "OK" else 1) + len(stale_locks)
+    honest = os.getenv("NAS_MOUNT_HONEST_V1", "1") != "0"
     out = {
         "scanner": "nas-mount-scan",
+        "ok": (hits == 0) if honest else True,
+        "status": ("NOT_SEEN" if seen == 0 else ("HITS" if hits else "OK")) if honest else "OK",
+        "hits": hits,
         "nas_10tb": nas_10tb,
         "nas_4tb": nas_4tb,
         "nas_4tb_alert": nas_4tb_alert,
@@ -46,7 +54,9 @@ def main() -> int:
         "stale_lock_count": len(stale_locks),
     }
     print(json.dumps(out, ensure_ascii=False))
-    return 0
+    if not honest:
+        return 0
+    return 2 if seen == 0 else (1 if hits else 0)
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import os
 import re
@@ -136,9 +137,240 @@ def kg_1hop_brief(kg_path: str | Path, ticket_node_id: str, max_chars: int = 600
     finally:
         con.close()
     if not rows:
-        return ""
-    lines = [f"- {rel}: {nid or ''} {title}".strip() for rel, nid, title in rows]
-    return ("\n".join(lines))[:max_chars]
+        base_out = ""
+    else:
+        lines = [f"- {rel}: {nid or ''} {title}".strip() for rel, nid, title in rows]
+        base_out = ("\n".join(lines))[:max_chars]
+    if _kg_3axis_on():
+        return _kg_3axis_observe_or_inject(p, ticket_node_id, base_out, max_chars=max_chars)
+    return base_out
+
+
+AUTHORITY_RANK = {"user_confirmed": 4, "verified_fact": 3, "ai_inferred": 2, "temp": 1}
+_CHITCHAT_RE = re.compile(
+    r"^(?:안녕|감사|고마워|고생|확인\s*중|진행\s*중|ok|okay|done|thanks|hi|hello|수고|좋아요|네|응)[!.\s]*$",
+    re.I,
+)
+_VALUE_HINT_RE = re.compile(
+    r"(?:확정|결정|규칙|원인|해결|패치|롤백|금지|승격|변경|실측|rc=|sha|patch|v\d+|→|->|전후|가드|차단|통합|기준)",
+    re.I,
+)
+_DECISION_META_SQL = """
+CREATE TABLE IF NOT EXISTS decision_meta (
+  node_id TEXT PRIMARY KEY,
+  authority TEXT NOT NULL DEFAULT 'ai_inferred',
+  valid_until TEXT DEFAULT '',
+  archived INTEGER NOT NULL DEFAULT 0,
+  source TEXT DEFAULT '',
+  evidence TEXT DEFAULT '',
+  at_kst TEXT NOT NULL,
+  used_count INTEGER NOT NULL DEFAULT 0,
+  last_used_at TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_decision_meta_active ON decision_meta(archived, authority, at_kst);
+"""
+
+
+def _kg_3axis_on() -> bool:
+    if os.getenv("ENV", "1").strip() == "0":
+        return False
+    return os.getenv("KG_3AXIS_LINK_V1", "0").strip() == "1"
+
+
+def _kg_3axis_inject_on() -> bool:
+    return _kg_3axis_on() and os.getenv("KG_3AXIS_INJECT_V1", "0").strip() == "1"
+
+
+def ensure_3axis_schema(con: sqlite3.Connection) -> bool:
+    if not _kg_3axis_on():
+        return False
+    con.executescript(_DECISION_META_SQL)
+    return True
+
+
+def is_valuable_decision(title: str, evidence: str = "") -> bool:
+    s = (title or "").strip()
+    if len(s) < 8 or _CHITCHAT_RE.match(s):
+        return False
+    return bool(_VALUE_HINT_RE.search(s) or _VALUE_HINT_RE.search(evidence or ""))
+
+
+def make_decision_id(title: str, at_kst: str = "") -> str:
+    day = (at_kst or _now_iso())[:10]
+    norm = re.sub(r"\s+", " ", (title or "").strip().lower())
+    digest = hashlib.sha1(norm.encode("utf-8")).hexdigest()[:10]
+    return f"decision:{day}-{digest}"
+
+
+def upsert_decision(
+    con: sqlite3.Connection,
+    title: str,
+    *,
+    authority: str = "ai_inferred",
+    at_kst: str = "",
+    valid_until: str = "",
+    archived: int = 0,
+    source: str = "",
+    evidence: str = "",
+    touches_files: list[str] | None = None,
+    mentions_docs: list[str] | None = None,
+    caused_by: list[str] | None = None,
+    resulted_in: list[str] | None = None,
+    recurred_from: list[str] | None = None,
+    supersedes: list[str] | None = None,
+    contradicts: list[str] | None = None,
+) -> dict:
+    if not _kg_3axis_on():
+        return {"ok": True, "skipped": "KG_3AXIS_LINK_V1=0"}
+    if not is_valuable_decision(title, evidence):
+        return {"ok": True, "skipped": "low_value"}
+    auth = authority if authority in AUTHORITY_RANK else "ai_inferred"
+    ts = at_kst or _now_iso()
+    ensure_3axis_schema(con)
+    nid = make_decision_id(title, ts)
+    cur = con.execute("SELECT authority FROM decision_meta WHERE node_id = ?", (nid,)).fetchone()
+    if cur is not None:
+        old_auth = cur[0] or "ai_inferred"
+        if AUTHORITY_RANK.get(auth, 0) < AUTHORITY_RANK.get(old_auth, 0):
+            return {"ok": False, "node_id": nid, "blocked": "authority_downgrade_blocked", "existing_authority": old_auth}
+    upsert_node(con, nid, "decision", title, ts)
+    con.execute(
+        "INSERT INTO decision_meta(node_id, authority, valid_until, archived, source, evidence, at_kst) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(node_id) DO UPDATE SET "
+        "authority=CASE WHEN excluded.authority != '' THEN excluded.authority ELSE decision_meta.authority END, "
+        "valid_until=CASE WHEN excluded.valid_until != '' THEN excluded.valid_until ELSE decision_meta.valid_until END, "
+        "archived=MAX(decision_meta.archived, excluded.archived), "
+        "source=CASE WHEN excluded.source != '' THEN excluded.source ELSE decision_meta.source END, "
+        "evidence=CASE WHEN excluded.evidence != '' THEN excluded.evidence ELSE decision_meta.evidence END, "
+        "at_kst=excluded.at_kst",
+        (nid, auth, valid_until or "", int(bool(archived)), (source or "")[:120], (evidence or "")[:240], ts),
+    )
+    edges_added = 0
+    ev = (evidence or source or "")[:240]
+    for fn in (touches_files or []):
+        dst = fn if str(fn).startswith("file:") else f"file:{os.path.basename(str(fn))}"
+        upsert_edge(con, nid, "touches_file", dst, 2.0, ev)
+        edges_added += 1
+    for dn in (mentions_docs or []):
+        dst = dn if str(dn).startswith("doc:") else f"doc:{dn}"
+        upsert_edge(con, nid, "mentions_doc", dst, 1.5, ev)
+        edges_added += 1
+    for cb in (caused_by or []):
+        upsert_edge(con, nid, "caused_by", str(cb), 2.0, ev)
+        edges_added += 1
+    for ri in (resulted_in or []):
+        upsert_edge(con, nid, "resulted_in", str(ri), 2.0, ev)
+        edges_added += 1
+    for rf in (recurred_from or []):
+        upsert_edge(con, nid, "recurred_from", str(rf), 1.8, ev)
+        edges_added += 1
+    for sup in (supersedes or []):
+        upsert_edge(con, nid, "supersedes", str(sup), 2.5, ev)
+        con.execute("UPDATE decision_meta SET archived=1 WHERE node_id=?", (str(sup),))
+        edges_added += 1
+    for ctr in (contradicts or []):
+        upsert_edge(con, nid, "contradicts", str(ctr), 2.5, ev)
+        edges_added += 1
+    return {"ok": True, "node_id": nid, "authority": auth, "edges_added": edges_added}
+
+
+def query_3axis_decisions(
+    kg_path: str | Path,
+    ticket_node_id: str = "",
+    file_names: list[str] | None = None,
+    *,
+    limit: int = 5,
+    today_kst: str = "",
+    record_usage: bool = False,
+) -> list[dict]:
+    if not _kg_3axis_on():
+        return []
+    p = Path(os.path.expanduser(str(kg_path)))
+    if not p.exists():
+        return []
+    today = (today_kst or _now_iso())[:10]
+    mode = "rw" if record_usage else "ro"
+    try:
+        con = sqlite3.connect(f"file:{p}?mode={mode}", uri=True, timeout=0.5)
+    except sqlite3.Error:
+        return []
+    try:
+        has_tbl = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='decision_meta'"
+        ).fetchone()
+        if not has_tbl:
+            return []
+        targets: set[str] = set()
+        if ticket_node_id:
+            targets.add(ticket_node_id)
+            for (dst,) in con.execute(
+                "SELECT dst FROM edges WHERE src = ? AND rel IN ('touches', 'touches_file', 'cites', 'mentions_doc')",
+                (ticket_node_id,),
+            ).fetchall():
+                targets.add(dst)
+        for fn in (file_names or []):
+            targets.add(fn if str(fn).startswith("file:") else f"file:{os.path.basename(str(fn))}")
+        if not targets:
+            return []
+        placeholders = ",".join("?" for _ in targets)
+        rows = con.execute(
+            f"SELECT DISTINCT n.id, n.title, m.authority, m.valid_until, m.archived, m.evidence, m.at_kst, m.used_count "
+            f"FROM nodes n JOIN decision_meta m ON m.node_id = n.id "
+            f"JOIN edges e ON (e.src = n.id AND e.dst IN ({placeholders})) "
+            f"   OR (e.dst = n.id AND e.src IN ({placeholders})) "
+            f"WHERE n.kind = 'decision' AND m.archived = 0 "
+            f"  AND (m.valid_until = '' OR m.valid_until >= ?)",
+            tuple(targets) + tuple(targets) + (today,),
+        ).fetchall()
+        results = [
+            {
+                "id": r[0], "title": r[1] or "", "authority": r[2] or "ai_inferred",
+                "valid_until": r[3] or "", "evidence": r[5] or "", "at_kst": r[6] or "",
+                "used_count": int(r[7] or 0),
+            }
+            for r in rows
+        ]
+        results.sort(key=lambda d: (-AUTHORITY_RANK.get(d["authority"], 0), d["at_kst"]), reverse=False)
+        results.sort(key=lambda d: (AUTHORITY_RANK.get(d["authority"], 0), d["at_kst"]), reverse=True)
+        picked = results[:limit]
+        if record_usage and picked:
+            now_s = _now_iso()
+            for item in picked:
+                con.execute(
+                    "UPDATE decision_meta SET used_count = used_count + 1, last_used_at = ? WHERE node_id = ?",
+                    (now_s, item["id"]),
+                )
+                item["used_count"] += 1
+            con.commit()
+        return picked
+    except sqlite3.Error:
+        return []
+    finally:
+        con.close()
+
+
+def _kg_3axis_observe_or_inject(kg_path: Path, ticket_node_id: str, base_out: str, max_chars: int = 600) -> str:
+    t0 = time.perf_counter()
+    hits = query_3axis_decisions(kg_path, ticket_node_id=ticket_node_id, limit=5, record_usage=False)
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    extra_lines = [f"- decision[{h['authority']}]: {h['title'][:100]}" for h in hits]
+    extra_txt = "\n".join(extra_lines)
+    obs_log = Path(os.getenv("KG_3AXIS_OBSERVE_LOG", str(HERMES_DIR / "state" / "kg_3axis_observe.jsonl")))
+    try:
+        obs_log.parent.mkdir(parents=True, exist_ok=True)
+        with open(obs_log, "a", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "ts": _now_iso(), "ticket": ticket_node_id, "hits": len(hits),
+                "elapsed_ms": elapsed_ms, "base_chars": len(base_out),
+                "extra_chars": len(extra_txt), "injected": _kg_3axis_inject_on(),
+            }, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+    if not _kg_3axis_inject_on() or not extra_txt:
+        return base_out
+    combined = (base_out + ("\n" if base_out else "") + extra_txt)
+    return combined[:max_chars]
 
 
 def upsert_node(con: sqlite3.Connection, nid: str, kind: str, title: str = "", updated_at: str = "") -> None:

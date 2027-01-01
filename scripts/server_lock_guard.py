@@ -97,21 +97,19 @@ def _push_ntfy(title: str, msg: str) -> bool:
         return False
 
 
+def _intake_ticket(**kw):
+    """270101 QB_UNIFY: 대기/ 직접 쓰기 대신 qb_add 공통 접수 함수(cmd_add_impl)를 탄다."""
+    if "/home/fred9303/.hermes/scripts" not in sys.path:
+        sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+    from qb_modules.qb_add import intake_ticket
+    return intake_ticket(**kw)
+
+
 def _create_ticket(mode_str: str, unlocked_sec: int, queue_dir: Path = QUEUE) -> str:
     tid = f"QA-{time.strftime('%y%m%d')}-srv444"
-    fname = f"auto_{tid}_메타루프확정고장_server_py_잠금해제10분초과.md"
     mins = unlocked_sec // 60
-    body = f"""---
-id: {tid}
-owner: "any"
-prio: 1
-status: 대기
-ready: true
-project: 협업관제_큐구조
-title: "[메타루프 확정 고장] server.py 쓰기 가능 상태 {mins}분 초과 (현재 {mode_str})"
----
-
-# [메타루프 확정 고장] server.py 쓰기 가능 상태 10분 초과
+    title = f"[메타루프 확정 고장] server.py 쓰기 가능 상태 {mins}분 초과 (현재 {mode_str})"
+    body = f"""# [메타루프 확정 고장] server.py 쓰기 가능 상태 10분 초과
 
 {MARKER}
 
@@ -125,9 +123,13 @@ title: "[메타루프 확정 고장] server.py 쓰기 가능 상태 {mins}분 �
 - 수정이 끝났으면 `~/.hermes/scripts/dashboard_restart.sh`를 실행해 444 자동 재잠금과 200 응답을 확인하세요.
 - 수정 중이었다면 작업을 마치고 재시작 창구로 닫으세요.
 """
-    dest = queue_dir / "대기" / fname
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(body, encoding="utf-8")
+    # 270101 QB_UNIFY: 대기/ 직접 쓰기 → qb_add 공통 접수 함수(중복·없는 파일·상한·DB거울 공통).
+    rc, got_tid, _path, _out = _intake_ticket(
+        root=str(queue_dir), title=title, content=body, source="meta_loop_qa", priority=1,
+        id=tid, allow_machine_id=True, no_event=True,
+        file="/home/fred9303/.hermes/services/runtime/dashboard/server.py")
+    if rc == 0 and got_tid:
+        return got_tid
     return tid
 
 

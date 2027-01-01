@@ -1,0 +1,137 @@
+<style id="mw-atoms">
+/* 261225-DESIGN-APP4-MUSIC — 아톰 재생 부품 5종을 MuseWave 실화면에 연결 (공용 모듈 ds-*)
+   ds-seek · ds-playbtn · ds-icon-toggle · ds-speed-chip · ds-miniplayer (+ ds-toast--float 유지)
+   롤백: window.MUSIC_ATOMS_V1=0 / ?MUSIC_ATOMS_V1=0 / localStorage MUSIC_ATOMS_V1=0 */
+html[data-mw-atoms="1"] .ds-seek,
+html[data-mw-atoms="1"] .ds-playbtn,
+html[data-mw-atoms="1"] .ds-icon-toggle,
+html[data-mw-atoms="1"] .ds-speed-chip{
+  --ds5-card:var(--lg-bg); --ds5-bg:var(--lg-bg); --ds5-surface:var(--lg-bg);
+  --ds5-ink:var(--lg-ink); --ds5-muted:var(--lg-muted); --ds5-line:var(--lg-hair-strong);
+  --ds5-accent:var(--lg-ink); --ds5-accent-ink:var(--lg-bg);
+  --ds5-accent-soft:color-mix(in srgb, var(--lg-ink) 9%, transparent);
+  --ds5-link:var(--lg-ink);
+}
+/* 1) ds-seek — 진행 막대(8px 트랙·16px 썸·끌면 1.5배·키보드) */
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mwp2-seekrow .mw-seek-atom{
+  grid-area:seek!important; width:100%!important; min-height:34px!important; margin:0!important; padding:0!important;
+  gap:0!important; justify-content:center!important; align-self:center!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mw-seek-atom .ds-seek__track{height:8px!important;background:color-mix(in srgb, var(--lg-ink) 14%, var(--lg-bg))!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mw-seek-atom .ds-seek__buffer{background:color-mix(in srgb, var(--lg-ink) 26%, var(--lg-bg))!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mw-seek-atom .ds-seek__fill{background:var(--lg-ink)!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mw-seek-atom .ds-seek__thumb{
+  width:16px!important;height:16px!important;margin:-8px 0 0 -8px!important;background:var(--lg-ink)!important;
+  box-shadow:0 0 0 3px var(--lg-bg),0 1px 4px rgba(0,0,0,.28)!important;transition:transform var(--m-dur) var(--m-ease)!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mw-seek-atom:hover .ds-seek__thumb,
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mw-seek-atom.is-dragging .ds-seek__thumb,
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mw-seek-atom:focus-visible .ds-seek__thumb{transform:scale(1.5)!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mw-seek-atom:focus-visible{outline:2px solid var(--lg-ink)!important;outline-offset:4px!important;border-radius:12px!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mwp2-seekrow #fSeek.mw-seek-native{display:none!important}
+/* 2) ds-playbtn — ▶↔⏸ 모프 */
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fPlay.ds-playbtn{transition:transform var(--m-dur) var(--m-ease),box-shadow var(--m-dur) var(--m-ease)!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fPlay.ds-playbtn:active{transform:scale(var(--m-scale))!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fPlay.ds-playbtn svg{transition:transform var(--m-dur) var(--m-ease)!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fPlay.ds-playbtn:active svg{transform:scale(.82)!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fPlay.ds-playbtn[aria-pressed="true"] svg{animation:mwAtomPlayPop var(--m-dur) var(--m-ease) both}
+@keyframes mwAtomPlayPop{from{transform:scale(.7);opacity:.55}to{transform:scale(1);opacity:1}}
+/* 3) ds-icon-toggle — 셔플·반복·좋아요 (눌린 상태 = 부드러운 원형 배경) */
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fShuf.ds-icon-toggle,
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fRep.ds-icon-toggle,
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fLike.ds-icon-toggle{
+  width:44px!important;height:44px!important;min-width:44px!important;min-height:44px!important;border-radius:50%!important;
+  background:transparent!important;color:var(--lg-muted)!important;
+  transition:color var(--m-dur) var(--m-ease),background-color var(--m-dur) var(--m-ease),transform var(--m-dur) var(--m-ease)!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fShuf.ds-icon-toggle[aria-pressed="true"],
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fRep.ds-icon-toggle[aria-pressed="true"]{
+  background:color-mix(in srgb, var(--lg-ink) 9%, transparent)!important;color:var(--lg-ink)!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fLike.ds-icon-toggle[aria-pressed="true"]{
+  background:color-mix(in srgb, var(--mw-like, #FF3B30) 13%, transparent)!important;color:var(--mw-like, #FF3B30)!important;
+}
+/* 4) ds-speed-chip — 배속 칩 (더보기 시트의 재생 속도 값) */
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #mwp2MoreSheet [data-mwp2-proxy="fRate"] #mwp2RateVal{
+  display:inline-flex!important;align-items:center!important;justify-content:center!important;
+  min-width:54px!important;height:28px!important;padding:0 12px!important;margin-left:8px!important;
+  border-radius:999px!important;border:1px solid var(--lg-hair-strong)!important;
+  background:var(--lg-glass-strong)!important;color:var(--lg-ink)!important;
+  font-size:12.5px!important;font-weight:700!important;font-variant-numeric:tabular-nums!important;line-height:1!important;
+}
+/* 5) ds-miniplayer — 유리 알약 밑줄 진행 */
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] .mini .mbar{
+  top:auto!important;bottom:5px!important;left:24px!important;right:24px!important;height:2px!important;
+  border-radius:999px!important;overflow:hidden!important;background:color-mix(in srgb, var(--lg-ink) 12%, transparent)!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] .mini .mbar > i{display:block!important;height:100%!important;border-radius:999px!important;background:var(--lg-ink)!important}
+/* 6) 밤티 제거 — 허공 라벨(같은 곡 N개 비교) 숨김, 검은 토스트(#mwWaitPop) 유리 토스트로, 흰 글씨 흰 알약(디자인 스튜디오) 대비 교정 */
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view .vid-compare-bar{display:none!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #view .set-prow #mwDesignStudioOpen{
+  background:var(--lg-ink)!important;color:var(--lg-bg)!important;border:0!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #mwWaitPop{
+  background:var(--lg-glass-strong)!important;color:var(--lg-ink)!important;
+  border:1px solid var(--lg-hair)!important;border-radius:999px!important;
+  box-shadow:0 8px 24px rgba(0,0,0,.10)!important;
+  -webkit-backdrop-filter:blur(16px) saturate(1.35)!important;backdrop-filter:blur(16px) saturate(1.35)!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #mwWaitPop #mwWaitClose{
+  background:color-mix(in srgb, var(--lg-ink) 10%, transparent)!important;color:var(--lg-ink)!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #mwWaitPop .spin{
+  border-color:color-mix(in srgb, var(--lg-ink) 20%, transparent)!important;border-top-color:var(--lg-ink)!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] body.mw-p2-open #mwWaitPop{
+  top:calc(env(safe-area-inset-top,0px) + 108px)!important;bottom:auto!important;
+}
+/* 7) 라이트 보조글·상승색 대비 4.5:1 (--lg-muted #86868B → #65656A · --mw-up #FF3B30 → #C4251C) */
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-theme="light"]{--lg-muted:#65656A;--mw-up:#C4251C}
+/* 8) 영상 탭: 후처리(enhance) 전후 모습 일치 — 재렌더 때 '구조가 바뀌어 보임·과하게 늘어남·회색 원 버튼' 차단 */
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view > .vid-seg,
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view .mw-vidbar > .vid-seg{
+  display:inline-flex!important;width:auto!important;flex:0 0 auto!important;align-self:flex-start!important;height:40px!important;min-height:40px!important;
+  padding:3px!important;gap:2px!important;border-radius:999px!important;
+  background:var(--lg-glass-strong)!important;border:1px solid var(--lg-hair)!important;margin:2px 0 6px!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view > .vid-seg button,
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view .mw-vidbar > .vid-seg button{
+  height:32px!important;min-height:32px!important;padding:0 14px!important;border-radius:999px!important;
+  font-size:12.5px!important;font-weight:600!important;white-space:nowrap!important;color:var(--lg-muted)!important;
+  background:transparent!important;border:0!important;box-shadow:none!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view > .vid-seg button.on,
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view .mw-vidbar > .vid-seg button.on{
+  background:var(--lg-ink)!important;color:var(--lg-bg)!important;font-weight:700!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view .list.vid-list .row .acts .pbtn{
+  width:40px!important;height:40px!important;min-width:40px!important;min-height:40px!important;
+  background:transparent!important;color:var(--lg-muted)!important;border-radius:999px!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view .list.vid-list .row .acts .pbtn.play,
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view .list.vid-list .row .acts .pbtn.like{display:none!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view .list.vid-list > .row{
+  display:flex!important;flex-direction:column!important;align-items:stretch!important;gap:8px!important;
+  min-height:0!important;padding:0!important;border:0!important;background:transparent!important;
+}
+/* 9) 긴 목록 경량화 — 화면 밖 카드는 그리지 않는다(스크롤 쾌적) */
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-theme][data-mw-p2="1"] #view .mw-vcard{
+  content-visibility:auto!important;contain-intrinsic-size:auto 132px!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-theme][data-mw-p2="1"] #view .rank-list .rk-row,
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-theme][data-mw-p2="1"] #view .list:not(.vid-list) > .row{
+  content-visibility:auto!important;contain-intrinsic-size:auto 68px!important;
+}
+@media (prefers-reduced-motion:reduce){html[data-mw-atoms="1"] #full.mwp2 #fPlay.ds-playbtn[aria-pressed="true"] svg{animation:none!important}}
+/* 261231-02 하단탭 불투명 + 디자인스튜디오 테마 적용 (공개경로 토큰 누락/401에도 목록이 비치지 않게 고정색 폴백) */
+@layer primo{
+ html[data-mw-v2="1"][data-mw-theme="light"] body #tabbar{background:#ffffff!important;background-color:#ffffff!important;opacity:1!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+ html[data-mw-v2="1"][data-mw-theme="dark"] body #tabbar{background:#191b20!important;background-color:#191b20!important;opacity:1!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+ html[data-tp-active="1"]{--bg:var(--tp-bg,#ffffff)!important;--panel:var(--tp-card,#ffffff)!important;--mw-bg:var(--tp-bg,#ffffff)!important;--mw-card:var(--tp-card,#ffffff)!important;--lg-bg:var(--tp-bg,#ffffff)!important;--lg-glass:var(--tp-card,#ffffff)!important;--lg-glass-strong:var(--tp-card,#ffffff)!important;--accent:var(--tp-accent,#ff385c)!important;--mw-accent:var(--tp-accent,#ff385c)!important;--mw-cta:var(--tp-accent,#ff385c)!important;--lg-cta:var(--tp-accent,#ff385c)!important;--text:var(--tp-ink,#191c23)!important;--muted:var(--tp-muted,#656a76)!important;--line:var(--tp-line,#e5e5ea)!important;--raised:var(--tp-surface,#f5f5f7)!important;--mw-surface:var(--tp-surface,#f5f5f7)!important;--mw-ink:var(--tp-ink,#191c23)!important;--mw-muted:var(--tp-muted,#656a76)!important;--lg-ink:var(--tp-ink,#191c23)!important;--lg-muted:var(--tp-muted,#656a76)!important}
+ html[data-tp-active="1"] body,html[data-tp-active="1"] body #view{background:var(--tp-bg,#ffffff)!important;background-color:var(--tp-bg,#ffffff)!important;color:var(--tp-ink,#191c23)!important}
+ html[data-tp-active="1"] body #tabbar{background:var(--tp-card,#ffffff)!important;background-color:var(--tp-card,#ffffff)!important;opacity:1!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+ html[data-mw-v2="1"] body #view{padding-bottom:210px!important;scroll-padding-bottom:120px!important}
+ html[data-mw-v2="1"][data-mw-theme="light"]:not([data-tp-active="1"]) body,html[data-mw-v2="1"][data-mw-theme="light"]:not([data-tp-active="1"]) body #view{background:#fafaf8!important;background-color:#fafaf8!important}
+ html[data-mw-v2="1"][data-mw-theme="dark"]:not([data-tp-active="1"]) body,html[data-mw-v2="1"][data-mw-theme="dark"]:not([data-tp-active="1"]) body #view{background:#121212!important;background-color:#121212!important}
+}
+</style>

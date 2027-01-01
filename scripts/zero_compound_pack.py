@@ -16,9 +16,6 @@ except Exception:
     def _atomic_write_text(path, text, encoding="utf-8", **kw):
         with open(path, "w", encoding=encoding) as _f:
             _f.write(text)
-    def _atomic_write_bytes(path, data, **kw):
-        with open(path, "wb") as _f:
-            _f.write(data)
 import sys as _qdb_sys
 if "/home/fred9303/.hermes/scripts" not in _qdb_sys.path:
     _qdb_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
@@ -577,11 +574,11 @@ STATE_GATE_FLAG = "STATE_GATE_V1"
 
 
 def _state_gate_on(env=None):
-    """STATE_GATE_V1 기본 0(기존 7일 쿨다운 보존). =1이면 날짜 대기 제거·상태/표본 기반 재진단."""
+    """STATE_GATE_V1 기본 1 — 날짜 대기 없이 상태/표본 기반 재진단. ENV=0 또는 STATE_GATE_V1=0 이면 기존 7일 쿨다운(롤백)."""
     src = os.environ if env is None else env
     if str(src.get("ENV", "1")).strip() == "0":
         return False
-    return str(src.get(STATE_GATE_FLAG, "0")).strip().lower() in ("1", "true", "on", "yes")
+    return str(src.get(STATE_GATE_FLAG, "1")).strip().lower() in ("1", "true", "on", "yes")
 
 
 def should_rediagnose_cluster(

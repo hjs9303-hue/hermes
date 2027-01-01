@@ -230,8 +230,8 @@ def _write_live(path, data, expected_sha=None):
                         os.fsync(dfd)
                     finally:
                         os.close(dfd)
-                except OSError:
-                    pass
+                except OSError as _silent_e:
+                    print("[silent-io] scripts/zero_app_autorestore.py:233 %r" % (_silent_e,), file=sys.stderr)
             except Exception:
                 try:
                     if os.path.exists(tmp):
@@ -363,8 +363,8 @@ def run(apply=False):
                         _write_snapshot(name, data)
                         res["snapshot_updated"] += 1
                     tinfo.update({"snap_sha": sha, "snap_bytes": len(data), "snap_at": _now_iso()})
-            except FileNotFoundError:
-                pass
+            except FileNotFoundError as _silent_e:
+                print("[silent-io] scripts/zero_app_autorestore.py:366 %r" % (_silent_e,), file=sys.stderr)
             except Exception as _io_exc:
                 print(f"[io_warn] {_io_exc}", file=sys.stderr)
             tinfo.update({"ok": True, "status": status, "bytes": nb, "total_bytes": total_b, "at": _now_iso()})
@@ -385,8 +385,8 @@ def run(apply=False):
                 with open(live, "rb") as _lf:
                     if _stub_identity(name, live, _lf.read()):
                         reason = "stub_overwrite(study.html->%s)" % fn
-            except OSError:
-                pass
+            except OSError as _silent_e:
+                print("[silent-io] scripts/zero_app_autorestore.py:388 %r" % (_silent_e,), file=sys.stderr)
         res["bad"].append("%s:%s" % (name, reason))
         tinfo.update({"ok": False, "status": status, "bytes": nb, "total_bytes": total_b, "bad_reason": reason, "at": _now_iso()})
         st["targets"][name] = tinfo

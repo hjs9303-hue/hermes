@@ -373,12 +373,21 @@ def check_t07_swap_and_load_pressure(root: Path, _nas: Path) -> Dict[str, Any]:
     metrics: Dict[str, Any] = {}
 
     try:
-        load1 = os.getloadavg()[0]
-        metrics["load1"] = round(load1, 2)
-        if load1 >= 10.0:
-            issues.append(f"load1={load1:.2f}>=10")
-        elif load1 >= 6.0:
-            warns.append(f"load1={load1:.2f}>=6")
+        # 270101 FW-004: load1 순간값 대신 정책 지표(config/load_policy.json metric, 기본 load5) 기준
+        _metric = "load5"
+        try:
+            _pol = json.loads((Path.home() / ".hermes/config/load_policy.json").read_text(encoding="utf-8"))
+            _metric = str(_pol.get("metric") or "load5")
+        except Exception:
+            pass
+        _vals = os.getloadavg()
+        _load_m = float(_vals[1] if _metric == "load5" else _vals[0])
+        metrics["load_metric"] = _metric
+        metrics["load1"] = round(_load_m, 2)
+        if _load_m >= 10.0:
+            issues.append(f"{_metric}={_load_m:.2f}>=10")
+        elif _load_m >= 6.0:
+            warns.append(f"{_metric}={_load_m:.2f}>=6")
     except OSError:
         pass
 

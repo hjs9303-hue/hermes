@@ -236,6 +236,21 @@ def main():
     _mx = _ph2.get("maxresdefault", (0, (0, 0))); _mq = _ph2.get("mqdefault", (0, (0, 0)))
     add("재생화면_플레이스홀더감지", "재생화면플레이스홀더" in bundle and _mx[1] == (120, 90) and _mq[0] == 200 and _mq[1][0] > 120,
         "maxres %s %s · mq폴백 %s %s · 크기감지 %s" % (_mx[0], _mx[1], _mq[0], _mq[1], "있음" if "재생화면플레이스홀더" in bundle else "없음"))
+    # 270101-APPQA1: CSS 겹침 역엔트로피 가드 — !important 총량이 기준선(6397)을 넘으면 실패.
+    # 새 층을 얹어 덮지 말고 겹친 층을 걷어내 하나로 합칠 것. 기준선은 통합으로 줄 때만 내린다.
+    try:
+        _root = os.environ.get("MUSIC_QA_CSS_ROOT") or DASH
+        _html = open(os.path.join(_root, "music.html"), encoding="utf-8").read()
+        _css = "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", _html, flags=re.S | re.I))
+        for _href in re.findall(r'href="(/[^"]+\.css)(?:\?[^"]*)?"', _html):
+            for _cand in (_root + _href, _root + "/static" + _href, _root + _href.replace("/shared/", "/static/shared/", 1)):
+                if os.path.isfile(_cand):
+                    _css += "\n" + open(_cand, encoding="utf-8", errors="ignore").read()
+                    break
+        _imp = re.sub(r"/\*.*?\*/", "", _css, flags=re.S).count("!important")
+        add("CSS_important_증가차단", _imp <= 6397, "!important %d개 · 기준선 6397개 이하" % _imp)
+    except Exception as _e:
+        add("CSS_important_증가차단", False, str(_e)[:120])
     ok = sum(1 for c in checks if c["ok"])
     out = {"ok": ok == len(checks), "pass": ok, "fail": len(checks) - ok, "checks": checks}
     if "--json" in sys.argv:

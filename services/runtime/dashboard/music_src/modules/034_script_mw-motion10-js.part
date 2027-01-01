@@ -1,0 +1,28 @@
+<script id="mw-motion10-js">
+/* 261225-DESIGN-APP4-MUSIC: 모션 10종 — 기본 apple(라이트) / te(다크). window.MusicMotion10.set(id) 로 바꾼다. window.MUSIC_MOTION10=0 이면 끔. */
+(function(){
+  if (window.MUSIC_MOTION10 === 0) return;
+  var KEY = "mw_motion10";
+  var OK = ["apple","te","soft-spring","crisp","drift","silk","quiet","gauge","fluid","brutal","pop","zen"];
+  function isDark(){
+    var t = document.documentElement.getAttribute("data-mw-theme") || document.documentElement.getAttribute("data-theme");
+    return t === "dark";
+  }
+  function saved(){ try{ var v = localStorage.getItem(KEY); if (v && OK.indexOf(v) >= 0) return v; }catch(e){} return ""; }
+  function cur(){ return saved() || (isDark() ? "te" : "apple"); }
+  function apply(id){ try{ document.documentElement.setAttribute("data-motion", OK.indexOf(id) >= 0 ? id : (isDark() ? "te" : "apple")); }catch(e){} }
+  apply(cur());
+  try{
+    new MutationObserver(function(){ if (!saved()) apply(cur()); })
+      .observe(document.documentElement, { attributes: true, attributeFilter: ["data-mw-theme", "data-theme"] });
+  }catch(e){}
+  try{
+    window.MusicMotion10 = {
+      get: cur,
+      set: function(id){ try{ localStorage.setItem(KEY, id); }catch(e){} apply(id); return cur(); },
+      reset: function(){ try{ localStorage.removeItem(KEY); }catch(e){} apply(cur()); return cur(); },
+      list: OK.slice()
+    };
+  }catch(e){}
+})();
+</script>

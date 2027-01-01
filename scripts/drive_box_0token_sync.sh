@@ -3,6 +3,178 @@ set -uo pipefail
 LOG="/home/fred9303/.hermes/logs/drive_box_0token_sync.log"
 mkdir -p "$(dirname "$LOG")"
 
+# === DRIVE_SYNC_LOG_GUARD_V1 (270101) — Sol 01-drive-log-rotate.patch 기반 + 로그비대 하드닝 ===
+# ① 무삭제 .gz 로그회전: 활성 로그 >= 4MiB(4,194,304B) 이면 로그 전체를 gzip 으로 압축해 '풀면 원본 바이트 수와 같은지' 검증한 뒤
+#    ~/.hermes/backups/pickle_3/logs_archive/drive_box_0token_sync_<시각>.log.gz 로 보관하고, 활성 로그는 빈 새 파일로 원자 교체한다.
+#    되돌림(1초): DRIVE_SYNC_LOG_ROTATE_V1=0 (Sol 별칭 DRIVE_LOG_ROTATE_V1=0 도 같음) · ENV=0
+# ② 반복줄 억제: 같은 내용(타임스탬프 접두 제외)이 연달아 반복되는 heartbeat/unchanged 줄만 접고 오류·경고·업로드·변경·이동 줄은
+#    반복이어도 절대 접지 않는다(Sol 패치의 skip_unchanged 신호 3종 미기록 포함).
+#    되돌림(1초): DRIVE_SYNC_LOG_DEDUP_V1=0 (Sol 별칭 DRIVE_LOG_ROTATE_V1=0 도 같음) · ENV=0
+_drive_sync_log_rotate_v1() {
+  [ "${ENV:-1}" = "0" ] && return 0
+  [ "${DRIVE_SYNC_LOG_ROTATE_V1:-1}" = "0" ] && return 0
+  [ "${DRIVE_LOG_ROTATE_V1:-1}" = "0" ] && return 0
+  DRIVE_SYNC_LOG_MAX_BYTES="${DRIVE_SYNC_LOG_MAX_BYTES:-4194304}" \
+  DRIVE_SYNC_LOG_ARCHIVE_DIR="${DRIVE_SYNC_LOG_ARCHIVE_DIR:-${HOME:-/home/fred9303}/.hermes/backups/pickle_3/logs_archive}" \
+  python3 - "$LOG" <<'PYDRIVELOGROT'
+import fcntl
+import gzip
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+import time
+
+log = Path(sys.argv[1])
+max_bytes = int(os.environ.get("DRIVE_SYNC_LOG_MAX_BYTES") or "4194304")
+archdir = Path(os.environ.get("DRIVE_SYNC_LOG_ARCHIVE_DIR") or (Path.home() / ".hermes/backups/pickle_3/logs_archive"))
+staged = None
+tmp = None
+try:
+    with os.fdopen(os.open(log, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+        fcntl.flock(source, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        info = os.fstat(source.fileno())
+        current = log.lstat()
+        if (stat.S_ISREG(info.st_mode) and info.st_size >= max_bytes
+                and (info.st_dev, info.st_ino) == (current.st_dev, current.st_ino)):
+            # 1) 빈 새 로그를 같은 폴더에 준비(권한·소유·ACL 승계 · fsync). 아직 활성 로그는 건드리지 않는다.
+            fd, staged = tempfile.mkstemp(prefix="." + log.name + ".", suffix=".new", dir=str(log.parent))
+            with os.fdopen(fd, "wb") as replacement:
+                new_info = os.fstat(replacement.fileno())
+                if (new_info.st_uid, new_info.st_gid) != (info.st_uid, info.st_gid):
+                    os.fchown(replacement.fileno(), info.st_uid, info.st_gid)
+                os.fchmod(replacement.fileno(), stat.S_IMODE(info.st_mode))
+                acl = "system.posix_acl_access"
+                if acl in os.listxattr(source.fileno()):
+                    os.setxattr(replacement.fileno(), acl, os.getxattr(source.fileno(), acl))
+                elif acl in os.listxattr(replacement.fileno()):
+                    os.removexattr(replacement.fileno(), acl)
+                os.fsync(replacement.fileno())
+            # 2) 현재 로그 전체를 .gz 로 압축하고 '풀면 원본 바이트 수와 같은지' 검증 (무삭제: 검증 성공 전에는 아무것도 지우지 않음)
+            os.makedirs(archdir, exist_ok=True)
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            base = log.name[:-4] if log.name.endswith(".log") else log.name
+            arch = archdir / ("%s_%s.log.gz" % (base, stamp))
+            seq = 1
+            while os.path.lexists(arch):
+                arch = archdir / ("%s_%s_%d.log.gz" % (base, stamp, seq))
+                seq += 1
+            tmp = archdir / ("." + arch.name + ".%d.tmp" % os.getpid())
+            source.seek(0)
+            with open(tmp, "wb") as raw:
+                with gzip.GzipFile(filename=log.name, mode="wb", fileobj=raw, compresslevel=9) as gz:
+                    while True:
+                        buf = source.read(1 << 20)
+                        if not buf:
+                            break
+                        gz.write(buf)
+                raw.flush()
+                os.fsync(raw.fileno())
+            with gzip.open(tmp, "rb") as chk:
+                total = 0
+                while True:
+                    buf = chk.read(1 << 20)
+                    if not buf:
+                        break
+                    total += len(buf)
+            if total != info.st_size:
+                raise OSError("gz_verify_mismatch %d != %d" % (total, info.st_size))
+            # 3) 검증된 아카이브를 먼저 게시(기존 이름 덮어쓰기 금지) → 활성 로그를 빈 새 파일로 원자 교체
+            os.link(tmp, arch)
+            os.replace(staged, log)
+            staged = None
+            try:
+                os.unlink(tmp)  # 방금 만든 우리 임시 하드링크만 정리(내용은 arch 에 그대로 보존)
+            except OSError:
+                pass
+            tmp = None
+            with open(log, "a", encoding="utf-8") as fresh:
+                fresh.write("%s [LOG_ROTATE] archived=%s bytes=%d gz_bytes=%d verify=ok rollback=DRIVE_SYNC_LOG_ROTATE_V1=0\n"
+                            % (time.strftime("%Y-%m-%dT%H:%M:%S%z"), arch.name, info.st_size, os.path.getsize(arch)))
+except (FileNotFoundError, FileExistsError, BlockingIOError):
+    pass
+except OSError as error:
+    print("drive log rotation deferred: %s: %s" % (type(error).__name__, error), file=sys.stderr)
+finally:
+    for leftover in (staged, tmp):
+        if leftover:
+            try:
+                os.unlink(leftover)
+            except OSError:
+                pass
+PYDRIVELOGROT
+}
+_drive_sync_log_dedup_v1() {
+  [ "${ENV:-1}" = "0" ] && return 0
+  [ "${DRIVE_SYNC_LOG_DEDUP_V1:-1}" = "0" ] && return 0
+  [ "${DRIVE_LOG_ROTATE_V1:-1}" = "0" ] && return 0
+  DRIVE_SYNC_LOG_START_OFFSET="${_DRIVE_SYNC_LOG_START_OFFSET:-0}" \
+  python3 - "$LOG" <<'PYDRIVELOGDEDUP'
+import datetime
+import os
+import re
+import sys
+
+log = sys.argv[1]
+try:
+    start = int(os.environ.get("DRIVE_SYNC_LOG_START_OFFSET") or "0")
+except ValueError:
+    start = 0
+# 줄마다 다른 타임스탬프 접두는 '같은 내용' 판정에서 뺀다
+TS = re.compile(rb"^\d{4}[-/]\d\d[-/]\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?(?:[+-]\d\d:?\d\d)?\s*")
+# 오류·경고·업로드·변경·이동 계열은 반복이어도 절대 억제하지 않는다
+PROTECT = re.compile(
+    b"(?i)(" + "error|warn|fail|fatal|critical|panic|exception|traceback|block|quarantin|moved|upload|sent|"
+    "verify_|abort|gate_hold|\\bhold\\b|rc=[1-9]|실패|오류|경고|중단".encode("utf-8") + b")"
+)
+
+try:
+    size = os.path.getsize(log)
+except OSError:
+    raise SystemExit(0)
+if start < 0 or start > size:
+    raise SystemExit(0)
+
+with open(log, "r+b") as f:
+    f.seek(start)
+    chunk = f.read()
+    out = []
+    dropped = 0
+    total_dropped = 0
+    prev_sig = None
+
+    def _marker(n):
+        ts = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+        return ("%s [LOG_DEDUP] 동일 반복 %d줄 생략 (rollback: DRIVE_SYNC_LOG_DEDUP_V1=0)\n" % (ts, n)).encode("utf-8")
+
+    for line in chunk.splitlines(keepends=True):
+        sig = TS.sub(b"", line.rstrip(b"\r\n")).strip()
+        if prev_sig is not None and sig and sig == prev_sig and not PROTECT.search(sig):
+            dropped += 1
+            total_dropped += 1
+            continue
+        if dropped:
+            out.append(_marker(dropped))
+            dropped = 0
+        out.append(line)
+        prev_sig = sig
+    if dropped:
+        out.append(_marker(dropped))
+    if total_dropped:
+        new_chunk = b"".join(out)
+        f.seek(start)
+        f.write(new_chunk)
+        f.flush()
+        os.fsync(f.fileno())
+        f.truncate(start + len(new_chunk))
+        os.fsync(f.fileno())
+PYDRIVELOGDEDUP
+}
+[ "${ENV:-1}" != "0" ] && _drive_sync_log_rotate_v1 || true
+_DRIVE_SYNC_LOG_START_OFFSET="$(stat -c %s "$LOG" 2>/dev/null || echo 0)"
+# === DRIVE_SYNC_LOG_GUARD_V1 END ===
+
 if ! mountpoint -q /mnt/nas_10tb; then
   echo "$(date -Is) skip: /mnt/nas_10tb not mounted" >> "$LOG"
   exit 1
@@ -201,6 +373,115 @@ nice -n 15 rclone copy jiwoo: "$G_DST" --drive-root-folder-id 17uUgRoVDTH6qZkyiB
 nice -n 15 rclone copy jiwoo: "$C_DST" --drive-root-folder-id 1csHJugUeLUau4l4JrQ0CEsNRB30UslVS --drive-export-formats txt --max-age 2d --exclude "ASK_*" --max-depth 1 --timeout 120s >> "$LOG" 2>&1 || rc_all=1
 fi
 fi
+
+# === DRIVE_SYNC_AUTOCONV_GUARD_V1 (270101 · 기본 0 · 롤백: DRIVE_SYNC_AUTOCONV_GUARD_V1=0 / ENV=0) ===
+_drive_sync_autoconv_guard_v1() {
+  [ "${ENV:-1}" = "0" ] && return 0
+  [ "${DRIVE_SYNC_AUTOCONV_GUARD_V1:-0}" = "0" ] && return 0
+  python3 - "$G_DST" "$C_DST" << 'PYAUTOCONV' >> "$LOG" 2>&1 || true
+import datetime, pathlib, sys
+EXTS = (".patch.txt", ".py.txt", ".json.txt", ".sh.txt", ".env.txt")
+hits = []
+for d in sys.argv[1:]:
+    p = pathlib.Path(d)
+    if not p.is_dir():
+        continue
+    for f in sorted(p.iterdir()):
+        if f.is_file() and f.name.lower().endswith(EXTS):
+            hits.append(str(f))
+ts = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+if hits:
+    for h in hits[:20]:
+        print("%s [AUTOCONV_GUARD] BLOCK_WARN google_doc_code_converted path=%s delete=0 move=0" % (ts, h))
+print("%s [AUTOCONV_GUARD] scanned_dirs=%d hits=%d fail_closed=warn_only delete=0 (rollback: DRIVE_SYNC_AUTOCONV_GUARD_V1=0)" % (ts, len(sys.argv[1:]), len(hits)))
+PYAUTOCONV
+}
+_drive_sync_autoconv_guard_v1 || true
+
+# === DRIVE_SYNC_CATCHUP_V1 (270101 · 기본 0 · 롤백: DRIVE_SYNC_CATCHUP_V1=0 / ENV=0) ===
+# 평상시 2분 고속 패스(--max-age 2d --max-depth 1)는 무접촉.
+# --full-catchup 수동 실행 또는 기존 2분 크론 내 하루 1회 자기제한(state json)으로 2일 초과·하위폴더 복사·보고만 수행(이동·삭제 0).
+_drive_sync_catchup_v1() {
+  [ "${ENV:-1}" = "0" ] && return 0
+  [ "${DRIVE_SYNC_CATCHUP_V1:-0}" = "0" ] && return 0
+  local _arg="${1:-}" _mode="daily_auto" _state _min_s _due _rc_bin _failed=0 _found=0 _r1 _r2 _r3
+  _state="${DRIVE_SYNC_CATCHUP_STATE:-${HOME:-/home/fred9303}/.hermes/state/drive_sync_catchup_last.json}"
+  _min_s="${DRIVE_SYNC_CATCHUP_MIN_S:-86400}"
+  _rc_bin="${DRIVE_SYNC_RCLONE_BIN:-rclone}"
+  if [ "$_arg" = "--full-catchup" ]; then
+    _mode="manual"
+    _due="1"
+  else
+    [ "$_arg" = "--snap-only" ] && return 0
+    _due="$(python3 - "$_state" "$_min_s" << 'PYCATCHDUE' 2>/dev/null || echo 1
+import json, sys, time
+sp, min_s = sys.argv[1], int(sys.argv[2] or 86400)
+try:
+    d = json.load(open(sp, encoding="utf-8"))
+    age = time.time() - float(d.get("epoch", 0))
+    print("0" if 0 <= age < min_s else "1")
+except Exception:
+    print("1")
+PYCATCHDUE
+)"
+  fi
+  [ "$_due" = "1" ] || return 0
+  _r1="${ASTRA_REPLY:-}"
+  _r2="${ASTRA_DONE:-17uUgRoVDTH6qZkyiBIwV5LTOXxP0DT3g}"
+  _r3="${ASTRA_CODEX:-1csHJugUeLUau4l4JrQ0CEsNRB30UslVS}"
+  if [ -n "$_r1" ]; then
+    nice -n 15 "$_rc_bin" copy jiwoo: --drive-root-folder-id "$_r1" "$G_DST" --drive-export-formats txt --exclude "ASK_*" --ignore-existing --timeout 180s >> "$LOG" 2>&1 || _failed=$((_failed + 1))
+  else
+    nice -n 15 "$_rc_bin" copy gemini_box: "$G_DST" --drive-export-formats txt --exclude "ASK_*" --ignore-existing --timeout 180s >> "$LOG" 2>&1 || _failed=$((_failed + 1))
+  fi
+  nice -n 15 "$_rc_bin" copy jiwoo: "$G_DST" --drive-root-folder-id "$_r2" --drive-export-formats txt --exclude "ASK_*" --ignore-existing --timeout 180s >> "$LOG" 2>&1 || _failed=$((_failed + 1))
+  nice -n 15 "$_rc_bin" copy jiwoo: "$C_DST" --drive-root-folder-id "$_r3" --drive-export-formats txt --exclude "ASK_*" --ignore-existing --timeout 180s >> "$LOG" 2>&1 || _failed=$((_failed + 1))
+  _found="$(find "$G_DST" "$C_DST" -type f 2>/dev/null | wc -l | tr -d ' ')"
+  python3 - "$_state" "$_mode" "$_found" "$_failed" << 'PYCATCHSTATE' 2>/dev/null || true
+import datetime, json, os, pathlib, sys, time
+sp, mode, found, failed = pathlib.Path(sys.argv[1]), sys.argv[2], int(sys.argv[3] or 0), int(sys.argv[4] or 0)
+sp.parent.mkdir(parents=True, exist_ok=True)
+payload = {
+    "ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+    "epoch": int(time.time()),
+    "mode": mode,
+    "found_files": found,
+    "failed_roots": failed,
+    "delete": 0,
+    "move": 0,
+}
+tmp = sp.with_name(sp.name + ".tmp.%d" % os.getpid())
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(payload, f, ensure_ascii=False)
+    f.write("\n")
+    f.flush()
+    os.fsync(f.fileno())
+os.replace(tmp, sp)
+PYCATCHSTATE
+  echo "$(date -Is) [DRIVE_CATCHUP] mode=${_mode} found=${_found} failed=${_failed} delete=0 move=0 state=${_state} (rollback: DRIVE_SYNC_CATCHUP_V1=0)" >> "$LOG"
+}
+_drive_sync_catchup_v1 "${1:-}" || true
+
+# === STATE_WAKE_HARVEST_V1 (261231-782) — 새 .patch/.zip/.py 도착을 상태변화 훅으로 state_wake 에 넘긴다 ===
+# 수거 회차에서 함 3곳의 파일 목록 지문이 바뀐 경우에만 1회 신호(emit)를 보낸다.
+# 해시 대조·현황판·알림은 state_wake.py 의 harvest 표적이 한다(적용·이동·삭제·실행 0, 0토큰).
+# 끄기 1줄: STATE_WAKE_HARVEST_V1=0 → 이 블록만 no-op(기존 동작 100% 동일)
+_state_wake_harvest_hook() {
+  [ "${STATE_WAKE_HARVEST_V1:-1}" = "0" ] && return 0
+  local sig prev sp
+  sp="$HOME/.hermes/state/state_wake/harvest.sig"
+  sig=$(ls -la --time-style=+%s "$C_DST" "$G_DST" "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/총괄_함" 2>/dev/null \
+        | grep -Ei '\.(patch|zip|py)$' | md5sum | cut -d' ' -f1)
+  prev=""
+  [ -f "$sp" ] && prev=$(cat "$sp" 2>/dev/null || true)
+  [ -n "$sig" ] && [ "$sig" = "$prev" ] && return 0
+  mkdir -p "$(dirname "$sp")" 2>/dev/null || true
+  timeout 25 /usr/bin/python3 "$HOME/.hermes/scripts/state_wake.py" emit harvest --who drive_box \
+    >> "$LOG" 2>&1 || true
+  [ -n "$sig" ] && printf '%s' "$sig" > "$sp" 2>/dev/null || true
+  return 0
+}
+_state_wake_harvest_hook || true
 
 # === 1.5) 0토큰 ASK/REPLY 메타데이터 필터 (261227 ZERO_TOKEN_POLL_REPLACE_V1, =0 1초 롤백) ===
 # 본문 다운로드 0 · rclone lsjson 파일명 메타데이터만 대조 · 미처리 ASK 0건이면 무음 rc=0
@@ -539,6 +820,13 @@ def find_candidates(items):
         iid = str(it.get("ID") or "")
         if size == -1 and (low.endswith(".txt.txt") or low.endswith(".md.txt")):
             out.append({"id": iid, "name": name, "reason": "google_doc_text_converted"})
+            seen_ids.add(iid)
+        elif (
+            size == -1
+            and str(os.environ.get("DRIVE_SYNC_AUTOCONV_GUARD_V1", "0")).strip() != "0"
+            and low.endswith((".patch.txt", ".py.txt", ".json.txt", ".sh.txt", ".env.txt"))
+        ):
+            out.append({"id": iid, "name": name, "reason": "google_doc_code_converted"})
             seen_ids.add(iid)
     try:
         nas_files = sorted(NAS_DIR.iterdir()) if NAS_DIR.is_dir() else []
@@ -2267,6 +2555,9 @@ fi
 if [ "${CONVEYOR_TO_TICKET_V1:-1}" != "0" ] && [ -f "$HOME/.hermes/scripts/conveyor_to_ticket_bridge.py" ]; then
   python3 "$HOME/.hermes/scripts/conveyor_to_ticket_bridge.py" --max-per-run 5 >> "$LOG" 2>&1 || true
 fi
+if [ "${ASTRA_ORDER_TICKET_V1:-1}" != "0" ] && [ -f "$HOME/.hermes/scripts/astra_order_ticket_bridge.py" ]; then
+  python3 "$HOME/.hermes/scripts/astra_order_ticket_bridge.py" >> "$LOG" 2>&1 || true
+fi
 
 
 # ===== ④ 완료·취소 자동 무삭제 이동 =====
@@ -3087,7 +3378,8 @@ if STATE_P.exists():
         prev_sha8 = ""
 
 if sha8 == prev_sha8:
-    print(json.dumps({"action": "skip_unchanged", "sha8": sha8, "pending_count": len(pending), "board_alert": board_alert}, ensure_ascii=False))
+    if board_alert or os.getenv("ENV") == "0" or os.getenv("DRIVE_LOG_ROTATE_V1", "1") == "0" or os.getenv("DRIVE_SYNC_LOG_DEDUP_V1", "1") == "0":
+        print(json.dumps({"action": "skip_unchanged", "sha8": sha8, "pending_count": len(pending), "board_alert": board_alert}, ensure_ascii=False))
     raise SystemExit(0)
 
 payload = {
@@ -3150,13 +3442,13 @@ except Exception:
 replies_low = [n.lower() for n in names if n.upper().startswith("REPLY_")]
 def is_replied(name):
     stem = re.sub(r"\.[^.]+$", "", name)
-    key = re.sub(r"^(ASK|ORDER)_CODEX_", "", stem, flags=re.I)
+    key = re.sub(r"^(ASK|ORDER)_(?:CODEX|ASTRA|SOL)_", "", stem, flags=re.I)
     key = re.sub(r"_20\d{6}$", "", key).lower()
     if len(key) < 4:
         return False
     return any(key in rn for rn in replies_low)
 
-pending_codex = [n for n in names if re.match(r"^(ORDER_CODEX_|ASK_CODEX_)", n) and not is_replied(n)]
+pending_codex = [n for n in names if re.match(r"^(ORDER_(?:CODEX|ASTRA|SOL)_|ASK_(?:CODEX|ASTRA|SOL)_)", n) and not is_replied(n)]
 codepack_ready = [n for n in names if n.upper().startswith("CODEPACK_") and n.lower().endswith((".txt", ".md", ".zip"))]
 
 # Share board_alert state from Gemini signal state (avoid duplicate parsing!)
@@ -3187,7 +3479,8 @@ if STATE_P.exists():
         prev_sha8 = ""
 
 if sha8 == prev_sha8:
-    print(json.dumps({"action": "skip_unchanged", "sha8": sha8, "pending_count": len(pending_codex), "codepack_count": len(codepack_ready)}, ensure_ascii=False))
+    if board_alert or os.getenv("ENV") == "0" or os.getenv("DRIVE_LOG_ROTATE_V1", "1") == "0" or os.getenv("DRIVE_SYNC_LOG_DEDUP_V1", "1") == "0":
+        print(json.dumps({"action": "skip_unchanged", "sha8": sha8, "pending_count": len(pending_codex), "codepack_count": len(codepack_ready)}, ensure_ascii=False))
     raise SystemExit(0)
 
 payload = {
@@ -3503,6 +3796,9 @@ fi
 #   paths_canon.json 정본 ID 기준 · rclone lsjson 메타데이터만(본문 0) · 페이지 끝까지 · 중복이면 state/drive_dup_scan.json + 증거 md + #총괄 알림
 #   실측 1회 15초 → 1시간에 1번만 돈다(state ts 간격 제한, DRIVE_DUP_SCAN_MIN_S 로 조정)
 if [ "${DRIVE_DUP_SCAN_V1:-1}" = "1" ] && [ "${1:-}" != "--snap-only" ] && [ "${ENV:-1}" != "0" ]; then
+if [ "${DRIVE_SYNC_MODULAR_V1:-0}" != "0" ] && [ -f "${DRIVE_SYNC_DUP_HELPER:-/home/fred9303/.hermes/scripts/zr_modules/drive_sync_dup_helper.py}" ]; then
+  python3 "${DRIVE_SYNC_DUP_HELPER:-/home/fred9303/.hermes/scripts/zr_modules/drive_sync_dup_helper.py}" >> "$LOG" 2>&1 || true
+else
 python3 - << 'PYDRIVEDUPSCAN' >> "$LOG" 2>&1 || true
 import json, os, sys, time
 sys.path.insert(0, "/home/fred9303/.hermes/scripts")
@@ -3525,6 +3821,7 @@ try:
 except Exception as _e:
     print("DRIVE_DUP_SCAN_SKIP %s %s" % (type(_e).__name__, str(_e)[:120]))
 PYDRIVEDUPSCAN
+fi
 fi
 
 # === 11) UI_MIRROR_SYNC_V1 — 앱코어 UI·프리모 정본 Drive 0원 미러 (261230 · 롤백: UI_MIRROR_SYNC_V1=0) ===
@@ -3829,7 +4126,8 @@ def main():
     stage_ok = manifest_p.is_file() and readme_p.is_file()
 
     if fp == state.get("fingerprint") and stage_ok:
-        _log("skip_unchanged files=%d bytes=%d sha=%s" % (len(entries), total_bytes, fp[:12]))
+        if os.getenv("ENV") == "0" or os.getenv("DRIVE_LOG_ROTATE_V1", "1") == "0" or os.getenv("DRIVE_SYNC_LOG_DEDUP_V1", "1") == "0":
+            _log("skip_unchanged files=%d bytes=%d sha=%s" % (len(entries), total_bytes, fp[:12]))
         return 0
 
     if len(entries) < MIN_FILES or total_bytes < MIN_BYTES:
@@ -4254,4 +4552,6 @@ _drive_box_4state_v1 || true
 # === BOX_4STATE_V1 END ===
 
 echo "$(date -Is) sync_done rc=$rc_all" >> "$LOG"
+_drive_sync_log_dedup_v1 || true
+_drive_sync_log_rotate_v1 || true
 exit "$rc_all"

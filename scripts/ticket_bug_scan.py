@@ -20,9 +20,6 @@ except Exception:
     def _atomic_write_text(path, text, encoding="utf-8", **kw):
         with open(path, "w", encoding=encoding) as _f:
             _f.write(text)
-    def _atomic_write_bytes(path, data, **kw):
-        with open(path, "wb") as _f:
-            _f.write(data)
 import collections
 import datetime
 import json
@@ -33,6 +30,15 @@ import shutil
 import sqlite3
 import sys
 import time
+
+def _honest_ok(counts) -> bool:
+    # 261231-786 체크2: 적발 있는데 ok=True 거짓통과 금지. counts 합계 0일 때만 ok.
+    # 롤백 TICKET_BUG_SCAN_HONEST_V1=0 (구 ok=True 상시).
+    if os.getenv('TICKET_BUG_SCAN_HONEST_V1', '1') == '0':
+        return True
+    if not isinstance(counts, dict):
+        return False
+    return sum(v for v in counts.values() if isinstance(v, int)) == 0
 
 # Shared queue_board parse_resume semantics: date-only => local midnight,
 # offset-bearing ISO => server-local naive, invalid => None (fail closed).
@@ -192,6 +198,23 @@ def _is_placeholder_target_token(cand: str) -> bool:
 def _is_nonwrite(fm) -> bool:
     """261230-240: 조사 전용(nonwrite: true) 티켓은 대상 파일 공란이 정상이라 공란 집계에서 뺀다."""
     return str((fm or {}).get("nonwrite") or "").strip().strip("\"'").lower() in ("true", "1", "yes", "y")
+
+
+def _no_target_ready_demote(fm) -> bool:
+    """261230-240: 대상 파일·nonwrite 둘 다 없는 대기 티켓은 ready=true 일 수 없다.
+
+    발행 입구(qb_add 승인 경로)가 대상 없이 ready=true 로 연 건을 apply 스캔이
+    ready=false 로 바로잡는다. 좋은 입력(대상 있음·nonwrite·이미 ready=false)은
+    건드리지 않는다. 롤백 NO_TARGET_READY_DEMOTE_V1=0.
+    """
+    if os.environ.get("NO_TARGET_READY_DEMOTE_V1", "1").strip() == "0":
+        return False
+    tf = (fm.get("target_file") or fm.get("files") or "").strip()
+    if tf and tf.lower() not in ("none", "없음", "-", "n/a"):
+        return False
+    if _is_nonwrite(fm):
+        return False
+    return str(fm.get("ready") or "").strip().lower() != "false"
 
 
 def _extract_body_target_file(body: str) -> str:
@@ -539,7 +562,7 @@ def _scan_custom_dir(target_dir: str, apply: bool = False, snapshot: dict = None
             print(f"[ticket_bug_scan] mirror_drift warn: {e}", file=sys.stderr)
 
     elapsed_ms = int((time.monotonic() - t0) * 1000)
-    return {
+    _res = {
         "ok": True,
         "dir": str(tp),
         "apply": apply,
@@ -560,6 +583,8 @@ def _scan_custom_dir(target_dir: str, apply: bool = False, snapshot: dict = None
             "kept_active": kept_items[:15],
         },
     }
+    _res["ok"] = _honest_ok(_res.get("counts"))
+    return _res
 
 
 def _six_pack_fill_values(fm, body, missing):
@@ -1040,6 +1065,20 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                             tf_val = body_tf
                     else:
                         files_meta_missing_no_body.append(rel)
+                        # 261230-240: 대상·nonwrite 없는 ready=true 는 거짓 준비 표시.
+                        # apply 때 ready=false + 해제조건 사유로 바로잡아 선점 불가
+                        # 상태를 정본에 정직하게 남긴다(삭제·게이트 완화 없음).
+                        if apply and tid and title and _no_target_ready_demote(fm):
+                            new_txt = _set_fm_field(txt, "ready", "false")
+                            if not str(fm.get("blocked_reason") or "").strip():
+                                new_txt = _set_fm_field(
+                                    new_txt, "blocked_reason",
+                                    "대상 파일 미지정(R-05): target_file/files 실재 파일 지정 또는 조사 전용 nonwrite:true 후 ready=true")
+                            _atomic_write_text(p, new_txt)
+                            txt = new_txt
+                            fm, _, body = _parse_fm(txt)
+                            _db_mirror(rel, fm, "대기")
+                            applied["demoted_no_target_ready"] = applied.get("demoted_no_target_ready", 0) + 1
 
                 # 2026-12-27 keyring_2 (제안 896 승인): 회수 뒤 SIX_PACK_MISSING 로 재선점이 막히는 것 —
                 # 여섯 칸 중 티켓에 이미 있는 사실로 채울 수 있는 칸만 자동 보충한다(게이트 면제 아님).
@@ -1095,7 +1134,9 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                 is_ready_false = fm.get("ready", "").strip().lower() == "false"
                 if is_ready_false:
                     wait_ready_false += 1
-                if not is_ready_false and not _has_bad_fm_prefix(txt) and not is_rll and not is_same_file:
+                _tf_now = (fm.get("target_file") or fm.get("files") or "").strip()
+                _no_target = (not _tf_now or _tf_now.lower() in ("none", "없음", "-", "n/a")) and not _is_nonwrite(fm)
+                if not is_ready_false and not _has_bad_fm_prefix(txt) and not is_rll and not is_same_file and not _no_target:
                     wait_claimable += 1
 
             active_items.append({
@@ -1208,7 +1249,7 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
         handoff_missing = _scan_handoff_missing(QROOT)
 
     elapsed_ms = int((time.monotonic() - t0) * 1000)
-    return {
+    _res = {
         **_nas_extra,
         "ok": True,
         "apply": apply,
@@ -1279,6 +1320,8 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
             "handoff_missing_file": handoff_missing[:10],
         },
     }
+    _res["ok"] = _honest_ok(_res.get("counts"))
+    return _res
 
 
 def _default_rule_groups() -> list[dict]:
@@ -1511,6 +1554,11 @@ def canary_selftest() -> dict:
         assert _extract_body_target_file("## 진행 기록\n- x\n\n## 작업팩\n- 대상 파일: ~/.hermes/scripts/tail_pack.py\n") == "~/.hermes/scripts/tail_pack.py"
         assert _extract_body_target_file("## 진행 기록\n- x\n\n## 작업팩\n- 대상 파일: 티켓 머리말에서 하나만 지정\n") == ""
         assert _is_nonwrite({"nonwrite": "true"}) and not _is_nonwrite({"nonwrite": "false"})
+        # 261230-240: 대상 없는 ready=true 만 강등, 좋은 입력 3종은 통과
+        assert _no_target_ready_demote({"ready": "true"})
+        assert not _no_target_ready_demote({"ready": "true", "target_file": "x.py"})
+        assert not _no_target_ready_demote({"ready": "true", "nonwrite": "true"})
+        assert not _no_target_ready_demote({"ready": "false"})
         blocked_fm, _, _ = _parse_fm(blocked_txt)
         assert blocked_fm.get("target_file") in ip_targets
         # 261230-244: 아카이브 오인 방지 — 나쁜 입력(아카이브 문서)은 제외,

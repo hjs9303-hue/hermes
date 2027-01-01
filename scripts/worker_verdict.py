@@ -36,15 +36,8 @@ QUEUE_ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 EVENTS_PATH = Path("/home/fred9303/.hermes/state/events.jsonl")
 
 
-def _resolve_events_path():
-    """261224 AI협업 점검: 10:50 로컬 경로 전환 뒤 state/events.jsonl 이 0바이트라
-    '알림 기록' 활동 근거가 사라졌다. 로컬에 내용이 있으면 로컬, 없으면 SSOT(NAS)로 돌린다."""
-    loc = Path("/home/fred9303/.hermes/state/events.jsonl")
-    try:
-        if loc.exists() and loc.stat().st_size > 0:
-            return loc
-    except OSError:
-        pass
+def _ssot_events_path():
+    """events 정본 경로(system_ssot.json events_file, 없으면 NAS 기본)."""
     try:
         import json as _j
         _cand = HERMES / "config/system_ssot.json"
@@ -57,6 +50,19 @@ def _resolve_events_path():
         pass
     return Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
 
+
+def _resolve_events_path():
+    """261224 AI협업 점검: 10:50 로컬 경로 전환 뒤 state/events.jsonl 이 0바이트라
+    '알림 기록' 활동 근거가 사라졌다. 로컬에 내용이 있으면 로컬, 없으면 SSOT(NAS)로 돌린다.
+    270101 pickle_4: 로컬 파일은 gemini_worker_2 만 쓰는 부분 사본이라(10:51에 멈춤)
+    그것만 읽으면 다른 일꾼의 알림 기록이 사라진다 → 실제 읽기는 _wv_events_paths 가 둘을 합친다."""
+    loc = Path("/home/fred9303/.hermes/state/events.jsonl")
+    try:
+        if loc.exists() and loc.stat().st_size > 0:
+            return loc
+    except OSError:
+        pass
+    return _ssot_events_path()
 
 EVENTS_PATH = _resolve_events_path()
 KST = timezone(timedelta(hours=9))
@@ -138,29 +144,61 @@ def _wv_json_file(path):
         return None
 
 
-def _wv_events_last_map():
-    """events.jsonl 끝 600KB에서 일꾼별 마지막 유효 알림 시각 맵을 한 번만 만든다."""
+_LOCAL_EVENTS_DEFAULT = Path("/home/fred9303/.hermes/state/events.jsonl")
+
+
+def _wv_events_paths():
+    """270101 pickle_4 WV_EVENTS_BOTH_V1: 기본 로컬 경로일 때만 SSOT(NAS)를 함께 읽는다.
+    실측: ~/.hermes/state/events.jsonl(487KB)은 gemini_auto* 만 쓴 사본이고 10:51에 멈춰
+    NAS SSOT(763KB, 11:30)의 다른 일꾼 알림을 못 봤다 → last_activity null·circuit_skip.
+    selftest 는 EVENTS_PATH 를 임시 파일로 바꾸므로 합치지 않는다. 롤백: WV_EVENTS_BOTH_V1=0"""
+    out = [Path(EVENTS_PATH)]
+    if os.environ.get("WV_EVENTS_BOTH_V1", "1").strip() == "0":
+        return out
     try:
-        st = EVENTS_PATH.stat()
-        sig = (st.st_mtime_ns, st.st_size)
-    except OSError:
+        if Path(EVENTS_PATH).resolve() != _LOCAL_EVENTS_DEFAULT.resolve():
+            return out
+        s = _ssot_events_path()
+        if s.exists() and str(s.resolve()) != str(Path(EVENTS_PATH).resolve()):
+            out.append(s)
+    except Exception:
+        pass
+    return out
+
+
+def _wv_events_last_map():
+    """events.jsonl 끝 600KB에서 일꾼별 마지막 유효 알림 시각 맵을 한 번만 만든다.
+    270101: 로컬 사본과 SSOT 를 모두 읽어 일꾼별 더 최신 시각을 쓴다(부분 사본이 SSOT 를 가리지 않게)."""
+    paths = _wv_events_paths()
+    sig = []
+    for p in paths:
+        try:
+            st = p.stat()
+            sig.append((str(p), st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig.append((str(p), None, None))
+    sig = tuple(sig)
+    if not any(x[1] is not None for x in sig):
         return {}
     if _WV_EVENTS_CACHE["sig"] == sig and _WV_EVENTS_CACHE["map"] is not None:
         return _WV_EVENTS_CACHE["map"]
     m = {}
-    try:
-        with EVENTS_PATH.open("rb") as f:
-            f.seek(0, 2)
-            size = f.tell()
-            f.seek(max(0, size - 600_000))
-            tail = f.read().decode("utf-8", "replace").splitlines()
+    for p in paths:
+        try:
+            with p.open("rb") as f:
+                f.seek(0, 2)
+                size = f.tell()
+                f.seek(max(0, size - 600_000))
+                tail = f.read().decode("utf-8", "replace").splitlines()
+        except OSError:
+            continue
         for line in reversed(tail):
             try:
                 ev = json.loads(line)
             except Exception:
                 continue
             src = ev.get("source")
-            if not src or src in m:
+            if not src:
                 continue
             # 선점·착수 알림은 자동화가 찍는 것이라 본인 진행으로 세지 않는다
             # (휴먼인 제미나이가 타이머로 다시 선점해 '일하는 중'이 되던 고리 차단).
@@ -169,9 +207,12 @@ def _wv_events_last_map():
                 continue
             if str(ev.get("status") or "").lower() in ("queued", "notice", "alert"):
                 continue
-            m[src] = parse_ts(ev.get("ts"))
-    except Exception:
-        m = {}
+            ts = parse_ts(ev.get("ts"))
+            if ts is None:
+                continue
+            prev = m.get(src)
+            if prev is None or ts > prev:
+                m[src] = ts
     _WV_EVENTS_CACHE["sig"] = sig
     _WV_EVENTS_CACHE["map"] = m
     return m
@@ -441,7 +482,25 @@ def limit_locked(worker: str, ref: datetime | None = None) -> dict:
         except Exception:
             pass
         # 기한이 지났으면 기록을 푼다(프로브 불필요 — 기한이 해제 조건).
+        # 270101-KR1: 기한 만료 = 해제(아래로 흘러 낡은 상태 파일 문구로 4시간씩 재잠금되던 것 차단).
         _drop_lock_record(worker)
+        _rst_exp = parse_ts(st.get("reset_at"))
+        if _rst_exp is None or _rst_exp <= ref:
+            # 270101-KR1: 만료 해제를 상태 파일에도 남겨 다음 호출이 곧바로 재잠금하지 않게 한다.
+            try:
+                _st2 = dict(st)
+                _st2["limit_cleared_at"] = ref.replace(microsecond=0).isoformat()
+                _st2["note"] = "한도 잠금 기한 만료(리셋 경과) — 자동 해제"
+                _tmp2 = (STATUS_DIR / (worker + ".json")).with_suffix(".tmp")
+                _tmp2.write_text(json.dumps(_st2, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(_tmp2, STATUS_DIR / (worker + ".json"))
+                try:
+                    _wv_batch_forget(STATUS_DIR / (worker + ".json"))
+                except Exception:
+                    pass
+            except Exception:
+                pass
+            return {"locked": False, "why": "잠금 기한 만료 — 해제 예정 시각 경과"}
     if not _limit_status(st):
         return {"locked": False, "why": "한도 상태 아님"}
     if str(st.get("limit_probe_ok") or "").strip().lower() in ("1", "true", "yes"):

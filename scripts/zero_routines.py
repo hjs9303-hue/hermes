@@ -177,6 +177,7 @@ ROUTINES = [
     _ALL_FNS['r89_hold_auto_heal'],
     _ALL_FNS['r90_weekly_bottleneck'],
     _ALL_FNS['r91_bak_tmp_sweep'],
+    _ALL_FNS['r93_empty_zero_sweep'],
 ]
 # === 261228 ZR_HOG_ALERT_V1 / ZR_HOG_QUARANTINE_V1: 무토큰 루틴 예산 독식(30%+) 1줄 경보 + 2회차 자동 격리 ===
 #   - 한 회차에서 루틴 1개가 벽시계 예산(budget_s, 기본 240s)의 30% 이상(예: 72s+)을 쓰면
@@ -443,7 +444,7 @@ _ZR_CADENCE_GROUPS = (
                          "r84_token_spike_guard", "r85_503_model_quarantine_sync",
                          "r05_archive_candidates", "r91_bak_tmp_sweep", "r86_bak_bloat_gc",
                          "r46_bak_bloat_trim", "r49_dashboard_bak_trim", "r50_tmp_script_hygiene",
-                         "r39_dialog_watch")),
+                         "r39_dialog_watch", "r93_empty_zero_sweep")),
     (3600, 14400, "scripts", ("r28_research_map_index", "r43_skill_hash_diff",
                               "r77_skill_doc_size", "r82_script_sprawl_gate")),
     (1800, 7200, "queue", ("r02_hold_unblock", "r45_parent_auto_close", "r89_hold_auto_heal",

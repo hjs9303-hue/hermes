@@ -124,8 +124,8 @@ def main():
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    except OSError:
-        pass
+    except OSError as _e:
+        print(f"[silent-io] backup_gate log write failed: {_e}", file=sys.stderr)
 
     if a.json:
         print(json.dumps(entry, ensure_ascii=False, indent=2))

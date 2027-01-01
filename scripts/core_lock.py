@@ -25,11 +25,19 @@
   261231 CORE_LOCK_EXPECT_SHA_V1(=0 롤백): unlock/relock 에 --expect-sha <sha256>(8~64자 hex 접두 가능) 를 주면
   상태 전이(chmod) 직전에 파일 내용 SHA-256 을 원자 비교해 다르면 fail-closed 거부한다(안 주면 예전과 100% 동일).
   core_lock.py expect-sha-selftest      # --expect-sha 원자 SHA 가드 단위시험(임시 파일만)
+  270101 COLLAB3(새 스위치 0 · 롤백 CORE_LOCK_TOKEN_GUARD_V1=0): 만료된 작업권 fencing 보강 —
+  lease 가 만료(stale)된 옛 작업권(토큰/세대 일치 또는 소유자 이름)으로는 unlock 을 LEASE_EXPIRED 로 거부한다.
+  epoch 만 있고 토큰 없는 티켓은 --epoch 제시가 필수(EPOCH_MISMATCH). 새 일꾼은 만료 파일을 그대로 가져갈 수 있다.
+  core_lock.py lease-fence-selftest     # 만료 작업권 쓰기 차단 단위시험(임시 파일만)
+  270101 IMPACT_HINT(롤백 CORE_LOCK_IMPACT_HINT_V1=0): unlock 반환 JSON 에 impact_hint 추가 —
+  이 파일을 import/의존하는 다른 파일(kg.db hive_deps 역참조) 최대 5개·총 개수를 읽기 전용·비차단으로 보여준다.
 
 기록: ~/.hermes/state/core_lock_log.jsonl (한 줄 = 한 사건)
 기준선: ~/.hermes/protected_core_hashes.json (잠금 대상 목록 겸 해시)
 """
 import argparse
+import functools
+import threading
 import contextlib
 import fcntl
 import re
@@ -231,6 +239,137 @@ def expect_sha_selftest():
                 else:
                     os.environ[k] = v
             LOG, RESERVATIONS, RESERVATIONS_LOG, BASELINE, BACKUP_DIR = old
+    res["ok"] = all(c["ok"] for c in res["checks"])
+    res["passed"] = sum(1 for c in res["checks"] if c["ok"])
+    res["total"] = len(res["checks"])
+    return res
+
+
+def lease_fence_selftest():
+    """270101 COLLAB3: 만료된 작업권 fencing 단위시험 — 임시 파일만 쓰고 실제 로그·점유·기준선은 건드리지 않는다."""
+    import tempfile
+    global QUEUE_ROOT, LOG, RESERVATIONS, RESERVATIONS_LOG, BASELINE, BACKUP_DIR
+    res = {"ok": False, "checks": []}
+
+    def chk(name, cond):
+        res["checks"].append({"name": name, "ok": bool(cond)})
+        return bool(cond)
+
+    envs = ("CORE_LOCK_TOKEN_GUARD_V1", "CORE_LOCK_WC3_HOOK_V1", "CORE_LOCK_NAME_WARN_V1",
+            "CORE_LOCK_RW_SPLIT_V1", "CORE_LOCK_STALE_RELEASE_V1", "CORE_LOCK_EXPECT_SHA_V1")
+    old_env = {k: os.environ.get(k) for k in envs}
+    old = (QUEUE_ROOT, LOG, RESERVATIONS, RESERVATIONS_LOG, BASELINE, BACKUP_DIR)
+    with tempfile.TemporaryDirectory(prefix="clck_fence_") as td:
+        try:
+            for k in envs:
+                os.environ.pop(k, None)
+            os.environ["CORE_LOCK_WC3_HOOK_V1"] = "0"
+            os.environ["CORE_LOCK_NAME_WARN_V1"] = "0"
+            QUEUE_ROOT = Path(td) / "queue"
+            LOG = Path(td) / "log.jsonl"
+            RESERVATIONS = Path(td) / "reservations.json"
+            RESERVATIONS_LOG = Path(td) / "reservations_log.jsonl"
+            BASELINE = Path(td) / "baseline.json"
+            BACKUP_DIR = Path(td) / "backups"
+            f = Path(td) / "fence_target.py"
+            f.write_text("x = 1\n", encoding="utf-8")
+            os.chmod(f, LOCKED_MODE)
+            tgt = os.path.realpath(str(f))
+            tok = "gemini_auto:100:abcdef123456"
+            cur = now()
+            old_ts = time.time() - 7200
+
+            def _until(mins):
+                return (cur + datetime.timedelta(minutes=mins)).isoformat(timespec="seconds")
+
+            def _write_ticket(who, luntil, token="", epoch="", mtime=None):
+                tdir = QUEUE_ROOT / "진행중" / who
+                tdir.mkdir(parents=True, exist_ok=True)
+                t = tdir / "fence_test_ticket.md"
+                lines = ["id: T-FENCE-1", "title: fence selftest", "files: " + tgt,
+                         "claimed_by: " + who, "leased_by: " + who, "lease_until: " + luntil]
+                if token:
+                    lines.append("lease_token: " + token)
+                if epoch != "":
+                    lines.append("lease_epoch: " + str(epoch))
+                t.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                if mtime is not None:
+                    os.utime(t, (mtime, mtime))
+                return t
+
+            # 1) 정상 — 살아 있는 epoch·토큰 일치로 unlock 통과, relock 444 복귀
+            _write_ticket("gemini_auto", _until(60), token=tok, epoch=2)
+            u_ok = unlock(str(f), "gemini_auto", "fence active ok", 5, lease_token=tok, epoch=2)
+            chk("active_unlock_pass", u_ok.get("ok") is True and is_write_open(f))
+            r_ok = relock(str(f), "gemini_auto", "fence active ok relock")
+            chk("active_relock_pass", r_ok.get("ok") is True and not is_write_open(f))
+            # 토큰만 제시(하위호환) — 현재 토큰이면 epoch 미제시도 통과
+            u_tok_only = unlock(str(f), "gemini_auto", "fence token only backcompat", 5, lease_token=tok)
+            chk("token_only_backcompat_pass", u_tok_only.get("ok") is True)
+            r_tok_only = relock(str(f), "gemini_auto", "fence token only relock")
+            chk("token_only_relock_pass", r_tok_only.get("ok") is True and not is_write_open(f))
+
+            # 2) CAS(기대 SHA) 불일치 — 상태 무변경 거관
+            u_cas = unlock(str(f), "gemini_auto", "fence cas mismatch", 5, lease_token=tok, epoch=2,
+                           expect_sha="0" * 64)
+            chk("cas_mismatch_reject",
+                u_cas.get("ok") is False and u_cas.get("code") == "EXPECT_SHA_MISMATCH"
+                and u_cas.get("state_changed") is False and not is_write_open(f))
+
+            # 3) 토큰 불일치 — 상태 무변경 거부
+            u_badtok = unlock(str(f), "gemini_auto", "fence bad token", 5,
+                              lease_token="gemini_auto:100:000000000000", epoch=2)
+            chk("token_mismatch_reject",
+                u_badtok.get("ok") is False and u_badtok.get("code") == "TOKEN_MISMATCH"
+                and u_badtok.get("state_changed") is False and not is_write_open(f))
+            # 4) 세대(epoch) 불일치 — 옛 epoch 제시 거부
+            u_badep = unlock(str(f), "gemini_auto", "fence stale epoch", 5, lease_token=tok, epoch=1)
+            chk("epoch_mismatch_reject",
+                u_badep.get("ok") is False and u_badep.get("code") == "EPOCH_MISMATCH"
+                and u_badep.get("state_changed") is False and not is_write_open(f))
+
+            # 5) 만료(stale) 작업권 fencing — 옛 주인의 늦은 쓰기 거부, 새 일꾼은 가져갈 수 있음
+            _write_ticket("gemini_auto", (cur - datetime.timedelta(minutes=45)).isoformat(timespec="seconds"),
+                          token=tok, epoch=2, mtime=old_ts)
+            u_exptok = unlock(str(f), "gemini_auto", "fence expired token", 5, lease_token=tok, epoch=2)
+            chk("expired_token_reject",
+                u_exptok.get("ok") is False and u_exptok.get("code") == "LEASE_EXPIRED"
+                and u_exptok.get("state_changed") is False and not is_write_open(f))
+            u_exp_owner = unlock(str(f), "gemini_auto", "fence expired owner no token", 5)
+            chk("expired_owner_nontoken_reject",
+                u_exp_owner.get("ok") is False and u_exp_owner.get("code") == "LEASE_EXPIRED"
+                and not is_write_open(f))
+            u_new = unlock(str(f), "pickle_4", "fence expired taken by new worker", 5)
+            chk("expired_new_worker_pass", u_new.get("ok") is True and is_write_open(f))
+            r_new = relock(str(f), "pickle_4", "fence expired new worker relock")
+            chk("expired_new_worker_relock", r_new.get("ok") is True and not is_write_open(f))
+
+            # 6) epoch 만 있고 토큰 없는 티켓 — epoch 제시 필수, 일치하면 통과
+            _write_ticket("gemini_auto", _until(60), epoch=5)
+            u_ep_miss = unlock(str(f), "gemini_auto", "fence epoch only missing", 5)
+            chk("epoch_only_missing_reject",
+                u_ep_miss.get("ok") is False and u_ep_miss.get("code") == "EPOCH_MISMATCH"
+                and not is_write_open(f))
+            u_ep_ok = unlock(str(f), "gemini_auto", "fence epoch only match", 5, epoch=5)
+            chk("epoch_only_match_pass", u_ep_ok.get("ok") is True and is_write_open(f))
+            r_ep_ok = relock(str(f), "gemini_auto", "fence epoch only relock")
+            chk("epoch_only_relock_pass", r_ep_ok.get("ok") is True and not is_write_open(f))
+
+            # 7) 롤백 CORE_LOCK_TOKEN_GUARD_V1=0 — 예전처럼 통과
+            os.environ["CORE_LOCK_TOKEN_GUARD_V1"] = "0"
+            _write_ticket("gemini_auto", (cur - datetime.timedelta(minutes=45)).isoformat(timespec="seconds"),
+                          token=tok, epoch=2, mtime=old_ts)
+            u_rb = unlock(str(f), "gemini_auto", "fence rollback expired", 5, lease_token=tok, epoch=2)
+            chk("rollback_expired_pass", u_rb.get("ok") is True)
+            r_rb = relock(str(f), "gemini_auto", "fence rollback relock")
+            chk("rollback_relock_pass", r_rb.get("ok") is True and not is_write_open(f))
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            QUEUE_ROOT, LOG, RESERVATIONS, RESERVATIONS_LOG, BASELINE, BACKUP_DIR = old
     res["ok"] = all(c["ok"] for c in res["checks"])
     res["passed"] = sum(1 for c in res["checks"] if c["ok"])
     res["total"] = len(res["checks"])
@@ -645,6 +784,95 @@ def wait_or_yield(path, who="", tries=WAIT_OR_YIELD_TRIES, interval=WAIT_OR_YIEL
     return out
 
 
+_session = threading.local()
+
+
+def _strict_write(fn):
+    @functools.wraps(fn)
+    def call(*args, **kwargs):
+        if (os.getenv("ASTRA_CROSS_PICKLE") == "1" and os.getenv("ENV") != "0"
+                and not getattr(_session, "check", None)):
+            return {"ok": False, "error": "use apply_once"}
+        return fn(*args, **kwargs)
+    return call
+
+
+def apply_once(path, image, *, req_id, base, who, lease_token, epoch, official_commit):
+    """image는 승인된 단일 대상의 최종 bytes. 실패 시 예외 또는 ok=False."""
+    import tempfile
+    import cloud_envelope_receipt as receipts
+    p = Path(path).resolve(strict=True)
+    if (not receipts.consensus_on() or not rw_split_enabled() or not expect_sha_enabled()
+            or not isinstance(image, bytes) or not re.fullmatch(r"pickle_[1-9][0-9]*", who)
+            or not lease_token or not str(epoch).isdigit() or int(epoch) < 1
+            or getattr(_session, "check", None)):
+        raise ValueError("invalid session")
+    if p.suffix == ".py":
+        compile(image, str(p), "exec")
+    post = hashlib.sha256(image).hexdigest()
+    meta = dict(req_id=req_id, base=base, target=str(p), payload_sha=post, who=who,
+                generation=str(epoch), official_commit=official_commit)
+
+    def owner():
+        proof, = _holder_lease_proofs(p)
+        until = _iso_dt_local(proof["lease_until"])
+        if (proof["claimed_by"] != who or proof["leased_by"] not in ("", who)
+                or proof["lease_token"] != lease_token or proof["lease_epoch"] != str(epoch)
+                or not until or until <= now()):
+            raise ValueError("lease drift")
+
+    def check(resume):
+        owner()
+        if (p.stat().st_nlink != 1 or sha(p) not in ((base, post) if resume else (base,))
+                or is_write_open(p) or (not resume and _norm(p) in open_records())
+                or _relock_conflict(p, who)):
+            raise ValueError("target conflict")
+
+    def install():
+        _session.check = owner
+        try:
+            current = sha(p)
+            if current not in (base, post):
+                raise ValueError("target drift")
+            if current == base:
+                with tempfile.NamedTemporaryFile(dir=p.parent, delete=False) as tmp:
+                    tmp.write(image)
+                    os.fchmod(tmp.fileno(), _mode_keep_exec(p, LOCKED_MODE))
+                    os.fsync(tmp.fileno())
+                try:
+                    result = unlock(p, who, req_id, DEFAULT_MINUTES, lease_token=lease_token,
+                                    epoch=epoch, expect_sha=base)
+                    if not result["ok"]:
+                        raise ValueError(result)
+                    with os.fdopen(os.open(p, os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
+                        if sha(tmp.name) != post:
+                            raise ValueError("image drift")
+                        owner()
+                        rr = _active_reservation(_load_reservations()["reservations"], _norm(p))
+                        st = os.fstat(f.fileno())
+                        if (hashlib.sha256(f.read()).hexdigest() != base
+                                or rr != result["state_reservation"] or st.st_mode & 0o222
+                                or st.st_nlink != 1 or not os.path.samestat(st, os.lstat(p))):
+                            raise ValueError("reservation or inode drift")
+                        os.replace(tmp.name, p)
+                finally:
+                    Path(tmp.name).unlink(missing_ok=True)
+            directory = os.open(p.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+            owner()
+            result = relock(p, who, req_id, expect_sha=post)
+            if not result["ok"] or sha(p) != post or is_write_open(p):
+                raise ValueError(result)
+        finally:
+            del _session.check
+
+    return receipts.patch_once(meta, check, install)
+
+
+@_strict_write
 def reserve_write(path, who, why, minutes=DEFAULT_MINUTES, contract_keys=None, warn_name=True):
     """쓰기 점유(state_reservation) 획득. 다른 일꾼의 활성 점유·활성 해제와 충돌하면 상태 무변경으로 거부."""
     if not rw_split_enabled():
@@ -696,6 +924,7 @@ def reserve_write(path, who, why, minutes=DEFAULT_MINUTES, contract_keys=None, w
         return _out
 
 
+@_strict_write
 def release_reservation(path, who="", why=""):
     """쓰기 점유 해제(점유자 본인 또는 auto). 다른 일꾼의 점유는 풀 수 없다."""
     if not rw_split_enabled():
@@ -1057,7 +1286,8 @@ def file_holders(path, include_stale=False):
         _cands += list(root.glob("*.md"))
     for f in _cands:
         try:
-            head = f.open("rb").read(4096).decode("utf-8", "ignore")
+            with f.open("rb") as ticket:
+                head = ticket.read(4096).decode("utf-8", "ignore")
         except Exception:
             continue
         meta = {}
@@ -1133,6 +1363,77 @@ def _wc3_pre_edit_hook(path, who, why="", holders=None):
         return {"ok": False, "error": ("%s: %s" % (type(e).__name__, e))[:160]}
 
 
+# ══════════════════ 270101 IMPACT_HINT(9번 사전 영향 분석): unlock → hive_deps 역참조 힌트 ══════════════════
+#  파일을 여는 순간 이 파일을 import/의존하는 다른 파일 목록을 kg.db hive_deps 에서 읽기 전용(mode=ro)으로 조회해
+#  반환 JSON 에 impact_hint{module,total,files<=5,more} 로 붙인다 — 연쇄 장애 예방용 정보 · 비차단 · 예외 안전.
+#  무영향·실패 {}. 롤백(1초): CORE_LOCK_IMPACT_HINT_V1=0 → 키 자체를 붙이지 않아 이전과 100% 동일.
+IMPACT_HINT_LIMIT = 5
+
+
+def impact_hint_enabled():
+    return os.getenv("CORE_LOCK_IMPACT_HINT_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _impact_hint(path, limit=IMPACT_HINT_LIMIT):
+    """hive_deps 역참조 힌트 — {module,total,files[:limit],more,src} | 무영향·실패 {} | 꺼짐 None. 읽기 전용·예외 안전."""
+    if not impact_hint_enabled():
+        return None
+    try:
+        import sqlite3
+        stem = os.path.splitext(os.path.basename(str(path)))[0].strip()
+        if not stem or stem == "__init__":
+            return {}
+        dbp = os.environ.get("CORE_LOCK_KG_DB") or str(HOME / ".hermes/data/kg.db")
+        if not os.path.isfile(dbp):
+            return {}
+        con = sqlite3.connect("file:%s?mode=ro" % dbp, uri=True, timeout=1.0)
+        try:
+            con.execute("PRAGMA busy_timeout=1000;")
+            rows = con.execute("SELECT file_path, imports_json FROM hive_deps").fetchall()
+        finally:
+            con.close()
+        try:
+            scripts_root = str(Path(dbp).resolve().parent.parent / "scripts")
+            self_rel = os.path.relpath(str(Path(path).resolve()), scripts_root).replace("\\", "/")
+        except Exception:
+            self_rel = ""
+        hits = []
+        for fp, ij in rows:
+            fp = str(fp or "")
+            if not fp or fp == self_rel:
+                continue
+            try:
+                imps = json.loads(ij)
+            except Exception:
+                continue
+            if isinstance(imps, list) and stem in imps:
+                hits.append(fp)
+        if not hits:
+            return {}
+        hits = sorted(set(hits))
+        return {"module": stem, "total": len(hits), "files": hits[:limit],
+                "more": max(0, len(hits) - limit), "src": "kg.db:hive_deps"}
+    except Exception:
+        return {}
+
+
+def _format_impact_summary(imp, path=None):
+    """impact_hint dict를 사람이 바로 읽는 요약 1줄로 변환한다(비활성/None이면 빈 문자열)."""
+    if imp is None:
+        return ""
+    mod = str(imp.get("module") or "").strip()
+    if not mod and path is not None:
+        mod = os.path.splitext(os.path.basename(str(path)))[0].strip()
+    total = int(imp.get("total") or 0)
+    if total <= 0:
+        return "[impact_hint] %s 역참조 0건" % (mod or "-")
+    files = [str(f) for f in (imp.get("files") or []) if f]
+    more = int(imp.get("more") or 0)
+    head = ", ".join(files)
+    tail = (" (+%d건 더)" % more) if more > 0 else ""
+    return "[impact_hint] %s 역참조 %d건: %s%s" % (mod, total, head, tail)
+
+
 def _wc3_path_mutex_release(who, holders=None):
     """relock 직결 — 파일 경로 순차 잠금 해제(티켓 owner + worker:who 후보). 예외 안전·반환만."""
     if not _wc3_hook_enabled():
@@ -1169,8 +1470,8 @@ def token_guard_enabled():
     return os.getenv(TOKEN_GUARD_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
 
 
-def _holder_lease_proofs(path):
-    """진행중 티켓 머리말의 lease_token·lease_epoch (unlock 토큰 가드용 · 읽기 전용 · stale 제외)."""
+def _holder_lease_proofs(path, include_stale=False):
+    """진행중 티켓 머리말의 lease_token·lease_epoch (unlock 토큰 가드용 · 읽기 전용 · 기본 stale 제외)."""
     out = []
     if _realpath_v1_enabled():
         path = _realpath(path)
@@ -1182,7 +1483,8 @@ def _holder_lease_proofs(path):
         _cands += list(root.glob("*.md"))
     for f in _cands:
         try:
-            head = f.open("rb").read(4096).decode("utf-8", "ignore")
+            with f.open("rb") as ticket:
+                head = ticket.read(4096).decode("utf-8", "ignore")
         except Exception:
             continue
         meta = {}
@@ -1197,23 +1499,54 @@ def _holder_lease_proofs(path):
         names = strip_verify_gate_locks(names, meta)
         if not any(_same_file(n, path) for n in names):
             continue
+        _stale = False
         if stale_release_enabled():
             _stale, _ = _stale_holder_state(meta, f)
-            if _stale:
+            if _stale and not include_stale:
                 continue
-        out.append({"id": meta.get("id", ""),
+        out.append({"id": meta.get("id", ""), "lease_until": meta.get("lease_until"),
                     "owner": (f.parent.name if f.parent != root else
                               (meta.get("claimed_by") or meta.get("leased_by") or root.name)),
                     "claimed_by": meta.get("claimed_by", ""), "leased_by": meta.get("leased_by", ""),
-                    "lease_token": meta.get("lease_token", ""), "lease_epoch": meta.get("lease_epoch", "")})
+                    "lease_token": meta.get("lease_token", ""), "lease_epoch": meta.get("lease_epoch", ""),
+                    "stale": bool(_stale)})
     return out
 
 
+def _lease_fence_check_expired(expired_proofs, who, lease_token, epoch):
+    """만료(stale)된 옛 작업권으로 하려는 쓰기인지 판정 → 실패 목록(비면 남의 새 작업).
+    토큰·세대를 제시하면 그 옛 증표와 일치할 때, 아무것도 제시하지 않으면 소유자 이름이 같을 때 거부한다."""
+    p_tok = str(lease_token or "").strip()
+    p_ep = None if epoch is None else str(epoch).strip()
+    bad = []
+    for pr in expired_proofs:
+        tok = str(pr.get("lease_token") or "").strip()
+        ep = str(pr.get("lease_epoch") or "").strip()
+        if not tok and ep in ("", "0"):
+            continue  # 레거시(토큰·세대 없는) 티켓은 예전처럼 이름 대조만
+        owner_match = bool(who) and str(who) in (str(pr.get("claimed_by") or ""), str(pr.get("leased_by") or ""), str(pr.get("owner") or ""))
+        match_tok = bool(p_tok) and bool(tok) and p_tok == tok
+        match_ep = p_ep not in (None, "") and ep not in ("", "0") and p_ep == ep
+        nothing_presented = (not p_tok) and (p_ep in (None, ""))
+        if match_tok or match_ep or (nothing_presented and owner_match):
+            bad.append({"id": pr.get("id", ""), "code": "LEASE_EXPIRED", "lease_epoch": ep,
+                        "lease_until": pr.get("lease_until"), "token_presented": bool(p_tok),
+                        "epoch_presented": p_ep})
+    return bad
+
+
 def _token_guard_check(path, who, why, force, lease_token, epoch):
-    """unlock 토큰 가드 판정 → (ok: bool, info: dict). ok=False 면 해제하지 않는다."""
+    """unlock 토큰 가드 판정 → (ok: bool, info: dict). ok=False 면 해제하지 않는다.
+    270101 COLLAB3 fencing: 만료(stale)된 옛 작업권으로는 쓰기(unlock) 불가 — 새 일꾼은 그대로 가져갈 수 있다."""
     proofs = _holder_lease_proofs(path)
     info = {"enabled": True, "checked": len(proofs), "mode": ""}
     if not proofs:
+        _expired = [pr for pr in _holder_lease_proofs(path, include_stale=True) if pr.get("stale")]
+        _bad_exp = _lease_fence_check_expired(_expired, who, lease_token, epoch)
+        if _bad_exp:
+            info["mode"] = "lease_expired"
+            info["failures"] = _bad_exp
+            return False, info
         info["mode"] = "no_lease_record"
         return True, info
     if force and str(why or "").strip():
@@ -1230,9 +1563,15 @@ def _token_guard_check(path, who, why, force, lease_token, epoch):
         if tok and p_tok != tok:
             bad.append({"id": pr.get("id", ""), "code": "TOKEN_MISMATCH", "token_presented": bool(p_tok)})
             continue
-        if ep not in ("", "0") and p_ep is not None and p_ep != ep:
-            bad.append({"id": pr.get("id", ""), "code": "EPOCH_MISMATCH", "presented": p_ep, "current": ep})
-            continue
+        if ep not in ("", "0"):
+            if not tok:
+                # 270101 fencing: epoch 만 있는 티켓은 epoch 제시 필수(옛 세대·무제시 거부)
+                if p_ep in (None, "") or p_ep != ep:
+                    bad.append({"id": pr.get("id", ""), "code": "EPOCH_MISMATCH", "presented": p_ep, "current": ep})
+                    continue
+            elif p_ep is not None and p_ep != ep:
+                bad.append({"id": pr.get("id", ""), "code": "EPOCH_MISMATCH", "presented": p_ep, "current": ep})
+                continue
         if owner_ok or legacy:
             continue
         bad.append({"id": pr.get("id", ""), "code": "OWNER_MISMATCH"})
@@ -1244,6 +1583,7 @@ def _token_guard_check(path, who, why, force, lease_token, epoch):
     return True, info
 
 
+@_strict_write
 def unlock(path, who, why, minutes, force=False, lease_token="", epoch=None, contract_keys=None, expect_sha=None):
     p = Path(path)
     if not p.exists():
@@ -1288,10 +1628,16 @@ def unlock(path, who, why, minutes, force=False, lease_token="", epoch=None, con
         _tg_ok, _tg = _token_guard_check(p, who, why, force, lease_token, epoch)
         if not _tg_ok:
             _first = (_tg.get("failures") or [{}])[0]
+            _code = _first.get("code", "MISMATCH")
+            if _code == "LEASE_EXPIRED":
+                _err = ("LEASE_FENCE: 만료된 작업권(stale · epoch %s, lease_until %s)으로는 해제하지 않았어요 "
+                        "— 재선점(reclaim)으로 새 epoch·토큰을 받은 뒤 다시 시도하세요(관리자는 --force --why)"
+                        % (_first.get("lease_epoch") or "", _first.get("lease_until") or ""))
+            else:
+                _err = ("TOKEN_GUARD: 잠금 보유 티켓의 토큰/세대가 일치하지 않아 해제하지 않았어요 (%s) "
+                        "— --lease-token·--epoch 를 맞추거나 관리자는 --force --why" % _code)
             return _with_safe_alt(
-                {"ok": False,
-                 "error": "TOKEN_GUARD: 잠금 보유 티켓의 토큰/세대가 일치하지 않아 해제하지 않았어요 (%s) — --lease-token·--epoch 를 맞추거나 관리자는 --force --why" % _first.get("code", "MISMATCH"),
-                 "code": _first.get("code", "MISMATCH"), "token_guard": _tg,
+                {"ok": False, "error": _err, "code": _code, "token_guard": _tg,
                  "file": _norm(p), "state_changed": False},
                 "python3 ~/.hermes/scripts/core_lock.py status --json  # 보유 티켓의 lease_token·lease_epoch 확인 후 재시도")
     # 261231 CORE_LOCK_EXPECT_SHA_V1: 해제 입구에서 기대 SHA 원자 비교 — 다르면 점유·chmod·로그 무엇도 하지 않는다(fail-closed).
@@ -1349,7 +1695,19 @@ def unlock(path, who, why, minutes, force=False, lease_token="", epoch=None, con
             release_reservation(p,who=who,why="L6 drift")
             return {"ok":False,"error":"PREFLIGHT_BIND_LOCK"}
     mode_before = oct(os.stat(p).st_mode & 0o777)
-    os.chmod(p, _mode_keep_exec(p, OPEN_MODE))
+    if getattr(_session, "check", None):
+        # 논리적 쓰기 승인만 기록한다. 공개 inode는 계속 읽기 전용이다.
+        _session.check()
+        rec.update(atomic_replace=True, epoch=str(epoch), req_id=why)
+    else:
+        os.chmod(p, _mode_keep_exec(p, OPEN_MODE))
+    # 270101 IMPACT_HINT(9번 사전 영향 분석): 이 파일을 의존하는 다른 파일 목록 — 읽기 전용·비차단(롤백: CORE_LOCK_IMPACT_HINT_V1=0)
+    _imp = _impact_hint(p)
+    _imp_summary = _format_impact_summary(_imp, p) if _imp is not None else ""
+    if _imp is not None:
+        rec["impact_hint"] = _imp
+    if _imp_summary:
+        rec["impact_summary"] = _imp_summary
     _log(rec)
     _out = {"ok": True, "file": rec["file"], "mode_before": mode_before,
             "mode_after": oct(os.stat(p).st_mode & 0o777),
@@ -1376,6 +1734,11 @@ def unlock(path, who, why, minutes, force=False, lease_token="", epoch=None, con
     _wc3_pe = _wc3_pre_edit_hook(p, who, why, holders=holders)
     if _wc3_pe is not None:
         _out["wc3_pre_edit"] = _wc3_pe
+    # 270101 IMPACT_HINT(9번 사전 영향 분석): 로그 1줄과 동일 값을 반환 JSON 에도 연결(롤백: CORE_LOCK_IMPACT_HINT_V1=0)
+    if _imp is not None:
+        _out["impact_hint"] = _imp
+    if _imp_summary:
+        _out["impact_summary"] = _imp_summary
     return _out
 
 
@@ -1534,6 +1897,7 @@ def rtc03_precheck(paths=None, dash_dir=None, baseline_path=None):
     return res
 
 
+@_strict_write
 def relock(path, who="auto", why="", expect_sha=None):
     p = Path(path)
     if not p.exists():
@@ -1836,6 +2200,7 @@ def main(argv=None):
 
     cks = sub.add_parser("contract-keys-selftest", help="contract_keys 정규화·기록·겹침 경고 단위시험(임시 파일만)")
     sub.add_parser("expect-sha-selftest", help="--expect-sha 원자 SHA 가드 단위시험(임시 파일만)")
+    sub.add_parser("lease-fence-selftest", help="만료 작업권 fencing 단위시험(임시 파일만)")
 
     a = ap.parse_args(argv)
 
@@ -1843,6 +2208,8 @@ def main(argv=None):
         res = contract_keys_selftest()
     elif a.cmd == "expect-sha-selftest":
         res = expect_sha_selftest()
+    elif a.cmd == "lease-fence-selftest":
+        res = lease_fence_selftest()
     elif a.cmd == "unlock":
         res = unlock(a.file, a.who, a.why, a.minutes, force=a.force,
                      lease_token=a.lease_token, epoch=(a.epoch if str(a.epoch).strip() != "" else None),
@@ -1876,6 +2243,8 @@ def main(argv=None):
         rec = valid_open(a.file)
         res = {"ok": True, "valid": bool(rec), "record": rec}
 
+    if a.cmd == "unlock" and isinstance(res, dict) and res.get("impact_summary"):
+        print(res["impact_summary"], file=sys.stderr)
     print(json.dumps(res, ensure_ascii=False))
     if a.cmd == "is-open":
         return 0 if res.get("valid") else 1

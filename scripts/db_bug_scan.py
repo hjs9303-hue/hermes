@@ -2,7 +2,7 @@
 """0-token DB health scanner registered in state/scan_registry.json.
 Checks: SQLite NON_WAL, EMPTY_DB (0 tables), PostgreSQL 5434/5435 reachability, BIG_JSON (>30MB).
 """
-import json, pathlib, socket, sqlite3
+import json, os, pathlib, socket, sqlite3, sys
 
 H = pathlib.Path.home() / ".hermes"
 non_wal, empty_db, big_json = [], [], []
@@ -42,10 +42,21 @@ for port in (5434, 5435):
     finally:
         s.close()
 
+# 261231-786 check2 honesty: hits/NOT_SEEN must not fake-pass rc0 (rollback DB_BUG_SCAN_HONEST_V1=0)
+_honest = os.getenv("DB_BUG_SCAN_HONEST_V1", "1").strip() != "0"
+_pg_down = [k for k, v in pg.items() if not v]
+_hits = len(non_wal) + len(empty_db) + len(big_json) + len(_pg_down)
+_status = "NOT_SEEN" if total_db == 0 else ("HITS" if _hits else "OK")
 print(json.dumps({
+    "ok": _status == "OK",
+    "status": _status,
+    "hits": _hits,
     "total_db": total_db,
     "active_non_wal": non_wal,
     "empty_db": empty_db,
     "big_json_30mb": big_json,
     "pg_ports": pg,
+    "pg_down": _pg_down,
 }, ensure_ascii=False))
+if _honest and _status != "OK":
+    sys.exit(2 if _status == "NOT_SEEN" else 1)

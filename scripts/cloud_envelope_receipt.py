@@ -221,6 +221,93 @@ def _parse_ledger_lines(text: str) -> Tuple[List[str], Dict[str, int]]:
     return lines, index
 
 
+def consensus_on():
+    return os.getenv("ASTRA_CROSS_PICKLE") == "1" and os.getenv("ENV") != "0"
+
+
+def _save_lines(ledger_path, lines):
+    payload = "\n".join(lines) + "\n"
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(ledger_path.parent), prefix=".receipt_", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp_fh:
+            tmp_fh.write(payload)
+            tmp_fh.flush()
+            os.fsync(tmp_fh.fileno())
+        os.replace(tmp_name, ledger_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def patch_once(meta, check, install):
+    """동일 TSV 잠금 안에서 의도 저장 → 단일 파일 교체 → 종결."""
+    req, base = meta["req_id"], meta["base"]
+    if (not consensus_on() or not is_enabled() or
+            os.getenv("CLOUD_APPLIED_EVIDENCE_V1", "1").strip() == "0" or
+            not verify_applied_evidence(meta, req)["ok"] or not REQ_ID_RE.fullmatch(req)
+            or not PAYLOAD_SHA_RE.fullmatch(base) or base == meta["payload_sha"]):
+        raise ValueError("invalid evidence or disabled")
+    ledger = DEFAULT_LEDGER
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(ledger) + ".lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lines, index = _parse_ledger_lines(ledger.read_text("utf-8") if ledger.exists() else "")
+        if len(lines) != len(index):
+            raise ValueError("ambiguous ledger")
+        resume = False
+        applied = None
+        for line in lines:
+            _, rid, kind, oldbase, status, source, reason = line.split("\t")
+            if source != "ASTRA1":
+                if rid == req and (kind != "PATCH" or oldbase != base or status != "RECEIVED"):
+                    raise ValueError("legacy conflict")
+                continue
+            old = json.loads(reason)
+            if rid != old["req_id"] or oldbase != old["base"] or kind != "PATCH":
+                raise ValueError("broken receipt")
+            same = old["target"] == meta["target"]
+            duplicate = same and old["payload_sha"] == meta["payload_sha"]
+            if rid == req and not duplicate:
+                raise ValueError("request conflict")
+            if status == TERMINAL_APPLIED:
+                if duplicate:
+                    applied = rid
+            elif status != "WAIT(ASTRA1)" or (same and old != meta):
+                raise ValueError("pending conflict")
+            elif same:
+                resume = True
+
+        if applied:
+            return {"ok": True, "action": "NOOP", "req_id": applied}
+
+        def persist(state):
+            row = "\t".join([now_kst_iso(), req, "PATCH", base, state, "ASTRA1",
+                             json.dumps(meta, sort_keys=True)])
+            if req in index:
+                lines[index[req]] = row
+            else:
+                index[req] = len(lines)
+                lines.append(row)
+            _save_lines(ledger, lines)
+            dir_fd = os.open(ledger.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+
+        check(resume)
+        if not resume:
+            persist("WAIT(ASTRA1)")
+        install()
+        persist(TERMINAL_APPLIED)
+        return {"ok": True, "action": "APPLIED", "req_id": req}
+
+
 def upsert_receipt(
     ledger_path: Path,
     req_id: str,
@@ -302,6 +389,8 @@ def upsert_receipt(
         except Exception:  # noqa: BLE001
             pass
     clean_source = _clean_field(source)
+    if consensus_on() and clean_source == "ASTRA1":
+        return {"ok": False, "action": "HOLD", "reason": "reserved_source"}
     clean_reason = _clean_field(reason)
     formatted_status = format_status(status, clean_reason)
     stamp = ts or now_kst_iso()
@@ -326,6 +415,9 @@ def upsert_receipt(
                 pos = index[clean_req]
                 old_parts = lines[pos].split("\t")
                 old_status = old_parts[4] if len(old_parts) >= 5 else ""
+
+                if consensus_on() and old_parts[5:6] == ["ASTRA1"]:
+                    return {"ok": False, "action": "HOLD", "reason": "reserved_receipt"}
 
                 # Never downgrade a verified APPLIED(rc=0) entry on replay.
                 if old_status == TERMINAL_APPLIED:
@@ -359,23 +451,7 @@ def upsert_receipt(
                 lines.append(new_line)
                 action = "APPENDED"
 
-            payload = "\n".join(lines) + "\n"
-            fd, tmp_name = tempfile.mkstemp(
-                dir=str(ledger_path.parent), prefix=".receipt_", suffix=".tmp"
-            )
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as tmp_fh:
-                    tmp_fh.write(payload)
-                    tmp_fh.flush()
-                    os.fsync(tmp_fh.fileno())
-                os.replace(tmp_name, ledger_path)
-            except Exception:
-                try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-                raise
-
+            _save_lines(ledger_path, lines)
             return {
                 "ok": True,
                 "action": action,

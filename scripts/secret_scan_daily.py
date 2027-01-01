@@ -319,12 +319,23 @@ def aggregate_findings(raw_items: list[dict]) -> list[dict]:
             for p in sorted(counts.keys(), key=lambda k: (-counts[k], k))]
 
 
+def _intake_ticket(**kw):
+    """270101 QB_UNIFY: 대기/ 직접 쓰기 대신 qb_add 공통 접수 함수(cmd_add_impl)를 탄다."""
+    if "/home/fred9303/.hermes/scripts" not in sys.path:
+        sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+    from qb_modules.qb_add import intake_ticket
+    return intake_ticket(**kw)
+
+
 def find_existing_cleanup_ticket() -> Path | None:
     for base in (QUEUE_WAIT, QUEUE_INPROG):
         if not base.is_dir():
             continue
-        for p in base.rglob("auto_secret_cleanup_*.md"):
-            if p.is_file():
+        for p in base.rglob("auto_*.md"):
+            if not p.is_file():
+                continue
+            # 옛 이름(auto_secret_cleanup_*.md)과 270101 공통 접수 이름(auto_<id>-sec01_*.md) 둘 다 찾는다.
+            if p.name.startswith("auto_secret_cleanup_") or "-sec01_" in p.name:
                 return p
     return None
 
@@ -335,11 +346,9 @@ def handoff_cleanup_ticket(findings: list[dict], scanned_count: int, run_ts: str
     existing = find_existing_cleanup_ticket()
     date_tag = now_kst().strftime("%y%m%d")
     ticket_id = f"{date_tag}-sec01"
+    title = "비밀 탐지 정기 검사 발견 경로 정리"
     lines = [
-        "---", f'id: "{ticket_id}"', 'owner: "any"', "prio: 1", 'status: "대기"', 'ready: "true"',
-        '규모: "작음"', f'created: "{run_ts}"', 'source: "secret-scan-daily"',
-        'title: "비밀 탐지 정기 검사 발견 경로 정리"', "---", "",
-        "# 비밀 탐지 정기 검사 발견 경로 정리", "",
+        f"# {title}", "",
         f"- 마지막 탐지 시각: {run_ts}", f"- 검사한 폴더 수: {scanned_count}개",
         f"- 발견 경로 수: {len(findings)}개 (총 {sum(f['count'] for f in findings)}건)",
         "- 주의: 비밀값 자체는 기록하지 않았다. 경로와 건수만 보고한다.", "",
@@ -359,14 +368,26 @@ def handoff_cleanup_ticket(findings: list[dict], scanned_count: int, run_ts: str
     if dry_run:
         return (str(existing) if existing else str(QUEUE_WAIT / f"auto_secret_cleanup_{date_tag}.md")), len(findings)
     if existing and existing.parent == QUEUE_WAIT:
-        target = existing
-    elif existing:
+        # 기존 대기 티켓은 머리표(공통 입구가 박은 표식 포함)를 그대로 두고 본문만 갱신한다.
+        old = existing.read_text(encoding="utf-8", errors="ignore")
+        head = ""
+        if old.startswith("---"):
+            e = old.find("\n---", 3)
+            if e != -1:
+                head = old[:e + 4]
+        existing.write_text((head + "\n\n" if head else "") + body + "\n", encoding="utf-8")
         return str(existing), len(findings)
-    else:
-        QUEUE_WAIT.mkdir(parents=True, exist_ok=True)
-        target = QUEUE_WAIT / f"auto_secret_cleanup_{date_tag}.md"
-    target.write_text(body, encoding="utf-8")
-    return str(target), len(findings)
+    if existing:
+        return str(existing), len(findings)
+    # 270101 QB_UNIFY: 대기/ 직접 쓰기 → qb_add 공통 접수 함수(중복·없는 파일·상한·DB거울 공통).
+    rc, got_tid, path, out = _intake_ticket(
+        root=str(QUEUE_DIR), title=title, content=body, source="secret-scan-daily",
+        priority=1, id=ticket_id, size="작음", allow_machine_id=True, no_event=True)
+    if rc == 0 and path:
+        return path, len(findings)
+    tail = (out or "").strip().splitlines()[-1][:160] if (out or "").strip() else ""
+    print(f"[handoff] 공통 접수 미생성 rc={rc} {got_tid or ''} {tail}", file=sys.stderr)
+    return None, 0
 
 
 def main() -> int:

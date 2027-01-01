@@ -19,19 +19,29 @@ def _save(p, d):
     json.dump(d, open(t, "w", encoding="utf-8"), ensure_ascii=False)
     os.replace(t, p)
 
+def _honest():
+    return os.getenv("BUNDLE_GATE_HONEST_V1", "1") != "0"
+
 def preview():
     import bundle_close_gate as B
     seen_p = os.path.join(STATE, "preview_seen.json")
     seen = _load(seen_p, {})
     new = []
-    for root, _, files in os.walk(os.path.join(QUEUE, "진행중")):
+    scanned = 0
+    errors = []
+    src = os.path.join(QUEUE, "진행중")
+    if not os.path.isdir(src):
+        errors.append("NOT_SEEN:진행중")
+    for root, _, files in os.walk(src):
         for fn in files:
             if not fn.endswith(".md"):
                 continue
             p = os.path.join(root, fn)
+            scanned += 1
             try:
                 c = B.check(p)
-            except Exception:
+            except Exception as e:
+                errors.append("%s:%s" % (fn[:40], type(e).__name__))
                 continue
             if not (c.get("need_close") or c.get("warnings")):
                 continue
@@ -44,7 +54,10 @@ def preview():
     if new:
         msg = "묶음 마감 미리보기 %d건: " % len(new) + "; ".join("%s(항목%s/미완료%s)" % (n[0], n[1], n[2]) for n in new[:5])
         subprocess.run([sys.executable, os.path.join(SCRIPTS, "team_bus.py"), "send", "#총괄", msg, "--from", "bundle_gate_scan"], capture_output=True, timeout=60)
-    print(json.dumps({"mode": "preview", "new": len(new), "items": new[:10]}, ensure_ascii=False))
+    ok = not errors
+    print(json.dumps({"mode": "preview", "new": len(new), "items": new[:10],
+                      "scanned": scanned, "errors": errors[:10], "ok": ok}, ensure_ascii=False))
+    return 1 if (_honest() and not ok) else 0
 
 PATH_RE = re.compile(r'(?:~/|/)[^\s`"\'<>()\[\]]+\.[A-Za-z0-9]{1,5}')
 
@@ -64,7 +77,11 @@ def evidence():
     seen = _load(seen_p, {})
     total = 0
     less = []
-    for root, _, files in os.walk(os.path.join(QUEUE, "완료")):
+    errors = []
+    src = os.path.join(QUEUE, "완료")
+    if not os.path.isdir(src):
+        errors.append("NOT_SEEN:완료")
+    for root, _, files in os.walk(src):
         for fn in files:
             if not fn.endswith(".md"):
                 continue
@@ -72,7 +89,8 @@ def evidence():
             total += 1
             try:
                 t = open(p, encoding="utf-8", errors="ignore").read()
-            except Exception:
+            except Exception as e:
+                errors.append("%s:%s" % (fn[:40], type(e).__name__))
                 continue
             if not _has_evidence(t):
                 tid = fn.split("_")[0][:40]
@@ -86,9 +104,12 @@ def evidence():
         with open(sh, "w", encoding="utf-8") as f:
             f.write("# 증거 없는 완료 목록 %s\n\n완료 %d건 중 실재 증거 경로가 없는 것 %d건\n\n" % (today, total, len(less)))
             f.write("\n".join("- " + x for x in less[:200]) + "\n")
-    except Exception:
-        pass
-    print(json.dumps({"mode": "evidence", "total": total, "evidence_less": len(less)}, ensure_ascii=False))
+    except Exception as e:
+        errors.append("NAS_WRITE:%s" % type(e).__name__)
+    ok = not errors
+    print(json.dumps({"mode": "evidence", "total": total, "evidence_less": len(less),
+                      "errors": errors[:10], "ok": ok}, ensure_ascii=False))
+    return 1 if (_honest() and not ok) else 0
 
 if __name__ == "__main__":
     import sys as _nas_sys
@@ -100,9 +121,9 @@ if __name__ == "__main__":
     if args in (["-h"], ["--help"]):
         print("usage: bundle_gate_scan.py [preview|evidence]")
     elif args in ([], ["preview"]):
-        preview()
+        sys.exit(preview() or 0)
     elif args == ["evidence"]:
-        evidence()
+        sys.exit(evidence() or 0)
     else:
         print("usage: bundle_gate_scan.py [preview|evidence]", file=sys.stderr)
         sys.exit(2)

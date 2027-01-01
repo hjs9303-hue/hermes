@@ -55,7 +55,17 @@ def _run_json_cmd(cmd: list[str], timeout_s: int = 60) -> dict:
 
 def _save_scan_result(path: pathlib.Path, res: dict, ts: str) -> dict:
     """실패·빈값일 때 기존 정상 파일을 덮지 않고 실패를 또렷이 알린다(작업팩 02)."""
-    if not isinstance(res, dict) or res.get("ok") is not True or not isinstance(res.get("counts"), dict) or not res["counts"]:
+    # 261231-786 체크2: 적발 있어 ok=False인 정직한 검사 결과도 최신본으로 저장한다(낡은본 동결 방지).
+    #   seen>0·not_seen 아님·counts 있을 때만. 롤백 HUB_SAVE_HONEST_SCAN_V1=0 (구 ok=True만 저장).
+    _honest_scan = (
+        os.getenv("HUB_SAVE_HONEST_SCAN_V1", "1") != "0"
+        and isinstance(res, dict)
+        and isinstance(res.get("counts"), dict) and bool(res["counts"])
+        and (res.get("seen") is None or (isinstance(res.get("seen"), int) and res["seen"] > 0))
+        and not res.get("not_seen")
+        and "err" not in res and "parse_err" not in res
+    )
+    if not _honest_scan and (not isinstance(res, dict) or res.get("ok") is not True or not isinstance(res.get("counts"), dict) or not res["counts"]):
         return {
             "ok": False,
             "preserved_existing": path.exists(),
@@ -87,7 +97,10 @@ def run_1h() -> dict:
     _ui_timeout = 150 if os.getenv("HUB_UIBUG_TIMEOUT_150_V1", "1") != "0" else 90
     ui_res = _run_json_cmd(["/usr/bin/python3", str(SCRIPTS / "ui_bug_scan.py")], timeout_s=_ui_timeout)
     if isinstance(ui_res, dict) and ui_res and "err" not in ui_res and "parse_err" not in ui_res:
-        payload = {"ts": ts, "ok": True, "apps": ui_res}
+        # 261231-786 체크2: ui payload ok 하드코딩 금지(롤백 HUB_UI_HONEST_V1=0).
+        _ui_failed = [k for k, v in ui_res.items() if isinstance(v, dict) and (v.get("err") or (v.get("console_err") or 0) > 0 or (v.get("http_fail") or 0) > 0)]
+        payload = {"ts": ts, "ok": os.getenv("HUB_UI_HONEST_V1", "1") == "0" or not _ui_failed,
+                   "failed_apps": _ui_failed, "apps": ui_res}
         _atomic_write_json(STATE / "ui_bug_scan_latest.json", payload)
     # 261223-CORE-053: 1시간 주기 수집기 신선도 동시 갱신 (신규 타이머 0개)
     try:

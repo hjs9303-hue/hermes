@@ -12,6 +12,21 @@ if _AA_REST:
     print("사용법: auto_assign.py [--dry-run] (인자 없음 — 빈 실행팀 폴더에 준비된 티켓 1건씩 배정)")
     _sys.exit(0 if _AA_REST[0] in ("-h","--help") else 2)
 import os,re,glob,shutil,datetime,json
+# 270101 AUTO_ASSIGN_RUN_LOCK_V1 (state_wake→auto_assign 트리거 안전): 10분 러너와 상태변화 트리거가
+#   같은 순간 겹쳐 돌면 둘째 회차가 claim 경합으로 일찍 'stop' 될 수 있다 → 한 번에 한 회차만(비차단).
+#   바쁘면 조용히 rc=0 으로 끝낸다(다음 상태변화 신호·10분 러너가 받친다). 롤백(1초): AUTO_ASSIGN_RUN_LOCK_V1=0
+_AA_LOCK_F=None
+if not _AA_DRY and str(os.environ.get("AUTO_ASSIGN_RUN_LOCK_V1","1")).strip()!="0":
+    try:
+        import fcntl as _aa_fcntl
+        _aa_lp=os.path.join(os.path.expanduser("~"),".hermes","state","auto_assign.lock")
+        os.makedirs(os.path.dirname(_aa_lp),exist_ok=True)
+        _AA_LOCK_F=open(_aa_lp,"a+")
+        _aa_fcntl.flock(_AA_LOCK_F.fileno(),_aa_fcntl.LOCK_EX|_aa_fcntl.LOCK_NB)
+    except OSError:
+        _sys.exit(0)   # 다른 회차가 도는 중 — 겹침 없이 조용히 끝
+    except Exception:
+        _AA_LOCK_F=None
 Q=os.environ.get("BACKLOG_Q_ROOT") or "/home/fred9303/.hermes/local_queue/백로그_큐"
 wait,prog=Q+"/대기",Q+"/진행중"
 agents=["keyring","keyring_2","keyring_3","keyring_4","keyring_5","pickle_3","pickle_2","queuing_3","muse_3"]  # 2026-12-25 자동화 티켓처리모드 재개: muse_3 자동배정 복귀
@@ -111,6 +126,275 @@ def _idle_roster_extra():
     return _out
 
 agents = agents + _idle_roster_extra()
+
+# 270101 WIRE-QUOTA-ASSIGN: 배정 직전 router_core 한도 원장(state/receipts/quota_ledger_latest.json)을 읽어
+#   5h/7d 사용률 ≥95% 계정(워커 이름)은 회피한다. 원장 없음·오류면 빈 집합(fail-open → 기존 동작 그대로).
+_AA_QUOTA_EXHAUSTED = None
+
+
+def _aa_quota_exhausted_agents():
+    global _AA_QUOTA_EXHAUSTED
+    if _AA_QUOTA_EXHAUSTED is not None:
+        return _AA_QUOTA_EXHAUSTED
+    _AA_QUOTA_EXHAUSTED = set()
+    try:
+        import router_core as _rc
+        _q = _rc.quota_assign()
+        for _r in ((_q or {}).get("providers") or {}).values():
+            for _c in (_r.get("candidates") or []):
+                if _c.get("exhausted") is True and _c.get("account"):
+                    _AA_QUOTA_EXHAUSTED.add(str(_c.get("account")))
+    except Exception:
+        pass
+    return _AA_QUOTA_EXHAUSTED
+
+
+def _aa_quota_agent_exhausted(agent):
+    """270101 WIRE-QUOTA-ASSIGN 별칭: 워커명(gemini_auto→gemini_pro)을 원장 계정명으로 맞춰 한도 회피 판정."""
+    _qa = _aa_quota_exhausted_agents()
+    if not _qa:
+        return False
+    if agent in _qa:
+        return True
+    try:
+        import router_core as _rc
+        return str(_rc.quota_canonical_account(agent) or "") in _qa
+    except Exception:
+        return False
+
+
+# 270101 BOOST2-CTX-AFFINITY: 같은 파일/모듈을 건드리는 대기 티켓을 같은 담당자에게 우선 묶음 배정(문맥 친화성).
+#   담당자의 최근 완료 티켓(queue.db 완료 행 → 티켓 파일)의 files/target_file 토큰을 읽어
+#   이번 담당자 차례 후보 정렬에서 겹치는 파일 티켓을 먼저 본다. 읽기 실패·정보 없음은 전부 기존 순서(fail-open).
+_AA_CTX_CACHE = {}
+_AA_CTX_IGNORE = frozenset(("", "auto", "any", "none", "null", "-", "~"))
+
+
+def _aa_ctx_tokens(meta):
+    _out = set()
+    for _k in ("files", "target_file"):
+        for _t in re.split(r"[,\s]+", str((meta or {}).get(_k) or "")):
+            _t = _t.strip().strip('"').strip("'")
+            if _t.lower() in _AA_CTX_IGNORE:
+                continue
+            _b = os.path.basename(_t).lower()
+            if _b:
+                _out.add(_b)
+    return _out
+
+
+def _aa_ctx_worker_files(agent):
+    if agent in _AA_CTX_CACHE:
+        return _AA_CTX_CACHE[agent]
+    _out = set()
+    try:
+        import sqlite3 as _sq
+        _dbp = os.path.join(Q, "queue.db")
+        if not os.path.isfile(_dbp):
+            if os.path.abspath(Q) != os.path.abspath(os.path.join(os.path.expanduser("~"), ".hermes", "local_queue", "백로그_큐")):
+                _dbp = ""
+            else:
+                _dbp = os.path.expanduser("~/.hermes/state/queue.db")
+        if _dbp and os.path.isfile(_dbp):
+            _con = _sq.connect("file:%s?mode=ro" % _dbp, uri=True, timeout=1.0)
+            try:
+                _rows = _con.execute(
+                    "SELECT filename FROM tickets WHERE status='완료' AND claimed_by=? ORDER BY updated_at DESC LIMIT 5",
+                    (str(agent),)).fetchall()
+            finally:
+                _con.close()
+            for _row in (_rows or ()):
+                if not _row or not _row[0]:
+                    continue
+                try:
+                    _fp = os.path.join(Q, str(_row[0]))
+                    with open(_fp, encoding="utf-8", errors="ignore") as _fh:
+                        _head = _fh.read(4096).split("\n---", 1)[0]
+                except OSError:
+                    continue
+                _meta = {}
+                for _ln in _head.splitlines():
+                    _m = re.match(r"^(files|target_file):[ \t]*(.*)$", _ln)
+                    if _m:
+                        _meta[_m.group(1)] = _m.group(2).strip().strip('"')
+                _out = _aa_ctx_tokens(_meta)
+                if _out:
+                    break
+    except Exception:
+        _out = set()
+    _AA_CTX_CACHE[agent] = _out
+    return _out
+
+
+def _aa_ctx_order(items_list, agent):
+    try:
+        _wf = _aa_ctx_worker_files(agent)
+        if not _wf:
+            return items_list
+        _indexed = list(enumerate(items_list))
+        _indexed.sort(key=lambda _p: (0 if (_aa_ctx_tokens(_p[1][4]) & _wf) else 1, _p[0]))
+        return [_p[1] for _p in _indexed]
+    except Exception:
+        return items_list
+
+
+# 270101-CENTRAL-ASSIGN-GF-V1: shadow gf_workers 실데이터 동기화 · stats_core 성과 가중 · 왕복 정체 재배정
+_AA_QUEUE_DB = os.environ.get("AUTO_ASSIGN_QUEUE_DB") or os.path.expanduser("~/.hermes/state/queue.db")
+_AA_PERF_FILE = os.environ.get("AUTO_ASSIGN_PERF_FILE") or os.path.expanduser("~/.hermes/state/agent_perf_stats.json")
+
+
+def _gf_role_for(worker):
+    w = str(worker or "").strip().lower()
+    if w.startswith("keyring"):
+        return "keyring"
+    if w.startswith("pickle"):
+        return "pickle"
+    if w.startswith("muse"):
+        return "muse"
+    if w.startswith("queing") or w.startswith("queuing"):
+        return "queuing"
+    if w.startswith("hermes"):
+        return "hermes"
+    return "support"
+
+
+def _sync_gf_workers(db_path=None, dry_run=False):
+    """teams.json·quota_ledger·worker_status를 읽어 gf_workers shadow 명부를 동기화한다."""
+    rows = []
+    try:
+        with open(_TEAMS_FILE, encoding="utf-8") as f:
+            td = json.load(f)
+        teams = td.get("teams") or {}
+        dorm = {str(x).strip().lower() for x in (teams.get("휴면") or [])}
+    except Exception:
+        teams, dorm = {}, set()
+    exhausted = {str(x).strip().lower() for x in _aa_quota_exhausted_agents()}
+    seen = set()
+    candidates = []
+    for tn in ("총괄팀", "실행팀", "지원팀"):
+        for m in (teams.get(tn) or []):
+            w = str(m).strip().lower()
+            if w and w not in seen:
+                seen.add(w)
+                candidates.append(w)
+    for w in agents:
+        wl = str(w).strip().lower()
+        if wl and wl not in seen:
+            seen.add(wl)
+            candidates.append(wl)
+    wdir = os.environ.get("AUTO_ASSIGN_WORKER_STATUS_DIR") or os.path.expanduser("~/.hermes/worker_status")
+    for w in candidates:
+        role = _gf_role_for(w)
+        enabled = 1
+        if w in dorm or w in _ADVISORY_ONLY or w in exhausted:
+            enabled = 0
+        else:
+            try:
+                with open(os.path.join(wdir, f"{w}.json"), encoding="utf-8") as sf:
+                    wst = json.load(sf)
+            except Exception:
+                wst = {}
+            if str(wst.get("role") or "").strip().lower() == "design_only":
+                enabled = 0
+            elif str(wst.get("status") or "").strip().lower() in ("resting", "offline", "disabled", "near_limit", "human"):  # 270101 gf_fixes: worker_status human은 제외(enabled=0)
+                enabled = 0
+            else:
+                restr = wst.get("restrictions") or []
+                if isinstance(restr, (list, tuple)) and any(("본티켓" in str(r)) and ("금지" in str(r)) for r in restr):
+                    enabled = 0
+        rows.append((w, role, enabled))
+    if not dry_run and rows:
+        try:
+            import sqlite3 as _sq
+            p = db_path or _AA_QUEUE_DB
+            if os.path.exists(p):
+                con = _sq.connect(p, timeout=5.0)
+                try:
+                    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gf_workers'").fetchone():
+                        con.executemany(
+                            "INSERT OR REPLACE INTO gf_workers(worker, role, enabled) VALUES (?, ?, ?)",
+                            rows,
+                        )
+                        con.commit()
+                finally:
+                    con.close()
+        except Exception:
+            pass
+    return rows
+
+
+def _worker_perf_scores(perf_path=None):
+    """stats_core agent_perf_stats.json에서 일꾼별 성과 점수를 읽는다(fail-open)."""
+    scores = {}
+    try:
+        with open(perf_path or _AA_PERF_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        for row in (d.get("workers") or []):
+            who = str(row.get("who") or "").strip().lower()
+            if not who:
+                continue
+            ok = float(row.get("first_ok_pct") or 0.0)
+            vp = float(row.get("verify_pass_pct") or 0.0)
+            rw = float(row.get("rework_pct") or 0.0)
+            scores[who] = round(ok + vp - rw, 2)
+    except Exception:
+        pass
+    return scores
+
+
+def _pingpong_blocked_workers(db_path=None, threshold=2):
+    """events 테이블에서 (ticket_id, worker)가 진행중→대기 왕복 threshold회 이상이면 차단 맵 반환."""
+    blocked = {}
+    p = db_path or _AA_QUEUE_DB
+    if not os.path.exists(p):
+        return blocked
+    try:
+        import sqlite3 as _sq
+        con = _sq.connect(f"file:{p}?mode=ro", uri=True, timeout=3.0)
+        try:
+            cur = con.execute(
+                "SELECT ticket_id, detail FROM events "
+                "WHERE kind='transition' AND (detail LIKE '진행중 %' OR detail LIKE '대기 %') "
+                "ORDER BY seq ASC"
+            )
+            active_worker = {}
+            counts = {}
+            for tid, detail in cur:
+                tid_s = str(tid or "").strip()
+                det_s = str(detail or "").strip()
+                if not tid_s or not det_s:
+                    continue
+                if det_s.startswith("진행중 "):
+                    parts = det_s.split(None, 1)
+                    if len(parts) == 2:
+                        segs = parts[1].split("/")
+                        if len(segs) >= 3 and segs[0] == "진행중":
+                            active_worker[tid_s] = segs[1].strip().lower()
+                elif det_s.startswith("대기 "):
+                    w = active_worker.pop(tid_s, None)
+                    if w:
+                        key = (tid_s, w)
+                        counts[key] = counts.get(key, 0) + 1
+            for (tid_s, w), cnt in counts.items():
+                if cnt >= threshold:
+                    blocked.setdefault(tid_s, set()).add(w)
+        finally:
+            con.close()
+    except Exception:
+        pass
+    return blocked
+
+
+_GF_WORKERS_ROWS = _sync_gf_workers(dry_run=_AA_DRY)
+if str(os.environ.get("AUTO_ASSIGN_PERF_SORT_V1", "1")).strip() != "0":
+    _PERF_SCORES = _worker_perf_scores()
+    if _PERF_SCORES:
+        agents = [
+            w for _, w in sorted(
+                enumerate(agents),
+                key=lambda iw: (-_PERF_SCORES.get(str(iw[1]).lower(), 0.0), iw[0]),
+            )
+        ]
 
 
 def _canonical_candidate_allowed(qb, gate, root, meta, body, worker):
@@ -357,19 +641,130 @@ def _compound_feedback(receipt_dir):
     return by_type
 
 
-def _compound_rank_log(items, receipt_dir):
-    errors = _compound_feedback(receipt_dir)
-    ranked = []
-    for _, _, _, _, meta in items:
+def _compound_derive_evidence(meta):
+    if not isinstance(meta, dict) or not str(meta.get("id") or "").strip():
+        return None
+    raw = meta.get("compound_priority")
+    if raw:
         try:
-            fields = json.loads(meta["compound_priority"])
-            if isinstance(fields, dict) and meta.get("id"):
-                ranked.append({"id": meta["id"], **_compound_score(fields, errors)})
+            parsed = json.loads(raw) if isinstance(raw, str) else raw
+            if isinstance(parsed, dict):
+                return parsed
+        except (ValueError, TypeError):
+            return None
+    pr_raw = str(meta.get("priority") or meta.get("prio") or "").strip()
+    m = re.search(r"\d+", pr_raw)
+    if not m:
+        return None
+    pr = int(m.group(0))
+    if pr <= 0:
+        vals = (4.5, 4.5, 4.0, 3.5, 4.0)
+    elif pr == 1:
+        vals = (4.0, 4.0, 3.5, 3.5, 3.5)
+    elif pr == 2:
+        vals = (3.0, 3.5, 3.0, 3.5, 3.0)
+    else:
+        vals = (2.0, 3.0, 2.5, 3.0, 2.0)
+    typ = str(meta.get("kind") or meta.get("tier") or "general").strip().lower() or "general"
+    conf = 0.8 if (meta.get("kind") or meta.get("stage")) else 0.7
+    _est_raw = str(meta.get("est") or "")  # 270101 완료시간 단축+비용: est 짧을수록 cost 낮아 점수 상승(30분=1, 상한20, 없으면 옛 5.0). 롤백 COMPOUND_PRIORITY_V1=0
+    _em = re.search(r"\d+(?:\.\d+)?", _est_raw)
+    if _em:
+        _mins = float(_em.group(0)) * (2400 if "주" in _est_raw else 480 if "일" in _est_raw else 60 if "시간" in _est_raw else 1)
+        _cost = round(max(1.0, min(20.0, _mins / 30.0)), 2)
+    else:
+        _cost = 5.0
+    return {
+        "repeat": vals[0], "accuracy": vals[1], "vertical": vals[2],
+        "independence": vals[3], "compound": vals[4],
+        "confidence": conf, "cost": _cost, "risk": 5.0, "type": typ,
+    }
+
+
+def _compound_rank_items(items, receipt_dir):
+    errors = _compound_feedback(receipt_dir)
+    ranked, score_map, unknown = [], {}, 0
+    for _, _, _, _, meta in items:
+        tid = str((meta or {}).get("id") or "").strip()
+        try:
+            fields = _compound_derive_evidence(meta)
+            if not isinstance(fields, dict) or not tid:
+                unknown += 1
+                continue
+            scored = _compound_score(fields, errors)
+            score_map[tid] = float(scored["score"])
+            ranked.append({"id": tid, **scored})
         except (ValueError, TypeError, KeyError, OverflowError):
+            unknown += 1
             continue
     ranked.sort(key=lambda row: (-row["score"], row["id"]))
-    note("compound_priority_v1 " + json.dumps(
-        {"eligible": len(items), "scored": len(ranked), "top": ranked[:20]},
+    summary = {"eligible": len(items), "scored": len(ranked), "unknown": unknown, "top": ranked[:20]}
+    return score_map, summary
+
+
+def _compound_rank_log(items, receipt_dir):
+    _, summary = _compound_rank_items(items, receipt_dir)
+    note("compound_priority_v1 " + json.dumps(summary, ensure_ascii=False, allow_nan=False))
+
+
+_RETURN_REASON_RULES = (
+    ("ghost_reclaim", re.compile(r"ghost_claim_guard|회수:고스트점유|ghost_claim|\bghost\b", re.I)),
+    ("lease_expired_unanswered", re.compile(r"lease_expired|임대\s*만료|lease.*expir|무응답", re.I)),
+    ("checkpoint_missing", re.compile(r"checkpoint_missing|체크포인트\s*누락|missing.*checkpoint", re.I)),
+    ("quota", re.compile(r"\bquota\b|한도\s*초과|rate_limit|\b429\b", re.I)),
+    ("no_start", re.compile(r"no_start|미착수|시작\s*안", re.I)),
+    ("transport", re.compile(r"\btransport\b|timeout|connection\s*(?:error|reset|refused)|네트워크\s*오류", re.I)),
+    ("infra", re.compile(r"\binfra\b|mount|disk\s*full|\boom\b|\b50[23]\b", re.I)),
+    ("implementation_failure", re.compile(r"implementation_failure|구현\s*실패|test_fail|syntaxerror", re.I)),
+)
+
+
+def _classify_return_reason(text, meta=None):
+    meta = meta or {}
+    head = (text or "")[:4000]
+    has_unmapped = bool(re.search(r"^release_plan:.*\|unmapped\b", head, re.M | re.I))
+    has_trace = (
+        has_unmapped
+        or bool(meta.get("returned_at") or meta.get("released_at") or meta.get("reclaim_evidence_kind"))
+        or bool(re.search(r"^(?:returned_at|released_at|reclaim_evidence_kind|release_plan):", head, re.M))
+        or ("[반납계획]" in head)
+        or ("ghost_claim_guard" in head)
+        or ("자동 반납" in head)
+        or ("회수:고스트점유" in head)
+    )
+    if not has_trace:
+        return None, False
+    hay = " ".join([
+        str(meta.get("reclaim_evidence_kind") or ""),
+        str(meta.get("blocked_reason") or ""),
+        head,
+    ])
+    for code, pat in _RETURN_REASON_RULES:
+        if pat.search(hay):
+            return code, has_unmapped
+    return "unknown", has_unmapped
+
+
+def _log_return_reason_counts(wait_dir, prog_dir):
+    counts = {}
+    total, unmapped, unknown = 0, 0, 0
+    paths = list(glob.glob(os.path.join(wait_dir, "*.md"))) + list(glob.glob(os.path.join(prog_dir, "*", "*.md")))
+    for fp in sorted(paths):
+        try:
+            txt = open(fp, encoding="utf-8", errors="ignore").read()
+            code, is_unmapped = _classify_return_reason(txt, meta_of(txt))
+            if code is None:
+                continue
+            total += 1
+            if is_unmapped:
+                unmapped += 1
+            if code == "unknown":
+                unknown += 1
+            counts[code] = counts.get(code, 0) + 1
+        except Exception:
+            continue
+    note("return_reason_counts " + json.dumps(
+        {"total": total, "unmapped": unmapped, "unknown": unknown, "counts": counts},
         ensure_ascii=False, allow_nan=False))
 
 
@@ -382,10 +777,10 @@ def meta_of(s):
  d={}
  for k in ("id","owner","fallback_owner","files","target_file","depends_on","waiting_for","claimed_by","ready","priority","prio","status","title","tags","kind","decision_owner",
            "blocked_reason","hold_reason","gate_reason","hq_hold","blocked_by","no_reclaim","wait_human",
-           "resume_after","returned_at","released_at","stage","tier","not_ready_reason","claimable","claim_block","leased_by","lease_until","prereq"):
+           "resume_after","returned_at","released_at","stage","tier","not_ready_reason","claimable","claim_block","leased_by","lease_until","prereq","est"):
   m=re.search(r"^"+k+r":[ \t]*(.*)$", s[:2500], re.M)
   if m: d[k]=_clean(m.group(1))
- if os.getenv("COMPOUND_PRIORITY_V1", "0") == "1":
+ if os.getenv("COMPOUND_PRIORITY_V1", "1") == "1":
   m=re.search(r"^compound_priority:[ \t]*(\{[^\r\n]+\})[ \t]*$", s.lstrip("\ufeff").split("\n---", 1)[0][:8000], re.M)
   if m: d["compound_priority"]=m.group(1)
  return d
@@ -442,12 +837,20 @@ _ASSIGN_BLOCK_COUNT={}
 def _assign_blocked(why):
  _ASSIGN_BLOCK_COUNT[why]=_ASSIGN_BLOCK_COUNT.get(why,0)+1
  return why
+def _aa_recheck_on():
+ return os.getenv("ENV")!="0" and os.getenv("AUTO_ASSIGN_IDLE_RECHECK_V1")=="1"
+
+def _aa_room_snapshot(d):
+ return _aa_recheck_on() and d.get("claim_block","").strip().startswith("무거운 일 자리 없음(heavy room=")
+
 def gate_block(s,d,now,who=None,pm=None):
  head=s[:2500]
  # 261228-492: 종류·상태·임대 주인을 배정 직전 한곳에서 읽는다(감독관 _prep_gate_block 과 같은 규칙)
  if os.environ.get("ASSIGN_TRIPLE_READ_V1","1")!="0":
-  if d.get("claimable","").strip().lower() in ("false","0","no","n") and not (d.get("claim_block","").strip().startswith("담당 지정") and d.get("owner","").strip().lower() not in ("","any","미정","none")): return _assign_blocked("종류:선점금지(claimable=false)")
+  if d.get("claimable","").strip().lower() in ("false","0","no","n") and not _aa_room_snapshot(d) and not (d.get("claim_block","").strip().startswith("담당 지정") and d.get("owner","").strip().lower() not in ("","any","미정","none")): return _assign_blocked("종류:선점금지(claimable=false)")
   _lb=d.get("leased_by","").strip(); _lu=_parse_dt(d.get("lease_until"))
+  if _aa_recheck_on() and ((_lb and _lu is None) or (_lu and _lu>now)):
+   return _assign_blocked("임대 확인 필요")
   if _lb and _lu is not None and _lu>now and _lb not in (d.get("owner","").strip(),d.get("claimed_by","").strip()):
    return _assign_blocked("임대:주인갈림 leased_by="+_lb)
  if any(x in (d.get("title","")+d.get("tags","")) for x in bad): return "금지어"  # AA064 본문 금지문구 제외, 제목·태그만 판정
@@ -511,7 +914,7 @@ def _aa_circuit_age_min(raw, now):
  except Exception:
   return None
 
-def aa_circuit_block(a, ref=None):
+def aa_circuit_block(a, ref=None, verdict=None):
  """무신호 워커 배정 서킷 브레이커 — 차단이면 사유 문자열, 통과면 ''(읽기 전용·0토큰)."""
  if not _aa_circuit_on():
   return ""
@@ -531,6 +934,7 @@ def aa_circuit_block(a, ref=None):
    for row in rows:
     if str((row or {}).get("who") or "").strip().lower()!=an:
      continue
+    if _aa_recheck_on(): return "무신호 워커(ghost 임대)"
     age=(row or {}).get("own_signal_age_min")
     try:
      old=age is None or float(age)>=thr
@@ -539,6 +943,7 @@ def aa_circuit_block(a, ref=None):
     if old:
      return "무신호 워커(ghost 임대 %s분)" % ("?" if age is None else int(float(age)))
  except Exception as _io_exc:
+  if _aa_recheck_on(): return "임대 상태 확인 실패"
   print(f"[io_warn] aa_circuit_reality: {_io_exc}", file=_sys.stderr)
  # ② worker_verdict — 장부(claimed_by)+마지막 실제 신호(last_activity)가 없거나 15분+ 지남
  try:
@@ -546,13 +951,17 @@ def aa_circuit_block(a, ref=None):
   if _scp not in _sys.path:
    _sys.path.insert(0,_scp)
   import worker_verdict as _wv_c
-  _jm=_wv_c.judge(an)
+  _jm=verdict if _aa_recheck_on() and verdict is not None else _wv_c.judge(an)
   _b=_jm.get("basis") or {}
   _age=_aa_circuit_age_min(_b.get("last_activity"), now)
-  if str(_jm.get("state") or "")!="working" and (_age is None or _age>=thr):
+  if _aa_recheck_on():
+   # 빈손 판정에는 활동 시각이 필요 없다. 아래 quiet/ghost 검사는 유지한다.
+   if _jm.get("state")!="idle" or _jm.get("assignable") is not True or _b.get("ticket"):
+    return "빈손 배정 불가"
+  elif str(_jm.get("state") or "")!="working" and (_age is None or _age>=thr):
    return "무신호 워커(worker_verdict %s분·%s)" % ("?" if _age is None else int(_age), _jm.get("state") or "?")
  except Exception:
-  pass
+  if _aa_recheck_on(): return "빈손 판정 실패"
  # ③ worker_status — quiet/ghost 이고 상태 파일 갱신(last_seen/updated_at)이 15분+ 낡음
  try:
   wsp=os.environ.get("AUTO_ASSIGN_WORKER_STATUS_DIR") or os.path.expanduser("~/.hermes/worker_status")
@@ -561,11 +970,14 @@ def aa_circuit_block(a, ref=None):
    with open(sp,encoding="utf-8") as fh:
     ws=json.load(fh)
    _st=str(ws.get("status") or "").strip().lower()
+   if _aa_recheck_on() and _st in ("ghost","dead","limit"):
+    return "배정 불가(worker_status %s)" % _st
    if _st in ("quiet","ghost"):
     _ages=[x for x in (_aa_circuit_age_min(ws.get(k), now) for k in ("last_seen","updated_at")) if x is not None]
     if (not _ages) or min(_ages)>=thr:
      return "무신호 워커(worker_status %s %s분)" % (_st, int(min(_ages)) if _ages else "?")
  except Exception as _io_exc:
+  if _aa_recheck_on(): return "상태 확인 실패"
   print(f"[io_warn] aa_circuit_worker_status: {_io_exc}", file=_sys.stderr)
  return ""
 
@@ -701,7 +1113,10 @@ else:
   _sg_reason='aimd_invalid_trickle'
  if _intake_limit<=0:
   # 소프트 게이트(AIMD) 차단: 하드 게이트와 분리. 기아 방지 age-out 판정 뒤에 최종 결정.
-  if _gemini_gate:
+  if _AA_DRY:
+   note(f'dry_run_bypass_gate reason={_sg_reason} band={_lg_res.get("band")}')
+   _intake_limit=None
+  elif _gemini_gate:
    _soft_hold=True
   else:
    note(f'state_gate_hold new_starts=0 reason={_sg_reason} band={_lg_res.get("band")}'); print(0,['state_gate_hold',_sg_reason]); raise SystemExit(0)
@@ -865,6 +1280,8 @@ def _install_qb_parse_cache(_qb):
 
 now=datetime.datetime.now()
 items=[]
+_AA_BLOCK_COUNTS={}
+_DRY_COMPARE=[]
 _wait_files=_snap().wait_files() if _snap_on() else glob.glob(wait+"/*.md")
 _aa_shared=_aa_shared_load(wait) if _AA_SNAP_ON else {}
 _aa_now_ts=_aa_time.time()
@@ -900,7 +1317,10 @@ for f in _wait_files:
    s=open(f,encoding="utf-8",errors="ignore").read()
    _pw_flag=("free_prework_" in s or "선작업 결과" in s)
    d=meta_of(s)
-  if gate_block(s,d,now,pm=_pm): continue
+  _gb_why=gate_block(s,d,now,pm=_pm)
+  if _gb_why:
+   _AA_BLOCK_COUNTS[_gb_why]=_AA_BLOCK_COUNTS.get(_gb_why,0)+1
+   continue
   pr=d.get("priority") or d.get("prio") or "9"
   m=re.search(r"\d+",pr); pr=int(m.group(0)) if m else 9
   _pw=0 if _pw_flag else 1  # 261219-503 본착수 우선가산: 같은 순위면 선작업 붙은 티켓 먼저
@@ -916,25 +1336,39 @@ if str(os.environ.get("BOTTLENECK_RELAY_KIT_V1","1")).strip().lower() not in ("0
    _brk_map[str(_brk_r.get("id") or "")]=(int(_brk_r.get("unblock_count") or 0),int(_brk_r.get("priority_score") or 0))
  except Exception:
   _brk_map={}
+_cp_scores={}
+_cp_summary=None
+if os.getenv("ENV", "1") != "0" and os.getenv("COMPOUND_PRIORITY_V1", "1") == "1":
+ try:
+  _cp_scores, _cp_summary = _compound_rank_items(items, os.path.expanduser("~/.hermes/state/work_core_runs"))
+ except OSError:
+  _cp_scores, _cp_summary = {}, None
 def _aa_sort_key(x):
- _k=_age_weight_key(x[0],x[1],x[2],now.timestamp()) if _age_weight_v1_on() else (x[0],x[1],x[2])
- if _brk_map:
-  _b=_brk_map.get(str(x[4].get("id") or ""))
-  return _k+((-_b[0],-_b[1]) if _b else (0,0))
- return _k
+ _base=_age_weight_key(x[0],x[1],x[2],now.timestamp()) if _age_weight_v1_on() else (x[0],x[1],x[2])
+ if not (_brk_map or _cp_scores): return _base
+ # 270101 중앙배정 기준 실반영: 우선순위+30분 기아 버킷 유지, 그 안에서 후속해제(unblock)->복리(성공확률 confidence/비용 cost/est 완료시간)->나이. 옛 동점 tie-break는 age_ts가 앞이라 사실상 무효였음. 롤백 BOTTLENECK_RELAY_KIT_V1=0+COMPOUND_PRIORITY_V1=0
+ _b=_brk_map.get(str(x[4].get("id") or "")) or (0,0)
+ _tid=str(x[4].get("id") or "").strip()
+ _cp=(0,-_cp_scores[_tid]) if _tid in _cp_scores else (1,0.0)
+ return (x[0],_base[1],-_b[0],-_b[1],_cp[0],_cp[1],x[2],x[1],_tid)
 if _age_weight_v1_on():
- items.sort(key=_aa_sort_key if _brk_map else (lambda x:_age_weight_key(x[0],x[1],x[2],now.timestamp())))  # 261228 AUTO_ASSIGN_AGE_V1 (#60): 같은 순위 안 최고령 대기 티켓 가중 · PROJ3 병목 tie-break
+ items.sort(key=_aa_sort_key if (_brk_map or _cp_scores) else (lambda x:_age_weight_key(x[0],x[1],x[2],now.timestamp())))  # 261228 AUTO_ASSIGN_AGE_V1 (#60): 같은 순위 안 최고령 대기 티켓 가중 · PROJ3 병목/복리 tie-break
  try:
   _oldest_ts=min(it[2] for it in items)
   note(f'oldest_wait_min={int(max(0.0, now.timestamp()-float(_oldest_ts))//60)} waiting_items={len(items)}')
  except Exception:
   pass
 else:
- items.sort(key=_aa_sort_key if _brk_map else (lambda x:(x[0],x[1],x[2])))  # 같은 순위 안에서는 오래 기다린 순(aging) · PROJ3 병목 tie-break
-if os.getenv("COMPOUND_PRIORITY_V1", "0") == "1":
+ items.sort(key=_aa_sort_key if (_brk_map or _cp_scores) else (lambda x:(x[0],x[1],x[2])))  # 같은 순위 안에서는 오래 기다린 순(aging) · PROJ3 병목/복리 tie-break
+if _cp_summary is not None:
  try:
-  _compound_rank_log(items, os.path.expanduser("~/.hermes/state/work_core_runs"))
+  note("compound_priority_v1 " + json.dumps(_cp_summary, ensure_ascii=False, allow_nan=False))
  except OSError:
+  pass
+if os.getenv("ENV", "1") != "0" and os.getenv("RETURN_REASON_CLASSIFY_V1", "0") == "1":
+ try:
+  _log_return_reason_counts(wait, prog)
+ except Exception:
   pass
 if _AA_SNAP_ON:
  _aa_shared_save(_wait_files)
@@ -949,11 +1383,14 @@ if _soft_hold:
   note(f'state_gate_hold new_starts=0 reason={_sg_reason} band={_lg_res.get("band")} aged=0'); print(0,['state_gate_hold',_sg_reason]); raise SystemExit(0)
 _AA_BUDGET_ON=_assign_budget_v1_on()
 _AA_BUDGET=_assign_budget()
+_PINGPONG_BLOCKED=_pingpong_blocked_workers()
 if _AA_BUDGET_ON: note(f"assign_budget heavy_ok={_AA_BUDGET.get('heavy_ok')} heavy_cap={_AA_BUDGET.get('heavy_cap')} heavy_running={_AA_BUDGET.get('heavy_running')} light_ok={_AA_BUDGET.get('light_ok')} band={_AA_BUDGET.get('band')} psi={_AA_BUDGET.get('cpu_psi')} why={_AA_BUDGET.get('why')}")
 moved=[]
 for a in agents:
  if _intake_limit is not None and len(moved)>=_intake_limit: break
  try:
+  if _aa_quota_agent_exhausted(a):
+   note(f'quota_skip agent={a} reason=quota_ledger_ge95'); continue  # 270101 WIRE-QUOTA-ASSIGN: 한도 원장 ≥95% 계정 회피(별칭 포함)
   # 2026-12-20 지우님 정정: 휴먼 지시가 있어도 명단에 박지 말고 실제 상태값 확인과 본인 소통을 먼저 한다.
   # agent_state state가 working/idle이면 배정하고 human일 때만 제외한다. 상태값 없을 때만 판정기 보조.
   try:
@@ -987,9 +1424,9 @@ for a in agents:
   # 261228 구조개선-19 AUTO_ASSIGN_CIRCUIT_V1: 15분+ 무신호(quiet/ghost) 워커 배정 즉시 제외
   if _aa_circuit_on():
    try:
-    _cb=aa_circuit_block(a)
+    _cb=aa_circuit_block(a, verdict=_vd if _gemini_gate else None)
    except Exception:
-    _cb=""
+    _cb="상태 확인 실패" if _aa_recheck_on() else ""
    if _cb:
     note(f"circuit_skip agent={a} reason={_cb}"); continue
   dpath=os.path.join(prog,a); os.makedirs(dpath,exist_ok=True)
@@ -1005,7 +1442,7 @@ for a in agents:
   except Exception:
    note("assign_gate_unavailable"); continue
   if _AA_SNAP_ON: _aa_snap_prime()
-  for it in items:
+  for it in _aa_ctx_order(items, a):
    _desig=(it[4].get("owner") or "").strip()
    if not _desig or _desig.lower() in ("any","미정","none","null"):
     _desig=(it[4].get("fallback_owner") or "").strip()
@@ -1013,10 +1450,18 @@ for a in agents:
    try:
     import pathlib as _pl
     _m,_b=_qb.parse(_pl.Path(it[3]))
+    if _aa_room_snapshot(it[4]) and it[4].get("claimable","").lower() in ("false","0","no","n"):
+     # 표시용 과거 자원 부족만 재판정. 오류 시 허용하는 표시용 경로만으로 통과시키지 않는다.
+     from zr_modules import adaptive_sched_v1 as _sched
+     _room=_sched.admit_for_canary(dict(_m,_body=str(_b or "")[:800]),who=a)
+     if not (_room.get("allow") is True and (_room.get("room",0)>0 or _room.get("aging") is True)): continue
     if not _canonical_candidate_allowed(_qb,_gate,_pl.Path(Q),_m,_b,a): continue
    except Exception:
     continue
    if _no_reclaim_block(it[4],a): continue  # AA058 반납한 사람에게 다시 배정 금지
+   _pp_tid=str(it[4].get("id") or "").strip()
+   if a.lower() in _PINGPONG_BLOCKED.get(_pp_tid, ()):
+    note(f"pingpong_skip ticket={_pp_tid} agent={a}"); continue
    if _AA_BUDGET_ON:
     _ulane=_ticket_usage_lane(it[4])
     if _ulane=="heavy" and not _AA_BUDGET.get("heavy_ok"): continue
@@ -1040,7 +1485,18 @@ for a in agents:
   _pick_idx=items.index(pick); items.pop(_pick_idx); pr,_pw,mt,f,_=pick
   dest=os.path.join(dpath,os.path.basename(f))
   if _AA_DRY:
-   moved.append('DRY:'+a+':'+os.path.basename(f)[:36]); continue
+   moved.append('DRY:'+a+':'+os.path.basename(f)[:36])
+   try:
+    _DRY_COMPARE.append({"ticket":str(pick[4].get("id") or os.path.basename(f)),"recommended_worker":a,
+     "basis":{"owner":_desig or "any","priority":pick[4].get("priority") or pick[4].get("prio") or "",
+              "lane":_ticket_usage_lane(pick[4]),
+              "perf_score":(_PERF_SCORES.get(str(a).lower()) if "_PERF_SCORES" in globals() else None),
+              "context_affinity":bool(_aa_ctx_tokens(pick[4]) & _aa_ctx_worker_files(a))},
+     "current_claim":{"status":pick[4].get("status") or "","claimed_by":pick[4].get("claimed_by") or "",
+                      "leased_by":pick[4].get("leased_by") or "","lease_until":pick[4].get("lease_until") or ""}})
+   except Exception:
+    pass
+   continue
   _tid = str(pick[4].get("id") or "").strip()
   _claim_state,_claim_reason = _canonical_auto_claim(_tid,a,f,dest,Q)
   if _claim_state != "ok":
@@ -1053,5 +1509,17 @@ for a in agents:
  except Exception:
   continue
 _waiting_n=_snap().wait_count() if _snap_on() else len(glob.glob(wait+'/*.md'))
-note(f"assigned={len(moved)} {moved} waiting={_waiting_n} roster={len(agents)}")
+if _AA_DRY:
+ _gf_en=sum(1 for r in _GF_WORKERS_ROWS if r[2]==1)
+ _aged_n=sum(1 for it in items if (now.timestamp()-it[2])>=1800)
+ note(f"dry_run_rehearsal gf_workers={_gf_en}/{len(_GF_WORKERS_ROWS)} waiting={_waiting_n} eligible_items={len(items)} aged_30m={_aged_n} pingpong_blocked={len(_PINGPONG_BLOCKED)} assigned={len(moved)} {moved}")
+ _bc=dict(sorted(_AA_BLOCK_COUNTS.items(), key=lambda kv:(-kv[1], kv[0]))[:8])
+ if _bc:
+  _bline="dry_run_blocked_reasons "+json.dumps({"blocked_total":sum(_AA_BLOCK_COUNTS.values()),"distinct":len(_AA_BLOCK_COUNTS),"reasons":_bc}, ensure_ascii=False, allow_nan=False)
+  note(_bline); print(_bline)
+ for _row in _DRY_COMPARE:
+  _cl="dry_run_compare "+json.dumps(_row, ensure_ascii=False, allow_nan=False)
+  note(_cl); print(_cl)
+else:
+ note(f"assigned={len(moved)} {moved} waiting={_waiting_n} roster={len(agents)}")
 print(len(moved),moved)

@@ -1,0 +1,23 @@
+<script>
+/* 261229 공용 오디오 엔진 연결: 잠자기 타이머·재생 속도·무음 건너뛰기 (261225-P1-SHARED-AUDIO-ENGINE-MODULE) */
+(function(){
+  function bind(){
+    try{
+      var a=document.getElementById('aud');
+      if(!a||!window.AudioPlayerModule||a.__apm) return;
+      var p=AudioPlayerModule.attach(a,{storageKey:'mw-apm'});
+      if(!p) return;
+      window.__mwAudioPlayer=p;
+      var sl=document.getElementById('setSleepTimer'), rt=document.getElementById('setRate'), sk=document.getElementById('setSkipSilence');
+      var s=p.state();
+      if(rt) rt.value=String(s.rate);
+      if(sk) sk.classList.toggle('on', !!s.skipSilence);
+      if(sl) sl.value=s.sleepMinutes?String(s.sleepMinutes):'0';
+      if(rt) rt.addEventListener('change', function(){ p.setRate(parseFloat(rt.value)||1); });
+      if(sl) sl.addEventListener('change', function(){ var v=sl.value; if(v==='0') p.setSleepTimer(null); else if(v==='track') p.setSleepTimer('track'); else p.setSleepTimer(parseInt(v,10)); });
+      if(sk) sk.addEventListener('click', function(){ var on=!sk.classList.contains('on'); sk.classList.toggle('on', on); p.setSkipSilence(on); });
+    }catch(e){}
+  }
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', bind); else bind();
+})();
+</script>

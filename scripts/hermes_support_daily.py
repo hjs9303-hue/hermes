@@ -15,9 +15,6 @@ except Exception:
     def _atomic_write_text(path, text, encoding="utf-8", **kw):
         with open(path, "w", encoding=encoding) as _f:
             _f.write(text)
-    def _atomic_write_bytes(path, data, **kw):
-        with open(path, "wb") as _f:
-            _f.write(data)
 import json, os, sys, urllib.request
 from pathlib import Path
 from datetime import datetime
@@ -78,6 +75,45 @@ def _free_helper():
         return None
 
 
+
+def _zt680_neon_path():
+    import sys as _s
+    _hd = str(Path(__file__).resolve().parent / "neon_live_c")
+    if _hd not in _s.path:
+        _s.path.insert(0, _hd)
+
+
+def _z03_proposal_summary(picked):
+    """261231-680 z03: 제안 TOP5 0토큰 3줄 요약. ZERO_PROPOSAL_SUMMARY_V1=0/ENV=0/예외면 None -> 기존 LLM."""
+    try:
+        _zt680_neon_path()
+        from zero_token_replacements.z03_proposal_top5_summary import summarize_proposal_top5_zero_token
+        out = summarize_proposal_top5_zero_token(picked)
+        return out.strip() if isinstance(out, str) and out.strip() else None
+    except Exception:
+        return None
+
+
+def _p01_study_tip_prefilter(q, seen_q_hashes):
+    """261231-680 p01: 암기팁 선필터. PREFILTER_STUDY_TIPS_V1=0/ENV=0이면 call_llm, 예외면 None -> 기존 경로."""
+    try:
+        _zt680_neon_path()
+        from pre_filter_hooks.p01_study_tips_prefilter import prefilter_study_tip_item
+        return prefilter_study_tip_item(q, seen_q_hashes=seen_q_hashes)
+    except Exception:
+        return None
+
+
+def _z05_passive_probe():
+    """261231-680 z05: 로컬 /health 수동 측정. ZERO_PASSIVE_PROBE_V1=0/ENV=0/예외면 None -> 기존 실호출 측정."""
+    try:
+        _zt680_neon_path()
+        from zero_token_replacements.z05_passive_endpoint_health import passive_probe_endpoints_zero_token
+        return passive_probe_endpoints_zero_token()
+    except Exception:
+        return None
+
+
 def _daily_ticket():
     """261231 WAVE2-ATTR: support-daily 배치 작업명 — ask_free_llm 이 이미 쓰던 규약(job=daily, item=오늘 날짜)을 그대로 재사용한다."""
     try:
@@ -134,8 +170,8 @@ def run_proposal_top5():
     picked = (clean or items)[:5]
     ans = "\n".join(f"{idx}. {line[2:]}" for idx, line in enumerate(picked, 1))
     # 261224-SUPPORT: 무료 AI 3줄 요약 보조 연결(실패해도 0원 결과는 그대로) — free_llm_helper 자동 우회
-    _sum = ""
-    if os.environ.get("SUPPORT_FREE_HELPER", "1") != "0":
+    _sum = _z03_proposal_summary(picked) or ""
+    if not _sum and os.environ.get("SUPPORT_FREE_HELPER", "1") != "0":
         _fh = _free_helper()
         if _fh is not None:
             try:
@@ -162,6 +198,7 @@ def run_study_tips_batch(limit=10):
             except Exception:
                 pass
     added = 0
+    _seen_qh = set()  # 261231-680 p01 중복 문제 건너뛰기용
     with TIPS_OUT.open("a", encoding="utf-8") as out:
         for idx, q in enumerate(items):
             if added >= limit:
@@ -173,6 +210,9 @@ def run_study_tips_batch(limit=10):
             if not qtext:
                 continue
             ans_txt = str(q.get("answer") or q.get("correct") or q.get("answer_text") or "")[:120]
+            _pf = _p01_study_tip_prefilter(q, _seen_qh)
+            if _pf and _pf.get("action") == "skip":
+                continue
             prompt = (
                 "부산교통공사 운전직(9급) 수험생용 핵심 암기 팁 1~2줄 초안을 작성한다. "
                 "반드시 '~이다/~한다' 명료체로만 쓰고, 인사말/감탄사 없이 핵심 구분 포인트만 적는다.\n"
@@ -182,7 +222,10 @@ def run_study_tips_batch(limit=10):
             # 261224-SUPPORT: explain_wrong_item_github → explain_wrong_item 체인(GitHub Models→Cerebras→Groq→OpenRouter)
             _exp = str(q.get("explanation") or q.get("commentary") or "").strip()
             _src = ""
-            if _exp:
+            if _pf and _pf.get("action") == "zero_token" and _pf.get("tip"):
+                tip = str(_pf["tip"])[:180]
+                _src = str(_pf.get("src") or "p01_zero_token")
+            elif _exp:
                 tip = _exp[:180]
                 _src = "bank"
             elif _d10_rules_on("TIPS") and q.get("explain"):
@@ -597,15 +640,17 @@ def run_free_lane_report():
     """지원팀 무료망 상태 리포트를 NAS 공유/지원팀_무료망_상태.md 로 갱신한다."""
     now_s = datetime.now().strftime("%Y-%m-%d %H:%M")
     lines = ["# 지원팀 무료망 상태 (자동 갱신: %s)" % now_s, "",
-             "> `free_llm_helper.probe_free_endpoints()` 가 공개 질문 1개로 실제 호출 상태를 잰 결과입니다(0토큰, 무료 경로만).",
+             "> 261231-680 z05 수동 측정(로컬 /health, 0토큰) 결과입니다. ZERO_PASSIVE_PROBE_V1=0 이면 기존 공개 질문 실호출 측정으로 돌아갑니다.",
              "> 200이지만 본문이 비면 실패로 봅니다. `/models` 목록만 200 인 곳은 대화 가능으로 보지 않습니다.", ""]
-    fh = _free_helper()
-    probed = []
-    if fh is not None:
-        try:
-            probed = fh.probe_free_endpoints() or []
-        except Exception:
-            probed = []
+    probed = _z05_passive_probe()
+    if probed is None:
+        fh = _free_helper()
+        probed = []
+        if fh is not None:
+            try:
+                probed = fh.probe_free_endpoints() or []
+            except Exception:
+                probed = []
     active_ok = 0
     active_n = 0
     if probed:

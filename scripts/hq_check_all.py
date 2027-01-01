@@ -21,9 +21,6 @@ except Exception:
     def _atomic_write_text(path, text, encoding="utf-8", **kw):
         with open(path, "w", encoding=encoding) as _f:
             _f.write(text)
-    def _atomic_write_bytes(path, data, **kw):
-        with open(path, "wb") as _f:
-            _f.write(data)
 import json
 import sys, os, subprocess, sys, datetime, time, urllib.request
 from pathlib import Path
@@ -396,8 +393,8 @@ def _check_protected_core_and_timers():
                     else:
                         _ok = _core_lock_relock(cf)
                         warnings.append(f"PERM_RELOCKED:{p.name}" if _ok else f"PERM_OPEN:{p.name}")
-            except Exception:
-                pass
+            except Exception as _silent_e:
+                print("[silent-io] scripts/hq_check_all.py:396 %r" % (_silent_e,), file=sys.stderr)
     # Check active timer count (baseline <= 78)
     t_out = subprocess.getoutput("systemctl --user list-timers --all --no-pager --plain | grep -c '.timer' || echo 0")
     try:
@@ -526,8 +523,8 @@ def main():
         _prev=json.loads(open(OUT,encoding='utf-8').read())
         _age=(datetime.datetime.now()-datetime.datetime.fromisoformat(_prev['시각'])).total_seconds()/60
         if _age>25: warn.append('점검 결과 갱신 멈춤 %.0f분' % _age)  # 2026-12-23 #92: 실효 주기 16분(hub throttle 900s)이라 15분 기준은 매번 오탐
-    except Exception:
-        pass
+    except Exception as _silent_e:
+        print("[silent-io] scripts/hq_check_all.py:526 %r" % (_silent_e,), file=sys.stderr)
     for _n in ('문서','색인'):
         if res.get(_n,{}).get('rc') not in (None,0): warn.append('%s 확인 실패' % _n)
     # 261227-293: 뒤에서 따로 채운 결과(비밀·보류루프·보류해제·hold청소·잠금자체시험)도 같은 규칙으로 본다.
@@ -686,8 +683,8 @@ def _daily_10pm_ntfy_summary():
         _ncp.push_notice("hq_daily_summary", "📊 오늘 공장 실적 요약", msg, gap_min=0, again_hours=0)
         stamp.parent.mkdir(parents=True, exist_ok=True)
         _atomic_write_text(stamp, today)
-    except Exception:
-        pass
+    except Exception as _silent_e:
+        print("[silent-io] scripts/hq_check_all.py:686 %r" % (_silent_e,), file=sys.stderr)
 _daily_10pm_ntfy_summary()
 
 

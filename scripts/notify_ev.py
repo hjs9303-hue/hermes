@@ -31,16 +31,16 @@ def _read_token():
             t = fh.read().strip()
         if t:
             return t
-    except OSError:
-        pass
+    except OSError as _silent_e:
+        print("[silent-io] scripts/notify_ev.py:34 %r" % (_silent_e,), file=sys.stderr)
     try:
         with open(AGENT_KEYS, encoding="utf-8") as fh:
             keys = (json.load(fh).get("keys") or {})
         for name, k in keys.items():
             if name in ("keyring_2", "keyring2"):
                 return str(k)
-    except Exception:
-        pass
+    except Exception as _silent_e:
+        print("[silent-io] scripts/notify_ev.py:42 %r" % (_silent_e,), file=sys.stderr)
     return ""
 
 

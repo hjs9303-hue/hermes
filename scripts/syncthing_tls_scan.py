@@ -16,6 +16,20 @@ STATE = os.path.join(HOME, ".hermes", "state", "syncthing_tls_scan.json")
 THRESH = (30, 14, 7, 1)
 
 
+def _honest():
+    return os.environ.get("SYNCTHING_TLS_HONEST_V1", "1").strip() != "0"
+
+
+def _rc(out):
+    # 261231-786 체크2: 못 본 것(NOT_SEEN)=rc2, 오류=rc1, 정상=rc0
+    if not _honest():
+        return 0
+    errs = out.get("errors") or []
+    if any(e.startswith("NOT_SEEN") for e in errs):
+        return 2
+    return 1 if errs else 0
+
+
 def _on(env):
     return os.environ.get(env, "1").strip() != "0"
 
@@ -62,8 +76,13 @@ def scan(state_path=STATE):
     except Exception:
         state = {}
     out = {"ts": datetime.now().isoformat(timespec="seconds")}
+    errors = []
     if _on("TIMER_SYNCTHING_SCAN"):
-        n = count_conflicts(_paths())
+        paths = _paths(CFG)
+        out["syncthing_paths"] = len(paths)
+        if not paths:
+            errors.append("NOT_SEEN:syncthing_config")
+        n = count_conflicts(paths)
         prev = state.get("conflicts")
         out["conflicts"] = n
         if prev is not None and n > prev:
@@ -73,8 +92,16 @@ def scan(state_path=STATE):
         out["syncthing"] = "off"
     if _on("TIMER_TLS_AUDIT"):
         res = {}
-        for c in sorted(glob.glob(CERTS)):
-            dl = days_left(c)
+        certs = sorted(glob.glob(CERTS))
+        out["tls_certs"] = len(certs)
+        if not certs:
+            errors.append("NOT_SEEN:tls_certs")
+        for c in certs:
+            try:
+                dl = days_left(c)
+            except Exception as e:
+                errors.append("%s:%s" % (os.path.basename(c), type(e).__name__))
+                continue
             res[os.path.basename(c)] = dl
             t = bucket(dl)
             if t is not None:
@@ -89,6 +116,9 @@ def scan(state_path=STATE):
             json.dump(state, f, ensure_ascii=False)
     except OSError as e:
         out["state_err"] = str(e)
+        errors.append("STATE_WRITE:%s" % type(e).__name__)
+    out["errors"] = errors
+    out["ok"] = not errors
     return out
 
 
@@ -108,6 +138,19 @@ def selftest():
         dl = days_left(cert)
         assert dl in (12, 13, 14), dl
         assert bucket(dl) == 14 and bucket(dl - 7) == 7 and bucket(31) is None
+        # 정직화: 설정·인증서 없음은 정상 0건이 아니라 NOT_SEEN rc2
+        global CFG, CERTS
+        _cfg, _certs = CFG, CERTS
+        CFG = os.path.join(td, "nope", "config.xml")
+        CERTS = os.path.join(td, "nope", "*.fullchain.pem")
+        o2 = scan(os.path.join(td, "st2.json"))
+        assert o2["ok"] is False and _rc(o2) == 2, o2
+        assert "NOT_SEEN:syncthing_config" in o2["errors"], o2
+        assert "NOT_SEEN:tls_certs" in o2["errors"], o2
+        os.environ["SYNCTHING_TLS_HONEST_V1"] = "0"
+        assert _rc(o2) == 0  # 롤백
+        os.environ.pop("SYNCTHING_TLS_HONEST_V1")
+        CFG, CERTS = _cfg, _certs
         os.environ["TIMER_SYNCTHING_SCAN"] = "0"
         os.environ["TIMER_TLS_AUDIT"] = "0"
         st = os.path.join(td, "st.json")
@@ -121,4 +164,6 @@ def selftest():
 if __name__ == "__main__":
     if "--selftest" in sys.argv:
         raise SystemExit(selftest())
-    print(json.dumps(scan(), ensure_ascii=False))
+    _out = scan()
+    print(json.dumps(_out, ensure_ascii=False))
+    raise SystemExit(_rc(_out))

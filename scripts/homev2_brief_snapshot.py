@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import glob
+import hashlib
 import importlib.util
 import json
 import os
@@ -31,11 +32,15 @@ import time
 import urllib.request
 from pathlib import Path
 
+_SCRIPT_HERMES = Path(__file__).resolve().parent.parent
 HOME = Path.home()
-HERMES = HOME / ".hermes"
-DASH = HERMES / "services" / "runtime" / "dashboard"
-SCRIPTS = HERMES / "scripts"
-STATE_DIR = HERMES / "state"
+HERMES = Path(
+    os.environ.get("HERMES_HOME")
+    or (str(_SCRIPT_HERMES) if (_SCRIPT_HERMES / "services" / "runtime" / "dashboard").is_dir() else str(HOME / ".hermes"))
+)
+DASH = Path(os.environ.get("HOMEV2_DASH") or str(HERMES / "services" / "runtime" / "dashboard"))
+SCRIPTS = _SCRIPT_HERMES / "scripts" if (_SCRIPT_HERMES / "scripts").is_dir() else (HERMES / "scripts")
+STATE_DIR = Path(os.environ.get("HOMEV2_STATE_DIR") or str(HERMES / "state"))
 SHIFT_DB = DASH / "shift_dia.db"
 SHIFT_DATA = DASH / "shift_data.json"
 QUEUE_DB = STATE_DIR / "queue.db"
@@ -45,6 +50,16 @@ STATE_PATH = STATE_DIR / "homev2_shift_brief.json"
 RUNS_CACHE_PATH = STATE_DIR / "homev2_runs_cache.json"   # HB_RUNS_CACHE_V1: work_core_runs 영수증 지문 캐시
 OUT_SHIFT = DASH / "homev2_shift_brief.json"
 OUT_OPS = DASH / "homev2_ops_summary.json"
+ZERO_LIFE_COMBO = Path(
+    os.environ.get("HOMEV2_LIFE_COMBO_MD")
+    or str(HERMES / "data" / "zero_reports" / "00_아침_생활합본_최신.md")
+)
+LIFEAPP_LINK_FLAG = "LIFEAPP_LINK_V1"
+LIFEAPP_BRIEF_MD_FLAG = "LIFEAPP_LINK_BRIEF_MD_V1"
+ALLOWED_STUDY_SUBJECTS = ("기계", "법령", "NCS", "면접")
+_FORBIDDEN_CLAIM_RE = re.compile(
+    r"(의학적\s*(진단|처방|소견)|재활\s*처방|승무\s*(적합|부적합|가능|불가)|운전\s*(적합|부적합|가능|불가))"
+)
 LOCAL_API = "http://127.0.0.1:8082"
 KST = dt.timezone(dt.timedelta(hours=9))
 FLAG = "HOMEV2_SHIFT_BRIEF_V1"
@@ -111,6 +126,13 @@ def _load_shift_module():
     spec = importlib.util.spec_from_file_location("shift_morning_brief_ssot", str(p))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)  # main() 은 __name__ 가드라 실행되지 않음
+    # 격리 테스트·커스텀 DASH 환경에서도 정본 DB/JSON 경로를 일관되게 사용
+    mod.DASH = str(DASH)
+    mod.SHIFT_DB = str(SHIFT_DB)
+    mod.SHIFT_DATA = str(SHIFT_DATA)
+    core_js = DASH / "shift_src" / "modules" / "00-core.js"
+    if core_js.is_file():
+        mod.CORE_JS = str(core_js)
     return mod
 
 
@@ -165,6 +187,8 @@ def build_shift_brief(now: dt.datetime) -> dict:
                 "start": rec.get("start") or None,
                 "end": rec.get("end") or None,
                 "leave_home": rec.get("leave_home") or None,
+                "home": rec.get("home") or None,
+                "gwangan_exit_min": rec.get("gwangan_exit_min") or None,
                 "note": rec.get("note") or "",
                 "src": src,
             }
@@ -648,6 +672,849 @@ def build_ops_summary(now: dt.datetime) -> dict:
     return out
 
 
+# ───────────────────────────── 생활앱 4경로 실데이터 연동 (270101-IMPL3-LIFEAPP-LINK) ─────────────────────────────
+def _life_link_on() -> bool:
+    return str(os.environ.get(LIFEAPP_LINK_FLAG, "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _life_brief_md_on() -> bool:
+    return str(os.environ.get(LIFEAPP_BRIEF_MD_FLAG, "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _sha_obj(obj) -> str:
+    raw = json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _parse_hhmm_min(val) -> int | None:
+    if not val:
+        return None
+    s = str(val).strip()
+    next_day = "(+1)" in s
+    m = re.match(r"^(\d{1,2}):(\d{2})", s)
+    if not m:
+        return None
+    h, mi = int(m.group(1)), int(m.group(2))
+    if not (0 <= h <= 23 and 0 <= mi <= 59):
+        return None
+    return h * 60 + mi + (1440 if next_day else 0)
+
+
+def _fmt_hhmm_min(mins: int) -> str:
+    m = int(mins) % 1440
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+def _read_json_safe(path: Path, default=None):
+    try:
+        if path.is_file():
+            return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return default
+
+
+def _load_shift_rev(db_path: Path, emp: str = EMP) -> int:
+    if not db_path.is_file():
+        return 0
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
+        try:
+            row = con.execute("SELECT rev FROM shift_rev WHERE emp=?", (str(emp),)).fetchone()
+            return int(row[0]) if row and row[0] is not None else 0
+        finally:
+            con.close()
+    except Exception:
+        return 0
+
+
+def _load_user_prefs() -> dict:
+    p = Path(os.environ.get("LIFEAPP_USER_PREFS") or str(STATE_DIR / "life_user_prefs.json"))
+    raw = _read_json_safe(p, {})
+    return raw if isinstance(raw, dict) else {}
+
+
+def _load_life_items_ro(today_s: str) -> list[dict]:
+    """life_items.db(mode=ro) 우선, 없으면 data/life_items.json(읽기 전용)에서 미완료 일정·마감을 읽는다."""
+    dbp = DASH / "life_items.db"
+    items: list[dict] = []
+    if dbp.is_file():
+        try:
+            con = sqlite3.connect(f"file:{dbp}?mode=ro", uri=True, timeout=5)
+            con.row_factory = sqlite3.Row
+            try:
+                rows = con.execute("SELECT * FROM life_items WHERE COALESCE(done,0)=0 ORDER BY date, created").fetchall()
+                for r in rows:
+                    items.append({k: r[k] for k in r.keys() if r[k] is not None})
+            finally:
+                con.close()
+        except Exception:
+            items = []
+    if not items:
+        raw = _read_json_safe(DASH / "data" / "life_items.json", {})
+        if isinstance(raw, dict) and isinstance(raw.get("items"), list):
+            items = [it for it in raw["items"] if isinstance(it, dict) and not it.get("done")]
+    today_d = dt.date.fromisoformat(today_s)
+    out = []
+    for it in items:
+        ds = str(it.get("date") or "").strip()[:10]
+        if not ds:
+            continue
+        try:
+            d = dt.date.fromisoformat(ds)
+        except ValueError:
+            continue
+        diff = (d - today_d).days
+        if diff < 0 or diff > 3:
+            continue
+        # note/title에 HH:MM-HH:MM 또는 HH:MM~HH:MM 구간이 있으면 비충돌 차단 구간으로 인식
+        txt = f"{it.get('title') or ''} {it.get('note') or ''}"
+        tm = re.search(r"(\d{1,2}:\d{2})\s*[-~]\s*(\d{1,2}:\d{2})", txt)
+        s_min = _parse_hhmm_min(tm.group(1)) if tm else None
+        e_min = _parse_hhmm_min(tm.group(2)) if tm else None
+        if s_min is not None and e_min is not None and e_min <= s_min:
+            s_min, e_min = None, None
+        out.append({
+            "id": str(it.get("id") or ""),
+            "tab": str(it.get("tab") or "family"),
+            "title": str(it.get("title") or "생활 일정")[:60],
+            "date": ds,
+            "days_left": diff,
+            "start_min": s_min if diff == 0 else None,
+            "end_min": e_min if diff == 0 else None,
+            "source": "life_items.db",
+        })
+    return out
+
+
+def _merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    clean = sorted((max(0, int(s)), min(1440, int(e))) for s, e in intervals if int(e) > int(s))
+    if not clean:
+        return []
+    merged = [clean[0]]
+    for s, e in clean[1:]:
+        ps, pe = merged[-1]
+        if s <= pe:
+            merged[-1] = (ps, max(pe, e))
+        else:
+            merged.append((s, e))
+    return merged
+
+
+def _subtract_intervals(base: list[tuple[int, int]], busy: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    res = list(base)
+    for bs, be in _merge_intervals(busy):
+        nxt = []
+        for s, e in res:
+            if be <= s or bs >= e:
+                nxt.append((s, e))
+            else:
+                if s < bs:
+                    nxt.append((s, bs))
+                if be < e:
+                    nxt.append((be, e))
+        res = nxt
+    return [(s, e) for s, e in res if e - s >= 15]
+
+
+def _compute_availability(shift_brief: dict, life_events: list[dict], prefs: dict, now: dt.datetime) -> dict:
+    """교번 정본 시각(하드코딩 0)과 생활·사용자 고정 일정을 빼고 가용시간 슬롯을 계산한다."""
+    today = shift_brief.get("today") or {}
+    prev = shift_brief.get("prev") or {}
+    st = str(today.get("type") or "unknown")
+    wake = _parse_hhmm_min(prefs.get("wake_hhmm"))
+    sleep = _parse_hhmm_min(prefs.get("sleep_hhmm"))
+    wake = 420 if wake is None else max(0, min(720, wake))        # 사용자 활동 창 시작(출퇴근 시각 아님)
+    sleep = 1380 if sleep is None else max(wake + 120, min(1440, sleep))
+
+    busy: list[dict] = []
+    # 1) 어제 야간 근무가 자정을 넘어 오늘 아침까지 이어지는 구속 구간 (정본 prev.end 기준)
+    if prev.get("type") == "night":
+        pe = _parse_hhmm_min(prev.get("end"))
+        if pe is not None and pe < 1440:
+            busy.append({"start_min": 0, "end_min": pe, "kind": "prev_night_shift", "label": f"어제 야간 연장(~{prev.get('end')})"})
+
+    # 2) 오늘 교번 정본 구속 구간 (leave_home/start ~ home/gwangan_exit_min/end — 출퇴근 시각 하드코딩 0)
+    work_s = _parse_hhmm_min(today.get("leave_home")) or _parse_hhmm_min(today.get("start"))
+    work_e = _parse_hhmm_min(today.get("home")) or _parse_hhmm_min(today.get("gwangan_exit_min")) or _parse_hhmm_min(today.get("end"))
+    if st in ("day", "d1") and work_s is not None and work_e is not None:
+        busy.append({
+            "start_min": work_s,
+            "end_min": min(1440, work_e),
+            "kind": "shift_work",
+            "label": f"교번 근무·이동({_fmt_hhmm_min(work_s)}~{_fmt_hhmm_min(min(1440, work_e))})",
+        })
+    elif st == "night" and work_s is not None:
+        # 야간 출근 전 40분 출발·정비 여유(shift_commute_rules.v1.json constants.work_start_after_clock_in_min 참조)
+        busy.append({
+            "start_min": work_s,
+            "end_min": 1440,
+            "kind": "shift_night",
+            "label": f"야간 근무·출근({_fmt_hhmm_min(work_s)}~)",
+        })
+    elif st == "rest":
+        # 야간 직후 비번: 종료 시각까지 구속 + 회복 수면 보호(종료 후 360분=6시간 우선 확보)
+        re_end = _parse_hhmm_min(today.get("end")) or _parse_hhmm_min(prev.get("end"))
+        if re_end is not None and re_end < 1440:
+            busy.append({"start_min": 0, "end_min": re_end, "kind": "post_night_end", "label": f"야간 종료(~{_fmt_hhmm_min(re_end)})"})
+            rec_end = min(sleep, re_end + 360)
+            busy.append({"start_min": re_end, "end_min": rec_end, "kind": "recovery_rest", "label": f"비번 수면·회복 우선({_fmt_hhmm_min(re_end)}~{_fmt_hhmm_min(rec_end)})"})
+
+    # 3) 생활 일정(life_items.db) 시간 구간
+    for ev in life_events:
+        if ev.get("start_min") is not None and ev.get("end_min") is not None:
+            busy.append({
+                "start_min": int(ev["start_min"]),
+                "end_min": int(ev["end_min"]),
+                "kind": "life_event",
+                "label": f"생활 일정: {ev['title']}",
+            })
+
+    # 4) 사용자 직접 고정 일정 (최우선 비충돌 보호)
+    for pev in (prefs.get("pinned_events") or []):
+        if not isinstance(pev, dict):
+            continue
+        pdate = str(pev.get("date") or today.get("date") or "")
+        if pdate and pdate != str(today.get("date") or ""):
+            continue
+        ps = _parse_hhmm_min(pev.get("start"))
+        pe = _parse_hhmm_min(pev.get("end"))
+        if ps is not None and pe is not None and pe > ps:
+            busy.append({
+                "start_min": ps,
+                "end_min": pe,
+                "kind": "user_pinned",
+                "label": f"사용자 고정: {str(pev.get('title') or '일정')[:40]}",
+            })
+
+    free_raw = _subtract_intervals([(wake, sleep)], [(b["start_min"], b["end_min"]) for b in busy])
+    slots = []
+    for s, e in free_raw:
+        if st in ("day", "d1") and work_s is not None:
+            tag = "before_work" if e <= work_s else "after_work"
+            label = "출근 전 가용" if tag == "before_work" else "퇴근 후 가용"
+        elif st == "night":
+            tag = "before_work"
+            label = "야간 출근 전 가용"
+        elif st == "rest":
+            tag = "post_night_afternoon"
+            label = "비번 회복 후 가용"
+        else:
+            tag = "off_morning" if s < 720 else ("off_afternoon" if s < 1080 else "off_evening")
+            label = "휴무 가용"
+        slots.append({
+            "start_min": s,
+            "end_min": e,
+            "start": _fmt_hhmm_min(s),
+            "end": _fmt_hhmm_min(e),
+            "minutes": e - s,
+            "tag": tag,
+            "label": label,
+        })
+
+    return {
+        "date": today.get("date") or now.date().isoformat(),
+        "shift_type": st,
+        "shift_badge": today.get("badge") or "",
+        "shift_label": today.get("type_label") or "",
+        "shift_src": today.get("src") or "",
+        "commute_from_ssot": True,
+        "hardcoded_commute": False,
+        "day_window": {"start": _fmt_hhmm_min(wake), "end": _fmt_hhmm_min(sleep), "source": "user_pref" if (prefs.get("wake_hhmm") or prefs.get("sleep_hhmm")) else "default_day_window"},
+        "blocked": busy,
+        "slots": slots,
+        "total_free_min": sum(s["minutes"] for s in slots),
+    }
+
+
+def _norm_study_subject(raw: str) -> str | None:
+    """공부앱 4과목(NCS·기계·법령·면접)만 정규화. 그 외 과목은 None으로 제외."""
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    low = s.lower()
+    if any(k in low for k in ("전과목", "전기", "etc", "기타")):
+        return None
+    if "ncs" in low or any(k in s for k in ("의사소통", "수리", "문제해결", "자원관리", "정보능력")):
+        return "NCS"
+    if "법령" in s or "law" in low or "철도안전" in s:
+        return "법령"
+    if "면접" in s or "interview" in low or low == "iv":
+        return "면접"
+    if "기계" in s or "역학" in s or "machine" in low or "mech" in low:
+        return "기계"
+    return None
+
+
+def _read_study_signals(now: dt.datetime) -> dict:
+    """study-v2 정본(study_review.db · study_planner.json · study_attempts.json) 읽기 전용 집계(복제 0)."""
+    today_s = now.date().isoformat()
+    out = {
+        "source_ok": False,
+        "allowed_subjects": list(ALLOWED_STUDY_SUBJECTS),
+        "daily_goal_min": 180,
+        "fsrs_due": {k: 0 for k in ALLOWED_STUDY_SUBJECTS},
+        "fsrs_total": 0,
+        "wrong_counts": {k: 0 for k in ALLOWED_STUDY_SUBJECTS},
+        "weak_concepts": [],
+        "top_wrong_sections": [],
+        "today_solved": 0,
+        "today_right": 0,
+        "last_event_id": 0,
+        "last_event_ts": "",
+        "pack_counts": {},
+    }
+    planner = _read_json_safe(DASH / "data" / "study_planner.json", {})
+    if isinstance(planner, dict):
+        g = planner.get("goals") or {}
+        if isinstance(g, dict) and isinstance(g.get("daily_min"), (int, float)) and g["daily_min"] > 0:
+            out["daily_goal_min"] = int(g["daily_min"])
+
+    # 4과목 팩 메타(존재 여부와 문항 수만 확인 — 복제 없음)
+    for key, fn in (("NCS", "pack_v3_ncs.json"), ("기계", "pack_v3_mech.json"), ("법령", "pack_v3_law.json"), ("면접", "pack_v3_iv.json")):
+        pk = _read_json_safe(DASH / "study-v2" / "data" / fn)
+        if isinstance(pk, dict):
+            out["pack_counts"][key] = int(pk.get("count") or len(pk.get("items") or []))
+
+    # study_review.db 읽기 전용
+    srdb = DASH / "data" / "study_review.db"
+    if srdb.is_file():
+        try:
+            con = sqlite3.connect(f"file:{srdb}?mode=ro", uri=True, timeout=5)
+            try:
+                now_utc = now.astimezone(dt.timezone.utc)
+                for subj, due_s in con.execute("SELECT subject, due FROM fsrs_cards").fetchall():
+                    ns = _norm_study_subject(subj)
+                    if not ns:
+                        continue
+                    out["fsrs_total"] += 1
+                    try:
+                        d_dt = dt.datetime.fromisoformat(str(due_s).replace("Z", "+00:00"))
+                        if d_dt.tzinfo is None:
+                            d_dt = d_dt.replace(tzinfo=KST)
+                        if d_dt.astimezone(dt.timezone.utc) <= now_utc:
+                            out["fsrs_due"][ns] += 1
+                    except Exception:
+                        pass
+                sec_cnt: dict[tuple[str, str], int] = {}
+                for subj, sec, wc in con.execute("SELECT subject, section, wrong_count FROM wrong").fetchall():
+                    ns = _norm_study_subject(subj)
+                    if not ns:
+                        continue
+                    w_val = max(1, int(wc or 1))
+                    out["wrong_counts"][ns] += w_val
+                    sk = (ns, str(sec or "핵심")[:36])
+                    sec_cnt[sk] = sec_cnt.get(sk, 0) + w_val
+                out["top_wrong_sections"] = [
+                    {"subject": k[0], "section": k[1], "wrong_count": v}
+                    for k, v in sorted(sec_cnt.items(), key=lambda x: -x[1])[:3]
+                ]
+                for ck, ws in con.execute("SELECT concept_key, weak_score FROM study_concept_weights ORDER BY weak_score DESC LIMIT 5").fetchall():
+                    out["weak_concepts"].append({"concept": str(ck), "score": float(ws or 0)})
+                ev_row = con.execute("SELECT id, ts FROM study_events ORDER BY id DESC LIMIT 1").fetchone()
+                if ev_row:
+                    out["last_event_id"] = int(ev_row[0] or 0)
+                    out["last_event_ts"] = str(ev_row[1] or "")
+                out["source_ok"] = True
+            finally:
+                con.close()
+        except Exception:
+            pass
+
+    # 오늘 풀이 완료 집계(study_attempts.json 읽기 전용)
+    att = _read_json_safe(DASH / "data" / "study_attempts.json", {})
+    items = att.get("items") if isinstance(att, dict) else (att if isinstance(att, list) else [])
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        ts = str(it.get("ts") or it.get("date") or "")
+        if ts.startswith(today_s):
+            out["today_solved"] += 1
+            if it.get("ok") is True or it.get("correct") is True:
+                out["today_right"] += 1
+    return out
+
+
+def _allocate_in_slots(slots: list[dict], need_min: int, preferred_tag: str = "") -> tuple[list[dict], list[dict]]:
+    """남은 가용시간 슬롯에서 need_min을 충돌 없이 잘라 배정하고 (배정 목록, 잔여 슬롯) 반환."""
+    if need_min <= 0 or not slots:
+        return [], list(slots)
+    ordered_idx = sorted(
+        range(len(slots)),
+        key=lambda i: (0 if (preferred_tag and slots[i].get("tag") == preferred_tag) else 1, -slots[i]["minutes"], slots[i]["start_min"]),
+    )
+    rem = [dict(s) for s in slots]
+    picked = []
+    left = int(need_min)
+    for idx in ordered_idx:
+        if left <= 0:
+            break
+        s = rem[idx]
+        avail = s["end_min"] - s["start_min"]
+        if avail < 15:
+            continue
+        take = min(left, avail)
+        picked.append({
+            "start_min": s["start_min"],
+            "end_min": s["start_min"] + take,
+            "start": _fmt_hhmm_min(s["start_min"]),
+            "end": _fmt_hhmm_min(s["start_min"] + take),
+            "minutes": take,
+            "tag": s["tag"],
+            "label": s["label"],
+        })
+        s["start_min"] += take
+        s["start"] = _fmt_hhmm_min(s["start_min"])
+        s["minutes"] = s["end_min"] - s["start_min"]
+        left -= take
+    rem_clean = [s for s in rem if s["minutes"] >= 15]
+    return picked, rem_clean
+
+
+def _compute_study_plan(avail: dict, signals: dict, remaining_slots: list[dict], prefs: dict) -> tuple[dict, list[dict]]:
+    """study-v2 4과목(NCS·기계·법령·면접) 한정 일일 학습 계획 및 가용시간 배치."""
+    st = avail.get("shift_type") or "off"
+    spref = prefs.get("study") if isinstance(prefs.get("study"), dict) else {}
+    base_goal = int(spref.get("daily_min") or signals.get("daily_goal_min") or 180)
+    mult = {"off": 1.0, "standby": 0.85, "d2": 0.85, "day": 0.65, "d1": 0.6, "night": 0.5, "rest": 0.25}.get(st, 0.5)
+    free_min = sum(s["minutes"] for s in remaining_slots)
+    if spref.get("daily_min"):
+        target_min = min(base_goal, free_min)
+        user_override = True
+    else:
+        target_min = min(int(round(base_goal * mult)), int(free_min * 0.75)) if free_min >= 20 else 0
+        user_override = False
+    done_est_min = int(signals.get("today_solved") or 0) * 2
+    remaining_min = max(0, target_min - done_est_min)
+
+    # 4과목 가중치 계산 (FSRS 복습 예정 + 오답 취약 + 사용자 명시 우선 과목)
+    focus = _norm_study_subject(spref.get("focus_subject") or "")
+    scores = {}
+    for subj in ALLOWED_STUDY_SUBJECTS:
+        due_n = int((signals.get("fsrs_due") or {}).get(subj) or 0)
+        wrong_n = int((signals.get("wrong_counts") or {}).get(subj) or 0)
+        base = due_n * 3 + wrong_n * 2 + (15 if subj == "면접" else 10)
+        if focus == subj:
+            base = int(base * 2.0) + 30
+        scores[subj] = max(1, base)
+
+    subject_mins = {k: 0 for k in ALLOWED_STUDY_SUBJECTS}
+    if remaining_min > 0:
+        # 면접 5~15분(짧은 구술/키워드), 나머지 3과목 비례 배분 (전부 4과목 한정!)
+        iv_min = min(15, max(5, remaining_min // 6)) if remaining_min >= 20 else 0
+        if focus == "면접":
+            iv_min = min(remaining_min, max(iv_min, remaining_min // 2))
+        subject_mins["면접"] = iv_min
+        rest = remaining_min - iv_min
+        core3 = ("기계", "법령", "NCS")
+        tot3 = sum(scores[k] for k in core3)
+        if rest > 0 and tot3 > 0:
+            raw3 = [rest * scores[k] / tot3 for k in core3]
+            base3 = [int(x) for x in raw3]
+            for i in sorted(range(3), key=lambda j: -(raw3[j] - base3[j]))[: rest - sum(base3)]:
+                base3[i] += 1
+            for k, v in zip(core3, base3):
+                subject_mins[k] = v
+
+    blocks, rem_after = _allocate_in_slots(remaining_slots, remaining_min, preferred_tag=str(spref.get("preferred_slot") or ""))
+    due_total = sum(int(v) for v in (signals.get("fsrs_due") or {}).values())
+    top_weak = sorted(ALLOWED_STUDY_SUBJECTS, key=lambda k: -(int((signals.get("wrong_counts") or {}).get(k) or 0) + int((signals.get("fsrs_due") or {}).get(k) or 0)))
+    plan = {
+        "ok": True,
+        "schema": "study_v2_daily_plan/v1",
+        "allowed_subjects": list(ALLOWED_STUDY_SUBJECTS),
+        "source_ok": bool(signals.get("source_ok")),
+        "daily_goal_min": base_goal,
+        "target_min": target_min,
+        "today_solved": int(signals.get("today_solved") or 0),
+        "done_est_min": done_est_min,
+        "remaining_min": remaining_min,
+        "fsrs_due_total": due_total,
+        "fsrs_due_by_subject": dict(signals.get("fsrs_due") or {}),
+        "wrong_by_subject": dict(signals.get("wrong_counts") or {}),
+        "priority_subjects": top_weak,
+        "subject_minutes": subject_mins,
+        "top_wrong_sections": list(signals.get("top_wrong_sections") or []),
+        "scheduled_blocks": blocks,
+        "user_override": user_override or bool(focus),
+        "focus_subject": focus,
+    }
+    return plan, rem_after
+
+
+def _compute_reading_plan(remaining_slots: list[dict], prefs: dict) -> tuple[dict, list[dict]]:
+    """reading-v2 정본(books.json · rv2_3pack_feed_cards.json) 읽기 전용으로 읽던 책·복습 지식 제시."""
+    books_doc = _read_json_safe(DASH / "reading-v2" / "data" / "books.json", {})
+    cards_doc = _read_json_safe(DASH / "reading-v2" / "data" / "rv2_3pack_feed_cards.json", {})
+    books = books_doc.get("books") if isinstance(books_doc, dict) else []
+    reading_books = [b for b in (books or []) if isinstance(b, dict) and b.get("status") == "읽는 중"]
+    rpref = prefs.get("reading") if isinstance(prefs.get("reading"), dict) else {}
+    pref_bid = str(rpref.get("preferred_book_id") or "").strip()
+
+    chosen = None
+    if pref_bid:
+        chosen = next((b for b in (books or []) if isinstance(b, dict) and b.get("id") == pref_bid), None)
+    if chosen is None and reading_books:
+        # 진도가 가장 높은 읽는 중 책 우선 이어 읽기
+        chosen = sorted(reading_books, key=lambda x: -float(x.get("progress") or 0))[0]
+
+    cards = cards_doc.get("cards") if isinstance(cards_doc, dict) else []
+    review_card = cards[0] if isinstance(cards, list) and cards else None
+
+    need_min = 15 if chosen is not None else 0
+    blocks, rem_after = _allocate_in_slots(remaining_slots, need_min, preferred_tag=str(rpref.get("preferred_slot") or ""))
+    plan = {
+        "ok": bool(chosen is not None),
+        "schema": "reading_v2_slot_hint/v1",
+        "source": "reading-v2/data/books.json + rv2_3pack_feed_cards.json (read_only)",
+        "write_mode": "read_only_static_plus_localStorage",
+        "app_url": "/reading-v2/",
+        "reading_count": len(reading_books),
+        "current_book": ({
+            "id": chosen.get("id"),
+            "title": chosen.get("title"),
+            "progress_pct": int(round(float(chosen.get("progress") or 0) * 100)),
+            "review_item": (chosen.get("review_items") or [""])[0],
+        } if chosen else None),
+        "other_reading": [
+            {"id": b.get("id"), "title": b.get("title"), "progress_pct": int(round(float(b.get("progress") or 0) * 100))}
+            for b in reading_books if not chosen or b.get("id") != chosen.get("id")
+        ],
+        "review_card": ({
+            "id": review_card.get("id"),
+            "question": review_card.get("question"),
+            "action": review_card.get("action"),
+        } if isinstance(review_card, dict) else None),
+        "scheduled_slot": blocks[0] if blocks else None,
+        "user_override": bool(pref_bid),
+    }
+    return plan, rem_after
+
+
+def _load_opengym_module():
+    name = "opengym_shift_adjuster_ssot"
+    if name in sys.modules:
+        return sys.modules[name]
+    p = SCRIPTS / "opengym_shift_adjuster.py"
+    spec = importlib.util.spec_from_file_location(name, str(p))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _count_schedule_conflicts(blocked: list[dict], blocks: list[tuple[int, int, str]]) -> int:
+    """모든 배치 블록과 근무·생활·고정 차단 구간 사이의 시간 겹침(충돌) 수를 센다."""
+    all_b = [(int(b["start_min"]), int(b["end_min"]), b.get("kind") or "blocked") for b in blocked] + list(blocks)
+    all_b.sort(key=lambda x: (x[0], x[1]))
+    conflicts = 0
+    for i in range(len(all_b)):
+        s1, e1, k1 = all_b[i]
+        for j in range(i + 1, len(all_b)):
+            s2, e2, k2 = all_b[j]
+            if s2 >= e1:
+                break
+            # 차단 구간끼리의 중첩(예: 야간연장+회복)은 일정 배치 충돌이 아니다
+            if k1 in ("blocked", "prev_night_shift", "shift_work", "shift_night", "post_night_end", "recovery_rest", "life_event", "user_pinned") and \
+               k2 in ("blocked", "prev_night_shift", "shift_work", "shift_night", "post_night_end", "recovery_rest", "life_event", "user_pinned"):
+                continue
+            conflicts += 1
+    return conflicts
+
+
+def _check_no_forbidden_claims(texts: list[str]) -> list[str]:
+    hits = []
+    for t in texts:
+        s = str(t or "")
+        # 비의료·비승무판단 고지문 자체는 허용
+        cleaned = s.replace("의학적 진단·재활 처방이나 승무 적합성 판단이 아니다", "").replace("의학적 진단이나 부상 재활 처방이 아니다", "")
+        if _FORBIDDEN_CLAIM_RE.search(cleaned):
+            hits.append(s[:120])
+    return hits
+
+
+def build_life_link(shift_brief: dict, now: dt.datetime, prev_state: dict | None = None) -> dict:
+    """4경로(교번→study-v2→OpenGym→브리핑) + 독서·생활일정 비충돌 + 이벤트 기반 선택적 재계산(0토큰)."""
+    today_s = (shift_brief.get("today") or {}).get("date") or now.date().isoformat()
+    prev_ll = (prev_state or {}).get("life_link") if isinstance(prev_state, dict) else None
+    if not isinstance(prev_ll, dict) or prev_ll.get("date") != today_s:
+        prev_ll = None
+    prev_fps = (prev_ll or {}).get("fingerprints") if isinstance(prev_ll, dict) else {}
+    prev_fps = prev_fps if isinstance(prev_fps, dict) else {}
+
+    prefs = _load_user_prefs()
+    life_events = _load_life_items_ro(today_s)
+    study_sig = _read_study_signals(now)
+    og_mod = _load_opengym_module()
+    og_paths = og_mod.Paths(dash=DASH, state_dir=STATE_DIR / "opengym_shift_adjuster")
+    og_day = og_mod.load_canonical_day(today_s, paths=og_paths, office=OFFICE, emp=EMP)
+
+    shift_rev = _load_shift_rev(SHIFT_DB, EMP)
+    today_obj = shift_brief.get("today") or {}
+    prev_obj = shift_brief.get("prev") or {}
+
+    # 1) 경로별 입력 지문 계산 (무관한 경로는 직전 결과 그대로 보존!)
+    fp_shift = _sha_obj({
+        "rev": shift_rev,
+        "today": {k: today_obj.get(k) for k in ("date", "type", "badge", "type_label", "start", "end", "leave_home", "home", "gwangan_exit_min", "src")},
+        "prev_night_end": prev_obj.get("end") if prev_obj.get("type") == "night" else None,
+        "consec": og_day.get("consecutive_work_days"),
+    })
+    fp_life = _sha_obj({
+        "events": life_events,
+        "pinned": prefs.get("pinned_events") or [],
+        "wake": prefs.get("wake_hhmm"),
+        "sleep": prefs.get("sleep_hhmm"),
+    })
+    fp_avail = _sha_obj({"shift": fp_shift, "life": fp_life})
+
+    og_pref = prefs.get("opengym") if isinstance(prefs.get("opengym"), dict) else {}
+    fp_opengym = _sha_obj({
+        "avail": fp_avail,
+        "shift_type": today_obj.get("type"),
+        "consec": og_day.get("consecutive_work_days"),
+        "og_pref": og_pref,
+    })
+    st_pref = prefs.get("study") if isinstance(prefs.get("study"), dict) else {}
+    fp_study = _sha_obj({
+        "avail": fp_avail,
+        "opengym_slot": None,  # opengym 결정 후 최종 보강
+        "daily_goal": study_sig.get("daily_goal_min"),
+        "fsrs_due": study_sig.get("fsrs_due"),
+        "wrong": study_sig.get("wrong_counts"),
+        "today_solved": study_sig.get("today_solved"),
+        "last_event_id": study_sig.get("last_event_id"),
+        "st_pref": st_pref,
+    })
+    rd_pref = prefs.get("reading") if isinstance(prefs.get("reading"), dict) else {}
+    books_doc_meta = _read_json_safe(DASH / "reading-v2" / "data" / "books.json", {})
+    rd_books_sig = [
+        (b.get("id"), b.get("status"), b.get("progress"))
+        for b in (books_doc_meta.get("books") or []) if isinstance(b, dict)
+    ] if isinstance(books_doc_meta, dict) else []
+    fp_reading = _sha_obj({"avail": fp_avail, "books": rd_books_sig, "rd_pref": rd_pref})
+
+    recomputed: list[str] = []
+    preserved: list[str] = []
+    now_iso = _iso(now)
+
+    # 2) 가용시간 (교번 또는 생활일정이 바뀐 경우에만 재계산)
+    if prev_ll and prev_fps.get("availability") == fp_avail and isinstance(prev_ll.get("availability"), dict):
+        avail = prev_ll["availability"]
+        preserved.append("availability")
+    else:
+        avail = _compute_availability(shift_brief, life_events, prefs, now)
+        avail["recomputed_at"] = now_iso
+        avail["plan_hash"] = _sha_obj(avail)
+        recomputed.append("availability")
+
+    # 3) OpenGym 운동 배치 (교번/가용시간/운동선호가 바뀐 경우에만 재계산)
+    if prev_ll and prev_fps.get("opengym") == fp_opengym and isinstance(prev_ll.get("opengym"), dict):
+        opengym_plan = prev_ll["opengym"]
+        preserved.append("opengym")
+    else:
+        og_shift_in = {
+            "date": today_s,
+            "type": today_obj.get("type") or og_day.get("type") or "off",
+            "consecutive_work_days": og_day.get("consecutive_work_days", 0),
+            "start": today_obj.get("start") or "",
+            "end": today_obj.get("end") or "",
+            "source": today_obj.get("src") or og_day.get("source") or "",
+        }
+        opengym_plan = og_mod.schedule_workout_in_slots(
+            og_shift_in,
+            avail.get("slots") or [],
+            sleep=og_pref.get("sleep_hours"),
+            program_id=str(og_pref.get("program_id") or "upper_lower_2split"),
+            rotation_index=int(og_pref.get("rotation_index") or 0),
+            rest_days_before=int(og_pref.get("rest_days_before") or 0),
+            night_sleep_after_night=og_pref.get("night_sleep_after_night"),
+            user_pref=og_pref,
+        )
+        opengym_plan["recomputed_at"] = now_iso
+        opengym_plan["plan_hash"] = _sha_obj({k: v for k, v in opengym_plan.items() if k != "recomputed_at"})
+        recomputed.append("opengym")
+
+    # OpenGym이 점유한 구간을 제외한 잔여 가용시간 슬롯 계산
+    og_slot = opengym_plan.get("scheduled_slot")
+    og_busy = [(int(og_slot["start_min"]), int(og_slot["end_min"]))] if isinstance(og_slot, dict) else []
+    slots_after_og = []
+    for s in (avail.get("slots") or []):
+        for fs, fe in _subtract_intervals([(int(s["start_min"]), int(s["end_min"]))], og_busy):
+            slots_after_og.append({
+                "start_min": fs, "end_min": fe,
+                "start": _fmt_hhmm_min(fs), "end": _fmt_hhmm_min(fe),
+                "minutes": fe - fs, "tag": s["tag"], "label": s["label"],
+            })
+
+    # 4) study-v2 일일 학습 계획 (교번/가용시간/학습상태가 바뀐 경우에만 재계산 — 4과목 한정!)
+    fp_study_full = _sha_obj({"base": fp_study, "og_slot": og_slot})
+    if prev_ll and prev_fps.get("study") == fp_study_full and isinstance(prev_ll.get("study"), dict):
+        study_plan = prev_ll["study"]
+        preserved.append("study")
+        st_busy = [(int(b["start_min"]), int(b["end_min"])) for b in (study_plan.get("scheduled_blocks") or [])]
+        slots_after_study = []
+        for s in slots_after_og:
+            for fs, fe in _subtract_intervals([(int(s["start_min"]), int(s["end_min"]))], st_busy):
+                slots_after_study.append({
+                    "start_min": fs, "end_min": fe,
+                    "start": _fmt_hhmm_min(fs), "end": _fmt_hhmm_min(fe),
+                    "minutes": fe - fs, "tag": s["tag"], "label": s["label"],
+                })
+    else:
+        study_plan, slots_after_study = _compute_study_plan(avail, study_sig, slots_after_og, prefs)
+        study_plan["recomputed_at"] = now_iso
+        study_plan["plan_hash"] = _sha_obj({k: v for k, v in study_plan.items() if k != "recomputed_at"})
+        recomputed.append("study")
+
+    # 5) reading-v2 독서 제시 (가용시간/책목록/선호가 바뀐 경우에만 재계산 — 학습 완료 이벤트만으로는 불변 유지!)
+    #    단, 학습 슬롯과 물리적 충돌이 생기면 자동으로 재계산한다.
+    prev_rd = (prev_ll or {}).get("reading") if isinstance(prev_ll, dict) else None
+    prev_rd_slot = prev_rd.get("scheduled_slot") if isinstance(prev_rd, dict) else None
+    rd_conflict = False
+    if isinstance(prev_rd_slot, dict):
+        rs, re_ = int(prev_rd_slot["start_min"]), int(prev_rd_slot["end_min"])
+        for b in (study_plan.get("scheduled_blocks") or []):
+            if not (re_ <= int(b["start_min"]) or rs >= int(b["end_min"])):
+                rd_conflict = True
+                break
+        if isinstance(og_slot, dict) and not (re_ <= int(og_slot["start_min"]) or rs >= int(og_slot["end_min"])):
+            rd_conflict = True
+    if prev_ll and prev_fps.get("reading") == fp_reading and isinstance(prev_rd, dict) and not rd_conflict:
+        reading_plan = prev_rd
+        preserved.append("reading")
+    else:
+        reading_plan, _ = _compute_reading_plan(slots_after_study, prefs)
+        reading_plan["recomputed_at"] = now_iso
+        reading_plan["plan_hash"] = _sha_obj({k: v for k, v in reading_plan.items() if k != "recomputed_at"})
+        recomputed.append("reading")
+
+    # 6) 전체 비충돌 검증
+    placed_blocks: list[tuple[int, int, str]] = []
+    if isinstance(og_slot, dict):
+        placed_blocks.append((int(og_slot["start_min"]), int(og_slot["end_min"]), "opengym"))
+    for b in (study_plan.get("scheduled_blocks") or []):
+        placed_blocks.append((int(b["start_min"]), int(b["end_min"]), "study"))
+    rd_slot = reading_plan.get("scheduled_slot")
+    if isinstance(rd_slot, dict):
+        placed_blocks.append((int(rd_slot["start_min"]), int(rd_slot["end_min"]), "reading"))
+    conflict_count = _count_schedule_conflicts(avail.get("blocked") or [], placed_blocks)
+
+    # 7) 기존 브리핑용 오늘 필요한 행동 + 직전 대비 변경사항만 추출
+    today_actions: list[str] = []
+    sh_label = today_obj.get("type_label") or today_obj.get("badge") or "미확인"
+    today_actions.append(f"교번({sh_label}) 기준 가용시간 {avail['total_free_min']}분 ({len(avail['slots'])}구간)")
+    if study_plan["remaining_min"] > 0:
+        s_top = ", ".join(f"{k} {v}분" for k, v in study_plan["subject_minutes"].items() if v > 0)
+        first_sb = (study_plan.get("scheduled_blocks") or [None])[0]
+        sb_txt = f" [{first_sb['start']}~{first_sb['end']}]" if first_sb else ""
+        today_actions.append(f"공부 남은 {study_plan['remaining_min']}분{sb_txt}: {s_top} (복습 대기 {study_plan['fsrs_due_total']}개)")
+    else:
+        today_actions.append(f"공부 오늘 목표 달성({study_plan['today_solved']}문제 풀이 완료)")
+    if isinstance(og_slot, dict):
+        today_actions.append(f"운동 {opengym_plan['recommended']} {opengym_plan['duration_min']}분 [{og_slot['start']}~{og_slot['end']}] · {opengym_plan['session_name']}")
+    else:
+        today_actions.append(f"운동 {opengym_plan['recommended']} (회차 '{opengym_plan['session_name']}' 그대로 유지)")
+    if reading_plan.get("current_book"):
+        cb = reading_plan["current_book"]
+        rd_t = f" [{rd_slot['start']}~{rd_slot['end']}]" if isinstance(rd_slot, dict) else ""
+        today_actions.append(f"독서 '{cb['title']}'({cb['progress_pct']}%){rd_t} · 복습: {cb['review_item']}")
+    if life_events:
+        today_actions.append("생활 마감 " + ", ".join(f"{e['title']}({e['date']})" for e in life_events[:2]))
+
+    changes_only: list[str] = []
+    if prev_ll is None:
+        changes_only.append(f"초기 연동 스냅샷 생성 ({sh_label}, 가용 {avail['total_free_min']}분)")
+    else:
+        if prev_fps.get("shift") != fp_shift:
+            old_sh = (prev_ll.get("availability") or {}).get("shift_label") or (prev_ll.get("availability") or {}).get("shift_badge") or "?"
+            old_free = (prev_ll.get("availability") or {}).get("total_free_min")
+            changes_only.append(f"교번 변경({old_sh} → {sh_label}): 가용시간 {old_free}분 → {avail['total_free_min']}분")
+        if prev_fps.get("life") != fp_life:
+            changes_only.append(f"생활·고정 일정 변경: 마감/일정 {len(life_events)}건 반영")
+        if "opengym" in recomputed:
+            old_og = prev_ll.get("opengym") or {}
+            changes_only.append(f"운동 재배치: {old_og.get('recommended')}({old_og.get('duration_min')}분) → {opengym_plan['recommended']}({opengym_plan['duration_min']}분)")
+        if "study" in recomputed:
+            old_st = prev_ll.get("study") or {}
+            changes_only.append(f"공부 재계산: 남은 {old_st.get('remaining_min')}분 → {study_plan['remaining_min']}분 (오늘 풀이 {study_plan['today_solved']}문제)")
+        if "reading" in recomputed:
+            changes_only.append("독서 가용시간 제시 갱신")
+    if changes_only:
+        recomputed.append("briefing")
+    else:
+        preserved.append("briefing")
+
+    forbidden_hits = _check_no_forbidden_claims(
+        today_actions + changes_only + [opengym_plan.get("reason_line") or "", opengym_plan.get("notice") or ""]
+    )
+    return {
+        "schema": "lifeapp.link.v1",
+        "flag": LIFEAPP_LINK_FLAG,
+        "date": today_s,
+        "generated_at": now_iso,
+        "recomputed_paths": recomputed,
+        "preserved_paths": preserved,
+        "fingerprints": {
+            "shift": fp_shift,
+            "life": fp_life,
+            "availability": fp_avail,
+            "opengym": fp_opengym,
+            "study": fp_study_full,
+            "reading": fp_reading,
+        },
+        "availability": avail,
+        "study": study_plan,
+        "opengym": opengym_plan,
+        "reading": reading_plan,
+        "life_deadlines": life_events,
+        "briefing": {
+            "today_actions": today_actions,
+            "changes_only": changes_only,
+            "has_changes": bool(changes_only),
+            "conflicts": conflict_count,
+        },
+        "guardrails": {
+            "no_new_db": True,
+            "no_data_duplication": True,
+            "no_hardcoded_commute": True,
+            "study_4_subjects_only": set(study_plan["subject_minutes"].keys()) <= set(ALLOWED_STUDY_SUBJECTS),
+            "no_medical_or_fitness_judgment": len(forbidden_hits) == 0,
+            "forbidden_claim_hits": forbidden_hits,
+            "zero_token": True,
+        },
+    }
+
+
+def _sync_life_combo_brief_md(life_link: dict, now: dt.datetime) -> bool:
+    """기존 브리핑(/api/brief/summary life_combo)이 읽는 00_아침_생활합본_최신.md의 4번째 줄만 안전 갱신."""
+    if not _life_brief_md_on() or not isinstance(life_link, dict):
+        return False
+    br = life_link.get("briefing") or {}
+    actions = br.get("today_actions") or []
+    if not actions:
+        return False
+    summary_line = "- **생활 연동 오늘 행동**: " + " / ".join(actions[:3])
+    path = ZERO_LIFE_COMBO
+    try:
+        existing_lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else [
+            f"# 0토큰 아침 생활 합본 ({now.strftime('%Y-%m-%d %H:%M')})",
+            "",
+        ]
+        out_lines = [ln for ln in existing_lines if not ln.strip().startswith("- **생활 연동 오늘 행동**:")]
+        while out_lines and out_lines[-1] == "":
+            out_lines.pop()
+        out_lines.append(summary_line)
+        out_lines.append("")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + f".tmp.{os.getpid()}")
+        tmp.write_text("\n".join(out_lines), encoding="utf-8")
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
 def _disabled_payloads(now: dt.datetime):
     shift = {"schema": SCHEMA_SHIFT, "flag": FLAG, "enabled": False, "generated_at": _iso(now), "source_ok": False}
     ops = {"schema": SCHEMA_OPS, "flag": FLAG, "enabled": False, "generated_at": _iso(now), "source_ok": False}
@@ -668,12 +1535,18 @@ def main() -> int:
         shift, ops = _disabled_payloads(now)
     else:
         shift = build_shift_brief(now)
+        if _life_link_on() and shift.get("source_ok"):
+            prev_state = _read_json_safe(STATE_PATH, None)
+            try:
+                shift["life_link"] = build_life_link(shift, now, prev_state=prev_state)
+            except Exception as exc:  # noqa: BLE001
+                shift["life_link"] = {"schema": "lifeapp.link.v1", "ok": False, "error": str(exc)[:160]}
         ops = build_ops_summary(now)
 
     if a.dry:
-        print(json.dumps({"shift": {k: shift.get(k) for k in ("schema", "enabled", "source_ok", "source_error", "anchor_date", "today", "prev", "next_work", "ov_count")},
+        print(json.dumps({"shift": {k: shift.get(k) for k in ("schema", "enabled", "source_ok", "source_error", "anchor_date", "today", "prev", "next_work", "ov_count", "life_link")},
                           "ops": {k: ops.get(k) for k in ("schema", "enabled", "source_ok", "source_error", "actual", "self_report", "agents", "timeline", "redis_bus")}},
-                         ensure_ascii=False)[:4000])
+                         ensure_ascii=False))
         return 0
 
     _atomic_write(OUT_SHIFT, shift)
@@ -682,6 +1555,8 @@ def main() -> int:
         _atomic_write(STATE_PATH, shift)
     except Exception:
         pass
+    if _life_link_on() and isinstance(shift.get("life_link"), dict) and shift["life_link"].get("briefing"):
+        _sync_life_combo_brief_md(shift["life_link"], now)
     if shift.get("enabled") is False:
         print("[homev2_brief] %s disabled (HOMEV2_SHIFT_BRIEF_V1=0 → 신규 블록 숨김)" % _iso(now))
         return 0

@@ -545,13 +545,17 @@ def _notices_save(d):
         pass
 
 
-def _notice_create(msg_id, topic, source, summary, subs, ticket=""):
+def _notice_create(msg_id, topic, source, summary, subs, ticket="", selective=False):
     with _file_lock(NOTICES_FILE):  # 261225-87탄: auto_ack 와 동시 쓰기 직렬화
         d = _notices_load()
+        if selective and msg_id in d:
+            return ""
         d[msg_id] = {"notice_id": msg_id, "topic": topic, "from": source,
                      "summary": summary[:300], "ticket": ticket,
                      "ts": time.strftime("%F %T"),
                      "pending": list(subs), "acks": {}}
+        if selective:
+            d[msg_id]["delivered"] = []
         if len(d) > NOTICES_MAX:  # 오래된 것부터 정리
             for k in sorted(d, key=lambda x: d[x].get("ts", ""))[:len(d) - NOTICES_MAX]:
                 del d[k]
@@ -585,6 +589,8 @@ def notices(limit=10):
                 "acked": len(acks), "auto_acked": auto_acks,
                 "total": len(n.get("pending", [])),
                 "pending": pending, "acks": acks}
+        if "delivered" in n and _info_mode():
+            _row["reach"] = _info_reach(n)
         _e5a = None
         try:
             _e5a = extra5_comm_notice_view(n)
@@ -1112,16 +1118,19 @@ def _tb_occ_notice(summary, ticket=""):
     return bool(_tb_occ_files(s, ticket))
 
 
-def _tb_occ_holders(files):
+def _tb_occ_holders(files, strict=False):
     """바뀐 파일을 지금 쥐고 있는 일꾼 이름: core_lock 예약 + 진행중 티켓 target/files(가벼운 1회 스캔)."""
     names = {os.path.basename(str(f)).lower() for f in (files or []) if f}
     out = []
     if not names:
         return out
+    def matches(path):
+        p = str(path).strip()
+        return any(p == f or p.endswith("/" + f) for f in files)
     try:
         d = json.loads(_TB_OCC_STATE.read_text(encoding="utf-8"))
         for pth, rec in (d.get("reservations") or {}).items():
-            if os.path.basename(str(pth)).lower() in names:
+            if (matches(pth) if strict else os.path.basename(str(pth)).lower() in names):
                 who = str(rec.get("who") or "").strip()
                 if who and who not in out:
                     out.append(who)
@@ -1138,9 +1147,18 @@ def _tb_occ_holders(files):
                     for p in sorted(x.glob("*.md")):
                         if ".bak" not in p.name and not p.name.startswith("."):
                             cands.append((x.name, p))
-            for holder, p in cands[:40]:
+            for holder, p in (cands if strict else cands[:40]):
                 try:
-                    low = p.read_text(encoding="utf-8", errors="ignore")[:4000].lower()
+                    low = p.read_text(encoding="utf-8", errors="ignore")[:4000]
+                    if strict:
+                        head = low.split("\n---", 1)[0]
+                        fields = re.findall(r"^(?:target_file|files):[ \t]*(.*)$", head, re.M)
+                        if not any(matches(f) for f in _tb_ifl_changed_files(" ".join(fields))):
+                            continue
+                        if holder == "진행중":
+                            actor = re.search(r'^claimed_by:[ \t]*"?([A-Za-z0-9_]+)', head, re.M)
+                            holder = actor.group(1) if actor else ""
+                    low = low.lower()
                 except Exception:
                     continue
                 if any(n in low for n in names):
@@ -1427,9 +1445,79 @@ def _tb_causal_hint_apply(kind, summary, ticket=""):
         return "", None
 
 
+def _info_mode():
+    mode = os.getenv("TEAM_BUS_INFO_WAKE_V1", "observe_only")
+    if os.getenv("ENV") == "0" or mode == "0":
+        return ""
+    return "selective" if mode == "1" else "observe_only"
+
+
+def _info_targets(payload):
+    # 광역 토픽 자체는 근거가 아니다. 파일이 명시되면 주제 구독만으로 넓히지 않는다.
+    try:
+        rt = _rt_mod()
+        if not rt or not rt.impact_wake_on() or payload.get("no_wake_on_ack"):
+            return []
+        topic = payload["topic"]
+        current, _ = subscribers(topic)
+        subs = [w for w in payload["to"] if w in current]
+        text = payload.get("summary_orig") or payload["summary"]
+        files = _tb_occ_files(text, payload["ticket"])
+        explicit = rt.explicit_mentions(subs, re.sub(r"(?<=\w)@", " ", text))
+        if files and _tb_occ_notice(text, payload["ticket"]) and not _tb_occ_wake_on():
+            return []
+        hits = _tb_occ_holders(files, strict=True) if files else []
+        if not files and not explicit and "@" not in text and topic not in ("#총괄", "#경고"):
+            if 0 < len(set(subs)) <= rt.impact_wake_max() and set(subs) < set(topics().get("#총괄", [])):
+                hits = subs
+        return rt.build_selection(subs, hits, explicit, payload["from"], rt.impact_wake_max())["targets"]
+    except Exception:
+        return []
+
+
+def _info_reach(n):
+    targets = n.get("pending", [])
+    delivered = [w for w in targets if w in n["delivered"]]
+    acks = n.get("acks", {})
+    received = [w for w in delivered if w in acks]
+    applied = [w for w in received if acks[w].get("applied")]
+    verified = [w for w in applied if acks[w].get("verified")]
+    return dict(recorded=True, selected=targets, delivered=delivered, received=received,
+                applied=applied, verified=verified)
+
+
+def _info_dispatch(payload, targets):
+    mid = payload["id"]
+    if not targets or not _tb_send_logged(mid):
+        return "", []
+    nid = _notice_create(mid, payload["topic"], payload["from"], payload["summary"],
+                         targets, payload["ticket"], selective=True)
+    saved = _notices_load().get(mid, {})
+    if not nid or "delivered" not in saved:
+        return "", []
+    delivered = []
+    for w in targets:
+        try:
+            if redis("HSET", "q:team:ack_wait", w + "|" + mid, str(time.time())) not in ("0", "1"):
+                continue
+            _wake_push(w, dict(payload, to=targets))
+            # 발행 호출만으로 전달 성공을 단정하지 않는다.
+            rows = redis("LRANGE", "team:inbox:" + w, "0", "99") or ""
+            if any(json.loads(row).get("id") == mid for row in rows.splitlines()):
+                delivered.append(w)
+        except Exception:
+            continue
+    with _file_lock(NOTICES_FILE):
+        d = _notices_load()
+        if mid in d:
+            d[mid]["delivered"] = delivered
+            _notices_save(d)
+    return nid, delivered
+
+
 def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id="", lease_gen="",
          force_all=False, reply_of="", no_wake_on_ack=False, dry_run=False):
-    """토픽으로 한 통. info 는 적재만, wake 는 구독자 깨움.
+    """토픽으로 한 통. info 기본 관찰, TEAM_BUS_INFO_WAKE_V1=1 선택 기상, ENV=0 원복.
 
     261227-11 TB_SEND_IDEM_V1(기본 ON): 저장 먼저 → 깨우기 나중 순서를 지키고,
     같은 전송을 다시 보내면(재전송) 저장·깨우기를 한 번만 한다. 0 이면 종전 그대로.
@@ -1488,6 +1576,9 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
     elif no_wake_on_ack:
         payload["no_wake_on_ack"] = True
     payload.update(_tb_boundary3(ticket=ticket, task_id=task_id, lease_gen=lease_gen))   # 261227 LASTSHOT-2
+    _mode = _info_mode() if _signal_kind == "info" else ""
+    _targets = _info_targets(payload) if _mode else []
+    _active = _mode == "selective"
     if dry_run:
         # 261229 TEAM_BUS_IMPACT_WAKE_V1 --dry-run: 저장·깨우기·영수증 기록 없이 결정만 보여준다.
         _dsel = None
@@ -1501,12 +1592,16 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
             _dwake, _dpp = _tb_pinpoint_subs(t, subs, source, summary, ticket)
             if isinstance(_dsel, dict) and _dsel.get("override"):
                 _dwake = list(_dsel.get("targets") or [])
-        _dout_occ = _tb_occ_plan(subs, source, summary, ticket) if kind == "info" else None
+        _dout_occ = _tb_occ_plan(subs, source, summary, ticket) if kind == "info" and not _active else None
         if _dout_occ:
             _dwake = list(_dout_occ.get("targets") or [])
             _dpp = "occupy_wake"
         _dout = {"ok": True, "dry_run": True, "id": msg_id, "topic": t, "kind": kind,
                  "subscribers": subs, "woken": [], "would_wake": _dwake, "pinpoint": _dpp}
+        if _mode:
+            _dout["info_mode"], _dout["candidates"] = _mode, _targets
+            if _active or not _dout_occ:
+                _dout["would_wake"] = _targets if _active else []
         if _causal_hint:
             _dout["causal_hint"] = _causal_hint
         if _dsel is not None:
@@ -1569,13 +1664,19 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
                         _prt = None
                     if isinstance(_prt, dict) and _prt.get("override"):
                         _pwake_subs = list(_prt.get("targets") or [])
-                if kind == "wake" and payload.get("no_wake_on_ack") is True:
+                if _active and payload.get("kind") == "info":
+                    notice_id, woken = _info_dispatch(payload, _info_targets(payload))
+                elif kind == "wake" and payload.get("no_wake_on_ack") is True:
                     notice_id, woken = "", []
                 else:
                     notice_id, woken = _tb_send_wake(payload, t, kind, _pwake_subs, source, summary, ticket)
                 _out = {"ok": True, "id": msg_id, "notice_id": notice_id, "topic": t,
                         "kind": kind, "subscribers": _psubs, "woken": woken,
                         "duplicate": True, "idempotent": True, "resumed": True}
+                if _active:
+                    saved = _notices_load().get(msg_id, {})
+                    if "delivered" in saved:
+                        _out.update(notice_id=msg_id, reach=_info_reach(saved))
                 try:
                     redis("SET", _ik, json.dumps({"done": True, "id": msg_id, "result": _out},
                                                  ensure_ascii=False), "EX", str(TB_SEND_IDEM_TTL_SEC))
@@ -1638,12 +1739,18 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
             _wake_subs = list(_rt_sel.get("targets") or [])
     # 261230 TB_OCCUPY_WAKE_V1: 파일 점유·충돌·잠금 공지는 info 라도 관련 일꾼 1~2명 wake
     _occ_plan = None
-    if kind == "info":
+    if kind == "info" and not _active:
         try:
             _occ_plan = _tb_occ_plan(subs, source, summary, ticket)
         except Exception:
             _occ_plan = None
-    if kind == "wake" and payload.get("no_wake_on_ack") is True:
+    if _active:
+        notice_id, woken = _info_dispatch(payload, _targets)
+        _rt_info = _rt_mod()
+        if _rt_info:
+            _rt_info.remember_selection(msg_id, dict(mode="info_selective", applied=bool(woken),
+                                                       targets=woken, skipped=[w for w in subs if w not in woken]))
+    elif kind == "wake" and payload.get("no_wake_on_ack") is True:
         notice_id, woken = "", []      # 261229 ACK 에 대한 ACK(재귀 알림) 금지 — 기록만
     elif _occ_plan and _occ_plan.get("targets"):
         notice_id, woken = _tb_send_wake(payload, t, "wake", _occ_plan["targets"], source, summary, ticket)
@@ -1654,7 +1761,7 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
     if _rtm_s is not None:
         try:
             _rt_sig = _rtm_s.publish_signal(redis, msg_id, t, kind,
-                                            woken if kind == "wake" else subs)   # 261229 Redis 변경 신호
+                                            woken if kind == "wake" or _active else subs)   # 261229 Redis 변경 신호
         except Exception:
             _rt_sig = None
     if _idem_on:
@@ -1670,6 +1777,15 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
     except Exception:
         _ax3n = None
     _out = {"ok": True, "id": msg_id, "notice_id": notice_id, "topic": t, "kind": kind, "subscribers": subs, "woken": woken, "pinpoint": _pp_mode}
+    if _mode:
+        _out.update(info_mode=_mode, candidates=_targets, actual_wake_count=len(woken))
+        if _active:
+            n = _notices_load().get(notice_id, {}) if notice_id else {}
+            if "delivered" in n:
+                _out["reach"] = _info_reach(n)
+            else:
+                _out["reach"] = dict(recorded=_tb_send_logged(msg_id), selected=_targets,
+                                     delivered=[], received=[], applied=[], verified=[])
     if _trim_orig is not None:
         _out["auto_trim"] = {"applied": True, "orig_len": len(_trim_orig), "len": len(summary), "limit": _TB_TRIM_LIMIT}
     if _causal_hint:
@@ -1734,7 +1850,7 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
     if _rtm is not None and _rtm.ack_state_on():
         try:
             _sj = _tb_rt_public(_rt_sel) if isinstance(_rt_sel, dict) else {}
-            _delivered_ok = True if kind == "info" else bool(woken)
+            _delivered_ok = True if kind == "info" and not _mode else bool(woken)
             _dmode = str(_sj.get("mode") or "")
             if not _dmode:
                 _dmode = "legacy_all" if kind == "wake" else "info_record_only"
@@ -1747,19 +1863,73 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
             _ack_pending = list(woken) if kind == "wake" else (list(subs) if notice_id else [])
             if _occ_plan and woken:
                 _ack_pending = list(woken)
+            if _active:
+                _dmode = "info_selective" if woken else "info_record_only"
+                _ack_pending = list(woken)
+            elif _mode and not woken:
+                _ack_pending = []
             _ack_state = _rtm.make_ack_state(
                 accepted=True, delivered_ok=_delivered_ok, delivery_mode=_dmode,
-                targets=(woken if (kind == "wake" or (_occ_plan and woken)) else []), ack_pending=_ack_pending,
+                targets=(woken if (kind == "wake" or _active or (_occ_plan and woken)) else []), ack_pending=_ack_pending,
                 ack_required=bool(_ack_pending), rejected_reason=_rej_reason,
                 rejected_detail=_rej_detail, reply_of=payload.get("reply_of") or "",
                 no_wake_on_ack=bool(payload.get("no_wake_on_ack")))
             _rid = "rcpt_" + str(msg_id)
             _rtm.save_receipt(redis, msg_id, _rid, _ack_state, t, kind, source)
+            if _active and notice_id:
+                for w in _notices_load().get(notice_id, {}).get("acks", {}):
+                    if w in woken:
+                        _ack_state = _rtm.ack_receipt(redis, msg_id, w) or _ack_state
             _out["receipt_id"] = _rid
             _out["ack_state"] = _ack_state
         except Exception:
             pass
+    if os.getenv("ENV", "1").strip() != "0" and os.getenv("TEAM_BUS_SELECTIVE_ACK_V1", "0").strip() == "1":
+        try:
+            _out["selective_ack"] = _tb_selective_ack_plan(
+                t, kind, subs, source, summary, ticket, woken,
+                observe_only=(os.getenv("TEAM_BUS_SELECTIVE_ACK_ENFORCE_V1", "0").strip() != "1"),
+            )
+        except Exception:
+            pass
     return _out
+
+
+def _tb_selective_ack_plan(topic, kind, subs, source, summary, ticket="", woken=None, *, observe_only=True):
+    """270101 TEAM_BUS_SELECTIVE_ACK_V1: 관련 워커 선택 기상 + 6단계 상태(기록→전달→수신→적용→검증)."""
+    woken_list = list(woken or [])
+    subs_list = [str(s).strip() for s in (subs or []) if str(s).strip()]
+    src = str(source or "").strip().lower()
+    text = f"{topic or ''} {ticket or ''} {summary or ''}"
+    mentioned_files = sorted(set(re.findall(r"\b[A-Za-z0-9_.-]+\.(?:py|sh|json|md|patch)\b", text)))
+    low = text.lower()
+    relevant = []
+    for w in subs_list:
+        wl = w.lower()
+        if wl == src:
+            continue
+        if wl in low or (wl.split("_")[0] in low and len(wl.split("_")[0]) >= 3):
+            relevant.append(w)
+    skipped = [w for w in subs_list if w not in relevant]
+    is_info_only = (str(kind or "").lower() == "info" and not woken_list)
+    stages = {
+        "recorded": True,
+        "delivered": bool(woken_list) or (not observe_only and bool(relevant)),
+        "received": False,
+        "applied": False,
+        "verified": False,
+        "info_record_only": is_info_only,
+    }
+    return {
+        "v": 1,
+        "observe_only": bool(observe_only),
+        "mentioned_files": mentioned_files[:10],
+        "selected_workers": relevant[:8],
+        "skipped_workers": skipped[:20],
+        "actual_wake_count": len(woken_list) if observe_only else len(set(woken_list) | set(relevant)),
+        "stages": stages,
+        "rollback": "TEAM_BUS_SELECTIVE_ACK_V1=0",
+    }
 
 
 # ---------- 261228 TB_PUBLISH_WAKE_V1: publish() 수신자 깨우기(q:team:wake:*) ----------
@@ -2055,14 +2225,32 @@ def ack(who, note="받았어요", notice_id=""):
     if _blocked(who):
         return {"ok": False, "detail": "퇴역 이름 차단: %s" % who}
     notice = None
+    if not notice_id and _info_mode() and note.partition(" ")[0] in ("applied", "verified"):
+        return {"ok": False, "detail": "공지 ID 필요"}
     if notice_id:
         with _file_lock(NOTICES_FILE):
             d = _notices_load()
             if notice_id not in d:
                 return {"ok": False, "detail": "모르는 공지 %s (notices 로 목록 확인)" % notice_id}
-            d[notice_id].setdefault("acks", {})[who] = {
-                "note": note, "ts": time.strftime("%F %T")}
+            n = d[notice_id]
+            acks = n.setdefault("acks", {})
+            entry = {"note": note, "ts": time.strftime("%F %T")}
+            if "delivered" in n and _info_mode():
+                if who not in n["delivered"]:
+                    return {"ok": False, "detail": "대상 아님"}
+                prev = acks.get(who, {})
+                entry.update({k: prev[k] for k in ("applied", "verified") if k in prev})
+                phase, _, proof = note.partition(" ")
+                if phase in ("applied", "verified"):
+                    if (not prev or not _comm_rtt_sha_ok(proof)
+                            or (phase in entry and entry[phase] != proof)
+                            or (phase == "verified" and (not entry.get("applied") or proof == entry["applied"]))):
+                        return {"ok": False, "detail": "이전 단계 또는 증거 확인 필요"}
+                    entry[phase] = proof
+            acks[who] = entry
             _notices_save(d)
+            if "delivered" in n and _info_mode() and _notices_load().get(notice_id, {}).get("acks", {}).get(who) != entry:
+                return {"ok": False, "detail": "수신표 저장 미확인"}
             n = d[notice_id]
         notice = {"notice_id": notice_id, "acked": len(n["acks"]),
                   "total": len(n.get("pending", [])),
@@ -2078,7 +2266,14 @@ def ack(who, note="받았어요", notice_id=""):
             _e5a = None
         if _e5a:
             notice["extra5_archive"] = _e5a
-    moved = _mark_redis_ack(who, note=note)
+    if notice_id and "delivered" in n and _info_mode():
+        notice["reach"] = _info_reach(n)
+        key = who + "|" + notice_id
+        moved = int(redis("HDEL", "q:team:ack_wait", key) == "1")
+        if moved:
+            redis("HSET", "q:team:acked", key, str(time.time()))
+    else:
+        moved = _mark_redis_ack(who, note=note)
     if notice_id:
         try:
             _rtm_ack = _rt_mod()

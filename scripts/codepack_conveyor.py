@@ -882,6 +882,8 @@ def evaluate_txt(path, filename=None, box=""):
         pack_files = parse_txt_pack(text)
         if pack_files:
             canon = filename[len(TXT_PACK_ENV_PREFIX):] if filename.startswith(TXT_PACK_ENV_PREFIX) else filename
+            if os.getenv("ENV") != "0" and CER.REQ_ID_RE.fullmatch(res["req_id"]) and ".." not in res["req_id"]:
+                res["task_id"] = res["req_id"]
             res["req_id"] = make_req_id(canon, sha) if sha else ""
             _eval_txt_pack_into(res, text, pack_files, filename, box)
             return res
@@ -892,6 +894,14 @@ def evaluate_txt(path, filename=None, box=""):
         res["receipt_status"] = "RECEIVED"
     res["receipt_formatted"] = CER.format_status(res["receipt_status"], res["reason"])
     return res
+
+
+def _task_reason(res):
+    reason = res["reason"]
+    if os.getenv("ENV") != "0" and res.get("task_id"):
+        sha = (res.get("apply_evidence") or {}).get("official_commit", "")
+        return "%s task_id=%s installed_sha=%s" % (reason, res["task_id"], sha)
+    return reason
 
 
 def read_ledger(ledger_path):
@@ -1481,6 +1491,8 @@ def build_reply(res):
         "generated_at": now_kst_iso(),
         "masked": True,
     }
+    if os.getenv("ENV") != "0" and res.get("task_id"):
+        body["task_id"] = res["task_id"]
     if ap and os.getenv("ASTRA_REPLY_GUARD", "1") != "0" and os.getenv("ENV") != "0":
         kind = _failure_kind(reason)
         if kind:
@@ -1736,7 +1748,7 @@ def scan(boxes, ledger_path, limit=MAX_PER_RUN, dry_run=False, out=print):
                             rec = CER.upsert_receipt(
                                 ledger_path=ledger_path, req_id=rid, kind="CODEPACK",
                                 base_sha=bsha, status=_pk_st, source="NAS:" + box_name,
-                                reason=res["reason"],
+                                reason=_task_reason(res),
                                 evidence=res.get("apply_evidence") if _apst == "APPLIED" else None)
                             action = rec.get("action") or ""
                             res["receipt_action"] = action

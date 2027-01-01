@@ -313,6 +313,20 @@ def main():
     def work(it):
         cid = it["uid"]
         local = d10_edit(it) if _d10_rules_on("STUDY") else ""
+        if not local:
+            # 261231-680 p03 실배선: 이미 평문/안전 어미변환/미변경 재사용이면 LLM 생략.
+            # PREFILTER_STAGE2_DRAFT_V1=0 이면 call_llm 반환 -> 기존 경로.
+            try:
+                import sys as _sys
+                _zt = os.path.join(os.path.dirname(os.path.abspath(__file__)), "neon_live_c")
+                if _zt not in _sys.path:
+                    _sys.path.insert(0, _zt)
+                from pre_filter_hooks.p03_stage2_draft_prefilter import prefilter_stage2_item
+                _pre = prefilter_stage2_item(it, prev_done=results)
+                if _pre.get("action") in ("zero_token", "skip_unchanged") and str(_pre.get("text") or "").strip():
+                    local = str(_pre["text"])
+            except Exception:
+                local = ""
         prompt_text = "" if local else build_prompt(it)
         for attempt in range(3):
             if not local and _should_stop():

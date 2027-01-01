@@ -167,7 +167,7 @@ def _bound_heartbeat(meta, record, now):
 
 
 def _bind_heartbeat():
-    return os.getenv("QUEUE_RECLAIM_BOUND_HEARTBEAT_V1", "1") != "0"
+    return queue_lease_guard_enabled() or os.getenv("QUEUE_RECLAIM_BOUND_HEARTBEAT_V1", "1") != "0"
 
 
 def own_signal_ts(meta, body=""):
@@ -258,6 +258,37 @@ def _progress_signal_ts(meta, last_act):
             pass
     return ts
 
+def queue_lease_guard_enabled():
+    return os.getenv("ENV") != "0" and os.getenv("QDB_LEASE_GUARD_V1", "1") != "0"
+
+
+def queue_lease_window(ttl_sec, quiet_sec):
+    # Reuse the established 30-minute window and existing quiet floor.
+    return min(1800, max(ttl_sec, quiet_sec))
+
+
+def queue_lease_nonactionable(meta):
+    if str(meta.get("already_live") or "").strip().lower() in ("1", "true", "yes", "y"):
+        return True
+    own_id = str(meta.get("id") or "").strip().upper()
+    return any(re.fullmatch(r"\d{6}-[A-Z0-9][A-Z0-9-]*", ref) and ref != own_id
+               for ref in (str(meta.get(k) or "").strip().upper()
+                           for k in ("duplicate_of", "merged_into", "representative_ticket")))
+
+
+def _bounded_reclaim_lease(meta, lease, ttl_sec, now):
+    if not queue_lease_guard_enabled():
+        return lease
+    claimed = _iso_ts(_mget(meta, "claimed_at"))
+    if not 0 < claimed <= now:
+        return lease
+    signal = own_signal_ts(meta)
+    if not claimed <= signal <= now:
+        signal = claimed
+    cap = signal + ttl_sec
+    return min(lease, cap) if lease else cap
+
+
 def reclaim_decision(meta, last_act, ttl_sec, now=None, dead=False):
     """회수 판정 한 곳 (261217-65).
 
@@ -277,6 +308,9 @@ def reclaim_decision(meta, last_act, ttl_sec, now=None, dead=False):
     asked = _iso_ts(_mget(meta, "reclaim_asked_at"))
     if str(_mget(meta, "wait_human") or "").strip().lower() in ("1", "true", "yes", "y"):
         return "alive", lease, asked
+    if queue_lease_guard_enabled():
+        ttl_sec = queue_lease_window(ttl_sec, MIN_QUIET_RECLAIM_SEC)
+        lease = _bounded_reclaim_lease(meta, lease, ttl_sec, now)
     if not _own_signal_enabled():
         expires = lease if lease else (last_act + ttl_sec)
         if asked and last_act > asked:
@@ -303,6 +337,8 @@ def reclaim_decision(meta, last_act, ttl_sec, now=None, dead=False):
     except Exception:
         sig = 0.0
     # 임대 없을 때 만료 기준은 본인 신호(배정 직후 유예용 assigned_at 포함)뿐.
+    if queue_lease_guard_enabled() and sig > now:
+        sig = 0.0
     base = max(sig, _iso_ts(_mget(meta, "assigned_at")))
     expires = lease if lease else (base + ttl_sec if base else 0.0)
     if asked and sig > asked:
@@ -333,7 +369,10 @@ def _reclaim_evidence_v1(meta, last_act, ttl_sec, now, state_verdict, state_reco
     seen = _iso_ts(rec.get("last_seen") or rec.get("updated_at"))
     if _own_signal_enabled():
         # 남의 댓글로 바뀐 mtime(last_act)은 죽음 판정·유예를 늦추지 못한다.
-        last_act = max(own_signal_ts(m), claimed)
+        signal = own_signal_ts(m)
+        if queue_lease_guard_enabled() and signal > now:
+            signal = 0.0
+        last_act = max(signal, claimed)
     else:
         last_act = max(float(last_act or 0), claimed)
     matching = bool(tid and str(rec.get("ticket") or "").strip() == tid and
@@ -359,7 +398,8 @@ def _reclaim_evidence_v1(meta, last_act, ttl_sec, now, state_verdict, state_reco
                 _wseen = _iso_ts(_wsr.get("last_seen") or _wsr.get("updated_at"))
                 if _bind_heartbeat():
                     _wseen = _bound_heartbeat(m, _wsr, now)
-                if (_wst in ("working", "busy") and (not _wtk or _wtk == tid)
+                _ticket_matches = (_wtk == tid and bool(tid)) if queue_lease_guard_enabled() else (not _wtk or _wtk == tid)
+                if (_wst in ("working", "busy") and _ticket_matches
                         and _wseen and now - _wseen < max(min_quiet, 600)):
                     return "alive", _iso_ts(m.get("lease_until")), 0.0, False, matching
         except Exception:
@@ -526,7 +566,134 @@ def _wait_display_refresh(root, dst):
         pass
 
 
+# ── 270101-REPEAT-CLAIM-FIX: repeat_claim(reclaim_extra_24h 498·double_within_60s 2) 근본 수리 ──
+#  (A) QUOTA_RESET_WAIT·반복 lease_expired_unanswered·owner_mismatch 회수 직후 즉시 재선점(스래시) 차단:
+#      · 한도 초기화 대기 티켓: 실패 일꾼에 제한적 한도 쿨다운(limit_locks.json) + owner=any + 티켓 resume_after 백오프
+#      · 그 외 반복 회수: 티켓에 짧은 resume_after 백오프(2·4·8·15분 상한)
+#      · owner_mismatch: leased_by/lease_token 비움 + owner가 어긋난 당사자면 any로 풀어 재충돌 방지
+#  (C) reap_stale 직렬화: /tmp flock(비차단)으로 같은 티켓 이중 회수 방지.
+#  롤백(1초): QUEUE_REAP_BACKOFF_V1=0 → 쿨다운·백오프 없음(종전과 동일) · QUEUE_REAP_LOCK_V1=0 → 직렬화 없음.
+_REAP_ANON_WHO = ("", "any", "unknown", "none", "null", "-", "?", "대기", "진행중")
+_REAP_QUOTA_RE = re.compile(r"한도\s*초기화|quota[_\s-]?reset|quota\s*(?:wait|exceeded|exhausted)", re.I)
+
+
+def _reap_backoff_cfg():
+    def _i(name, default):
+        try:
+            return int(str(os.environ.get(name, "") or default) or default)
+        except Exception:
+            return default
+    return {
+        "on": str(os.environ.get("QUEUE_REAP_BACKOFF_V1", "1")).strip().lower() not in ("0", "false", "off", "no"),
+        "quota_min": max(1, min(60, _i("QUEUE_REAP_QUOTA_COOLDOWN_MIN", 10))),
+        "ticket_min": max(1, min(10, _i("QUEUE_REAP_TICKET_BACKOFF_MIN", 2))),
+        "mismatch_min": max(1, min(10, _i("QUEUE_REAP_MISMATCH_BACKOFF_MIN", 1))),
+    }
+
+
+def _reap_quota_evidence(meta, body):
+    """QUOTA_RESET_WAIT(한도 초기화 대기) 흔적: 머리말 cause 또는 본문 로그."""
+    m = meta or {}
+    for k in ("retry_cause", "cause_code", "return_reason", "reclaim_reason"):
+        v = str(m.get(k) or "").strip()
+        if v and _REAP_QUOTA_RE.search(v):
+            return True
+    return bool(_REAP_QUOTA_RE.search(body or ""))
+
+
+def _reap_limit_lock_cooldown(worker, minutes, why):
+    """state/limit_locks.json(일꾼 한도 잠금표)에 쿨다운 1건 기록.
+    기존 스키마({until_ts,since,strikes,why}) 보존 · flock + tmp fsync + os.replace · 실패는 삼킴.
+    이미 더 긴 잠금(다른 감시자의 한도 잠금 등)이 있으면 그대로 둔다."""
+    w = str(worker or "").strip().lower()
+    if w in _REAP_ANON_WHO:
+        return None
+    try:
+        add_s = max(60, int(minutes) * 60)
+    except Exception:
+        return None
+    try:
+        import fcntl
+        p = Path(os.environ.get("QUEUE_LIMIT_LOCKS_PATH")
+                 or os.path.join(os.path.expanduser("~"), ".hermes", "state", "limit_locks.json"))
+        p.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(p) + ".flock", os.O_CREAT | os.O_RDWR, 0o664)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            d = {}
+            try:
+                if p.is_file():
+                    _ld = json.loads(p.read_text(encoding="utf-8"))
+                    if isinstance(_ld, dict):
+                        d = _ld
+            except Exception:
+                d = {}
+            now_i = int(time.time())
+            prev = d.get(w) if isinstance(d.get(w), dict) else {}
+            try:
+                prev_until = float(prev.get("until_ts") or 0)
+            except Exception:
+                prev_until = 0.0
+            until_i = now_i + add_s
+            if prev_until >= until_i:
+                return dict(prev)
+            now_iso_v = datetime.now().astimezone().replace(microsecond=0).isoformat()
+            active_prev = prev_until > now_i
+            try:
+                strikes = (int(prev.get("strikes") or 0) + 1) if active_prev else 1
+            except Exception:
+                strikes = 1
+            rec = {"until_ts": until_i,
+                   "since": (prev.get("since") or now_iso_v) if active_prev else now_iso_v,
+                   "strikes": strikes,
+                   "why": str(why or ("한도 초기화 대기 회수 — 재선점 쿨다운 %d분" % int(minutes)))[:160]}
+            d[w] = rec
+            tmp = p.with_name(p.name + ".tmp.%d" % os.getpid())
+            with open(tmp, "w", encoding="utf-8") as _f:
+                _f.write(json.dumps(d, ensure_ascii=False, indent=1))
+                _f.flush()
+                os.fsync(_f.fileno())
+            os.replace(tmp, p)
+            return rec
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(fd)
+    except Exception:
+        return None
+
+
 def reap_stale(root, ttl_sec=None):
+    """270101 (C) 직렬화 래퍼: 같은 큐에 대한 reap_stale 동시 실행을 /tmp flock(비차단)으로 막는다.
+    이미 다른 프로세스가 회수 중이면 빈 목록으로 즉시 반환(이중 회수·중복 전이 방지).
+    롤백(1초): QUEUE_REAP_LOCK_V1=0 → 래퍼 없이 종전처럼 바로 실행."""
+    _lf = None
+    if str(os.environ.get("QUEUE_REAP_LOCK_V1", "1")).strip() != "0":
+        try:
+            import fcntl as _fc_r
+            import hashlib as _hl_r
+            _key = _hl_r.sha1(str(Path(root).resolve()).encode("utf-8")).hexdigest()[:16]
+            _lf = open("/tmp/queue_reap_%s.lock" % _key, "w")
+            try:
+                _fc_r.flock(_lf.fileno(), _fc_r.LOCK_EX | _fc_r.LOCK_NB)
+            except OSError:
+                _lf.close()
+                return []
+        except Exception:
+            _lf = None
+    try:
+        return _reap_stale_locked(Path(root), ttl_sec)
+    finally:
+        if _lf is not None:
+            try:
+                _lf.close()
+            except Exception:
+                pass
+
+
+def _reap_stale_locked(root, ttl_sec=None):
     if ttl_sec is None: ttl_sec = REAP_TTL_SEC
     now = time.time()
     reaped = []
@@ -550,7 +717,10 @@ def reap_stale(root, ttl_sec=None):
                 pass
             # 30분(REAP_TTL_SEC) 동안 진행 기록(파일 수정 시각)이 없으면 선점 해제.
             # 일하는 담당자는 30분마다 진행 기록을 적는다(touch 로 시간만 갱신해도 된다).
-            eff_ttl = max(ttl_sec, LONG_TASK_TTL_SEC) if is_long_task(meta, body) else ttl_sec
+            if queue_lease_guard_enabled():
+                eff_ttl = queue_lease_window(ttl_sec, MIN_QUIET_RECLAIM_SEC)
+            else:
+                eff_ttl = max(ttl_sec, LONG_TASK_TTL_SEC) if is_long_task(meta, body) else ttl_sec
             last_act = effective_last_progress(p, meta, body)
             if _own_signal_enabled():
                 _own = max(own_signal_ts(meta, body), _iso_ts(meta.get("claimed_at")))
@@ -751,6 +921,46 @@ def reap_stale(root, ttl_sec=None):
                         upd["leased_by"] = ""
                         upd["lease_token"] = ""
                         upd["reclaim_evidence_kind"] = "lease_expired_owner_mismatch"
+                    # 270101-REPEAT-CLAIM-FIX (A/C): 반복 재선점·스래시 차단 —
+                    #  한도 초기화 대기(QUOTA_RESET_WAIT) 티켓이면 실패 일꾼에 한도 쿨다운·owner=any,
+                    #  반복 lease_expired_unanswered·owner_mismatch 면 짧은 resume_after 백오프를 건다.
+                    #  롤백(1초): QUEUE_REAP_BACKOFF_V1=0.
+                    if not _blocked:
+                        try:
+                            _bk_cfg = _reap_backoff_cfg()
+                            if _bk_cfg["on"]:
+                                _bk_min = 0
+                                _bk_kind = str((_return_evidence or {}).get("reclaim_evidence_kind") or "")
+                                if _reap_quota_evidence(meta, body):
+                                    _q_cd = _bk_cfg["quota_min"]
+                                    _q_rec = _reap_limit_lock_cooldown(
+                                        prev, _q_cd,
+                                        "QUOTA_RESET_WAIT 회수 — 재선점 쿨다운 %d분" % _q_cd)
+                                    if _q_rec:
+                                        upd["quota_cooldown_until"] = datetime.fromtimestamp(
+                                            float(_q_rec.get("until_ts") or 0)).astimezone().isoformat(timespec="seconds")
+                                    upd["owner"] = "any"   # 한도 소진 일꾼에게 다시 묶지 않고 다른 일꾼이 가져가게
+                                    _bk_min = max(_bk_min, _bk_cfg["ticket_min"])
+                                elif _mismatch_expired:
+                                    _bk_min = max(_bk_min, _bk_cfg["mismatch_min"])
+                                    _own_l = str(meta.get("owner") or "").strip().lower()
+                                    if _own_l and _own_l in (str(meta.get("leased_by") or "").strip().lower(),
+                                                             str(prev or "").strip().lower()):
+                                        upd["owner"] = "any"
+                                elif _bk_kind == "lease_expired_unanswered":
+                                    try:
+                                        _rc_n = max(1, int(str((_return_evidence or {}).get("reclaim_count_v1") or "1")))
+                                    except Exception:
+                                        _rc_n = 1
+                                    _bk_min = max(_bk_min, min(15, 2 ** min(_rc_n, 4)))
+                                if _bk_min > 0:
+                                    _bk_until = datetime.now().astimezone() + timedelta(minutes=_bk_min)
+                                    _cur_ra = _adapt_ts(meta.get("resume_after"))
+                                    if _cur_ra is None or _cur_ra < _bk_until:
+                                        upd["resume_after"] = _bk_until.strftime(RESUME_FMT)
+                                        upd["reap_backoff_min"] = str(_bk_min)
+                        except Exception:
+                            pass
                     write_fm(p, meta, body, upd)
                     os.rename(p, dst)
                     _wait_display_refresh(root, dst)
@@ -944,9 +1154,9 @@ def _adaptive_gate(root, source, now=None):
     elif source_today >= QUEUE_ADAPT_ABS_DAILY_PER_SOURCE:
         result.update(open=False, kind="사고차단기",
                       reason=f"출처 '{source}'가 오늘 {source_today}건을 만들어 절대 상한 {QUEUE_ADAPT_ABS_DAILY_PER_SOURCE}건에 닿았습니다")
-    elif source_1h >= QUEUE_ADAPT_BURST_PER_HOUR:
+    elif source_1h >= QUEUE_ADAPT_BURST_PER_HOUR and not (os.environ.get("QUEUE_BURST_IDLE_BYPASS_V1", "1") != "0" and _idle):
         result.update(open=False, kind="폭주차단기",
-                      reason=f"출처 '{source}'가 한 시간에 {source_1h}건을 만들어 폭주 기준 {QUEUE_ADAPT_BURST_PER_HOUR}건에 닿았습니다")
+                      reason=f"출처 '{source}'가 한 시간에 {source_1h}건을 만들어 폭주 기준 {QUEUE_ADAPT_BURST_PER_HOUR}건에 닿았습니다 (유휴 일꾼 0명)")
     elif expected > QUEUE_ADAPT_TARGET_WAIT_H and not _idle:
         exp = "처리 기록이 없어 잴 수 없음" if expected == float("inf") else f"약 {expected:.1f}시간"
         result.update(open=False, kind="적응형문",

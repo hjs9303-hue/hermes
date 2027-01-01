@@ -67,6 +67,8 @@ ENV_FLAG = "MAP5_GAP_SCANNER_V1"
 TOPLEVEL_CYCLE_FLAG = "MAP5_TOPLEVEL_CYCLE_V1"
 GAP_MATCH_FLAG = "MAP5_GAP_MATCH_V1"
 GAP_MERGE_FLAG = "MAP5_GAP_MERGE_V1"
+AUTOFILL_AUX_FLAG = "MAP5_AUTOFILL_AUX_V1"
+AUTOFILL_SCHEMA = "MAP_EVIDENCE_AUTOFILL_V1"
 SCHEMA = "MAP5_REAL_GAP_CURRENT_MD_V1"
 DEFAULT_ROOT = "/home/fred9303/.hermes"
 DEFAULT_RESEARCH_DIR = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/조사지도"
@@ -149,6 +151,14 @@ def _toplevel_cycle_enabled() -> bool:
     '0'/'false'/'off'/'no'/빈값 = 1초 롤백 → 기존처럼 전체 import(함수 내부 지연 import 포함) 그래프로 순환 판정.
     """
     return os.environ.get(TOPLEVEL_CYCLE_FLAG, "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _autofill_aux_enabled() -> bool:
+    """MAP5_AUTOFILL_AUX_V1 (기본 ON): auto_asset_index.json evidence_autofill 보조 근거 읽기.
+
+    '0'/'false'/'off'/'no'/빈값 = 1초 롤백 → 보조 근거를 읽지 않음.
+    """
+    return os.environ.get(AUTOFILL_AUX_FLAG, "1").strip().lower() not in ("0", "false", "off", "no", "")
 
 
 def _load_json(path: Path) -> Any:
@@ -815,6 +825,86 @@ def _scan_rollback(root: Path, entries: Dict[str, Any]) -> Dict[str, str]:
     return out
 
 
+def _scan_autofill(
+    root: Path,
+    entries: Dict[str, Any],
+    current_sha: Dict[str, Optional[str]],
+    asset_index_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """data/auto_asset_index.json의 evidence_autofill을 보조 근거로 읽는다(검증 완료 승격 금지)."""
+    res: Dict[str, Any] = {
+        "enabled": True,
+        "found": False,
+        "index_filled_total": 0,
+        "in_catalog": 0,
+        "not_in_catalog": 0,
+        "stale_sha_blocks": 0,
+        "by_rel": {},
+    }
+    p = asset_index_path or (root / "data" / "auto_asset_index.json")
+    if _is_forbidden_path(p) or (asset_index_path is None and not _safe_in_root(root.resolve(), p)):
+        return res
+    if not p.is_file():
+        return res
+    try:
+        data = _load_json(p)
+    except Exception:
+        return res
+    if not isinstance(data, dict):
+        return res
+    res["found"] = True
+    af_sum = data.get("evidence_autofill") if isinstance(data.get("evidence_autofill"), dict) else {}
+    if af_sum.get("status") == "disabled":
+        res["enabled"] = False
+        return res
+    items = data.get("items")
+    if not isinstance(items, list):
+        return res
+
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        ev = it.get("evidence")
+        if not isinstance(ev, dict) or ev.get("schema") != AUTOFILL_SCHEMA:
+            continue
+        maps = ev.get("maps")
+        if not isinstance(maps, dict) or not maps:
+            continue
+        res["index_filled_total"] += 1
+        raw_path = str(it.get("path") or "").strip().replace("\\", "/")
+        if raw_path.startswith(".hermes/"):
+            rel = raw_path[len(".hermes/"):]
+        else:
+            rel = raw_path.lstrip("./")
+        if rel not in entries:
+            res["not_in_catalog"] += 1
+            continue
+        cur = current_sha.get(rel)
+        valid_maps: Dict[str, Dict[str, Any]] = {}
+        for mk, rec in maps.items():
+            if not isinstance(rec, dict):
+                continue
+            if rec.get("hash_match") is True and rec.get("sha256_prefix"):
+                pref = str(rec["sha256_prefix"])
+                if not cur or not cur.startswith(pref):
+                    res["stale_sha_blocks"] += 1
+                    continue
+                valid_maps[str(mk)] = rec
+            elif rec.get("path_match") is True:
+                if not cur:
+                    continue
+                valid_maps[str(mk)] = rec
+        if not valid_maps:
+            continue
+        res["in_catalog"] += 1
+        sources = sorted({str(r.get("source") or "autofill") for r in valid_maps.values()})
+        res["by_rel"][rel] = {
+            "maps": valid_maps,
+            "sources": sources,
+        }
+    return res
+
+
 def _action_hint(reasons: List[str]) -> str:
     """빈칸 사유 → 다음에 할 검증 행동 1줄(verify_needed 10건 묶음용)."""
     rs = reasons or []
@@ -853,6 +943,7 @@ def _judge(
     runs: Dict[str, Any],
     rollback: Dict[str, str],
     named_callers: Optional[Dict[str, str]] = None,
+    autofill: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     for rel in sorted(entries):
@@ -923,6 +1014,22 @@ def _judge(
         )
         if "순환" in reasons:
             score += CYCLE_BONUS
+        af_rec = ((autofill or {}).get("by_rel") or {}).get(rel)
+        aux_evidence: Optional[Dict[str, Any]] = None
+        basis = f"사용 {uses} · 활성 {len(at)} · {lines:,}줄 · {status}·{role}"
+        if af_rec:
+            aux_maps = sorted(af_rec["maps"].keys())
+            aux_sources = list(af_rec["sources"])
+            map_labels = ",".join(SHELF_SHORT.get(m, m) for m in aux_maps)
+            aux_label = f"보조:{','.join(aux_sources)}({map_labels})"
+            aux_evidence = {
+                "sources": aux_sources,
+                "maps": aux_maps,
+                "same_shelf": shelf in af_rec["maps"],
+                "label": aux_label,
+            }
+            if not verified:
+                basis += f" · {aux_label}"
         rows.append({
             "rel": rel,
             "shelf": shelf,
@@ -931,7 +1038,8 @@ def _judge(
             "reason_str": "·".join(reasons) if reasons else "",
             "score": round(score, 1),
             "lines": lines,
-            "basis": f"사용 {uses} · 활성 {len(at)} · {lines:,}줄 · {status}·{role}",
+            "basis": basis,
+            "aux_evidence": aux_evidence,
         })
     return rows
 
@@ -957,6 +1065,8 @@ def _build_md(ctx: Dict[str, Any]) -> str:
     named_n = int(ctx.get("named_callers", 0) or 0)
     cross_n = int(runs.get("cross_run", 0) or 0)
     verify_needed = ctx.get("verify_needed") or []
+    autofill = ctx.get("autofill")
+    aux_gap_rows = [r for r in rows if not r["verified"] and r.get("aux_evidence")]
 
     L: List[str] = []
     L.append("# 🗺️ 5지도 진짜 빈칸 현재판 — 「분류 670 ≠ 검증 완료」")
@@ -974,13 +1084,25 @@ def _build_md(ctx: Dict[str, Any]) -> str:
     L.append("")
     L.append(f"## 0. 한눈 실측 — 진짜 검증 완료 **{verified_total}** / 빈칸 **{gap_total}** ({total})")
     L.append("")
-    L.append("| 지도(기준) | 전체 | 검증 완료 | 빈칸 | 빈칸 사유 (건수) |")
-    L.append("| --- | ---: | ---: | ---: | --- |")
-    for shelf, label in SHELVES.items():
-        st = shelf_stats.get(shelf) or {"total": 0, "verified": 0, "gap": 0, "reasons": collections.Counter()}
-        rs = " · ".join(f"{k} {v}" for k, v in st["reasons"].most_common()) or "—"
-        L.append(f"| {label} | {st['total']:,} | {st['verified']:,} | {st['gap']:,} | {rs} |")
-    L.append(f"| **합계** | **{total:,}** | **{verified_total:,}** | **{gap_total:,}** | 빈칸 사유는 중복 집계(한 파일에 여러 사유 가능) |")
+    if autofill and autofill.get("enabled") and autofill.get("found"):
+        L.append("| 지도(기준) | 전체 | 검증 완료 | 빈칸 | 보조근거(빈칸중) | 빈칸 사유 (건수) |")
+        L.append("| --- | ---: | ---: | ---: | ---: | --- |")
+        for shelf, label in SHELVES.items():
+            st = shelf_stats.get(shelf) or {"total": 0, "verified": 0, "gap": 0, "aux_gap": 0, "reasons": collections.Counter()}
+            rs = " · ".join(f"{k} {v}" for k, v in st["reasons"].most_common()) or "—"
+            L.append(f"| {label} | {st['total']:,} | {st['verified']:,} | {st['gap']:,} | {st.get('aux_gap', 0):,} | {rs} |")
+        L.append(
+            f"| **합계** | **{total:,}** | **{verified_total:,}** | **{gap_total:,}** | **{len(aux_gap_rows):,}** | "
+            "빈칸 사유는 중복 집계 · 보조근거는 검증 완료와 별도 |"
+        )
+    else:
+        L.append("| 지도(기준) | 전체 | 검증 완료 | 빈칸 | 빈칸 사유 (건수) |")
+        L.append("| --- | ---: | ---: | ---: | --- |")
+        for shelf, label in SHELVES.items():
+            st = shelf_stats.get(shelf) or {"total": 0, "verified": 0, "gap": 0, "reasons": collections.Counter()}
+            rs = " · ".join(f"{k} {v}" for k, v in st["reasons"].most_common()) or "—"
+            L.append(f"| {label} | {st['total']:,} | {st['verified']:,} | {st['gap']:,} | {rs} |")
+        L.append(f"| **합계** | **{total:,}** | **{verified_total:,}** | **{gap_total:,}** | 빈칸 사유는 중복 집계(한 파일에 여러 사유 가능) |")
     L.append("")
     L.append(f"## 1. 5기준 판정 규칙 (검증 완료 = 아래를 모두 충족, 기준일 {stale_days:g}일)")
     L.append("- **01 조사지도** — `dependency_mesh.maps`가 이 파일을 **유일한 이름**으로 연결 + 지도 파일이 기준일 이내 + 파일 수정시각보다 뒤에 쓰임. 아니면 근거 없음/오래됨(stale).")
@@ -1024,6 +1146,12 @@ def _build_md(ctx: Dict[str, Any]) -> str:
         L.append(
             f"- **매칭 v1.1 추가 근거** — 문자열 이름 호출자 **{named_n}건**(docstring 제외·동명 버림) · {_cross_lbl} **{cross_n}건**"
         )
+    if autofill and autofill.get("enabled") and autofill.get("found"):
+        L.append(
+            f"- **보조근거(evidence_autofill · 검증완료와 별도)** — `auto_asset_index.json` **{autofill['index_filled_total']}건** 중 "
+            f"카탈로그 내 **{autofill['in_catalog']}건**(미등록 {autofill['not_in_catalog']}건 · SHA불일치 차단 {autofill['stale_sha_blocks']}건) · "
+            f"빈칸 {gap_total}건 중 **{len(aux_gap_rows)}건**에 보조근거 별도 표기(가짜 완료 0건)"
+        )
     L.append("")
     L.append("## 4. 실행 · 롤백")
     L.append("```bash")
@@ -1035,6 +1163,8 @@ def _build_md(ctx: Dict[str, Any]) -> str:
         L.append("- 03_map 병합 롤백: `MAP5_GAP_MERGE_V1=0`(또는 `MAP5_SAME_RUN_V1=0`) → 같은 run 시험만 회귀 근거(다른 실행 시험은 검증 미집계)")
         L.append("- 자체시험: `python3 ~/.hermes/scripts/map5_real_gap_scanner.py --selftest` (임시 폴더만 사용 · 실 state 무수정)")
         L.append("- AST 캐시: `state/map5_ast_cache_v1.json` (내용 sha 키 · 재생성 가능·지워도 됨 · `--dry-run` 은 안 씀)")
+    if autofill and autofill.get("enabled"):
+        L.append("- 보조근거 롤백: `MAP5_AUTOFILL_AUX_V1=0` → `auto_asset_index.json` 보조근거 미사용")
     L.append("")
     if match_v1 and verify_needed:
         L.append(f"## 5. 다음 검증 10건 묶음 (verify_needed · {len(verify_needed)}건)")
@@ -1043,6 +1173,18 @@ def _build_md(ctx: Dict[str, Any]) -> str:
         L.append("| ---: | --- | --- | --- | --- |")
         for i, v in enumerate(verify_needed, 1):
             L.append(f"| {i} | `{v['rel']}` | {SHELF_SHORT.get(v['shelf'], v['shelf'])} | {v['reason_str']} | {v['action']} |")
+        L.append("")
+    if autofill and autofill.get("enabled") and aux_gap_rows:
+        aux_sorted = sorted(aux_gap_rows, key=lambda x: (-x["score"], -x["lines"], x["rel"]))
+        L.append(f"## 6. 빈칸 중 보조근거 확인 항목 (evidence_autofill · {len(aux_sorted)}건 · 검증완료와 별도)")
+        L.append("")
+        L.append("| # | 파일 | 소속 지도 | 빈칸 사유 | 보조근거 |")
+        L.append("| ---: | --- | --- | --- | --- |")
+        for i, r in enumerate(aux_sorted, 1):
+            L.append(
+                f"| {i} | `{r['rel']}` | {SHELF_SHORT.get(r['shelf'], r['shelf'])} | "
+                f"{r['reason_str']} | {r['aux_evidence']['label']} |"
+            )
         L.append("")
     return "\n".join(L)
 
@@ -1058,6 +1200,7 @@ def run_scan(
     mesh_path: Optional[Path] = None,
     usage_path: Optional[Path] = None,
     ast_cache_path: Optional[Path] = None,
+    asset_index_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     now_ts = float(now) if now is not None else time.time()
     if _is_forbidden_path(root) or _is_forbidden_path(root.resolve()):
@@ -1097,12 +1240,13 @@ def run_scan(
     runs_res = _scan_runs(root, entries, current_sha, ambiguous_stems, by_basename, match_v1=match_v1)
     research_res = _scan_research(root, entries, mesh_res["map_links"], research_dir, stale_days, now_ts, file_mtime)
     rollback_res = _scan_rollback(root, entries)
+    autofill_res = _scan_autofill(root, entries, current_sha, asset_index_path=asset_index_path) if _autofill_aux_enabled() else None
 
     rows = _judge(entries, current_sha, importers, cycle_files, usage_res, mesh_res, research_res, runs_res, rollback_res,
-                  named_callers=named_callers if match_v1 else None)
+                  named_callers=named_callers if match_v1 else None, autofill=autofill_res)
 
     shelf_stats: Dict[str, Dict[str, Any]] = {
-        s: {"total": 0, "verified": 0, "gap": 0, "reasons": collections.Counter()} for s in SHELVES
+        s: {"total": 0, "verified": 0, "gap": 0, "aux_gap": 0, "reasons": collections.Counter()} for s in SHELVES
     }
     for r in rows:
         st = shelf_stats.get(r["shelf"])
@@ -1113,6 +1257,8 @@ def run_scan(
             st["verified"] += 1
         else:
             st["gap"] += 1
+            if r.get("aux_evidence"):
+                st["aux_gap"] += 1
             for rs in r["reasons"]:
                 st["reasons"][rs] += 1
 
@@ -1162,6 +1308,7 @@ def run_scan(
         "match_v1": match_v1,
         "named_callers": len(named_callers or {}) if match_v1 else 0,
         "verify_needed": verify_needed,
+        "autofill": autofill_res,
     }
     md = _build_md(ctx)
     ctx["md"] = md
@@ -1204,6 +1351,20 @@ def run_scan(
             "cross_run_tests": int(runs_res.get("cross_run", 0) or 0),
             "verify_needed_batch": verify_needed,
         })
+    if autofill_res is not None:
+        aux_gap_total = sum(1 for r in gap_rows if r.get("aux_evidence"))
+        aux_verified_total = sum(1 for r in rows if r["verified"] and r.get("aux_evidence"))
+        ctx["summary"]["autofill_aux"] = {
+            "enabled": bool(autofill_res.get("enabled")),
+            "found": bool(autofill_res.get("found")),
+            "index_filled_total": autofill_res.get("index_filled_total", 0),
+            "in_catalog": autofill_res.get("in_catalog", 0),
+            "not_in_catalog": autofill_res.get("not_in_catalog", 0),
+            "stale_sha_blocks": autofill_res.get("stale_sha_blocks", 0),
+            "gap_with_aux": aux_gap_total,
+            "verified_with_aux": aux_verified_total,
+            "per_shelf_gap_aux": {s: st["aux_gap"] for s, st in shelf_stats.items()},
+        }
     return ctx
 
 
@@ -1311,9 +1472,25 @@ def _selftest() -> int:
         (root / "state" / "work_core_runs" / "run_20261230_000002.json").write_text(json.dumps(run_b), encoding="utf-8")
 
         research_dir = base / "no_research"
+        (root / "data").mkdir(parents=True, exist_ok=True)
+        (root / "data" / "auto_asset_index.json").write_text(json.dumps({
+            "evidence_autofill": {"status": "ok"},
+            "items": [
+                {"path": ".hermes/scripts/gamma.py", "evidence": {
+                    "schema": AUTOFILL_SCHEMA,
+                    "maps": {"04_dependency": {"source": "kg.hive_deps", "hash_match": True, "sha256_prefix": sha_gamma[:20]}}}},
+                {"path": ".hermes/scripts/delta.py", "evidence": {
+                    "schema": AUTOFILL_SCHEMA,
+                    "maps": {"04_dependency": {"source": "kg.hive_deps", "hash_match": True, "sha256_prefix": "0" * 20}}}},
+                {"path": ".hermes/scripts/not_in_cat.py", "evidence": {
+                    "schema": AUTOFILL_SCHEMA,
+                    "maps": {"04_dependency": {"source": "kg.hive_deps", "hash_match": True, "sha256_prefix": "a" * 20}}}},
+            ],
+        }, ensure_ascii=False), encoding="utf-8")
         old_match = os.environ.get(GAP_MATCH_FLAG)
         old_merge = os.environ.get(GAP_MERGE_FLAG)
         old_scan = os.environ.get(ENV_FLAG)
+        old_aux = os.environ.get(AUTOFILL_AUX_FLAG)
         old_out = os.environ.get("MAP5_SELFTEST_NO_TOUCH")
         try:
             # 1) v1 ON
@@ -1329,7 +1506,12 @@ def _selftest() -> int:
             assert r1["scripts/gamma.py"]["verified"] is False, "통제군 gamma 오탐"
             assert r1["scripts/delta.py"]["verified"] is False, "통제군 delta 오탐"
             assert s1["verified"] == 1 and s1["gap"] == 3, f"v1 카운트 {s1['verified']}/{s1['gap']}"
-            checks.append("v1_match")
+            assert r1["scripts/gamma.py"].get("aux_evidence") is not None, "보조근거 gamma 누락"
+            assert r1["scripts/delta.py"].get("aux_evidence") is None, "옛 SHA 보조근거 delta 차단 실패"
+            af1 = s1.get("autofill_aux") or {}
+            assert af1.get("gap_with_aux") == 1 and af1.get("not_in_catalog") == 1 and af1.get("stale_sha_blocks") == 1, f"autofill_aux {af1}"
+            assert "## 6. 빈칸 중 보조근거 확인 항목" in ctx1["md"], "md §6 보조근거 누락"
+            checks.append("v1_match+autofill_aux")
             # 1b) 03_map 병합 롤백(MAP5_GAP_MERGE_V1=0): 같은 픽스처가 병합 전 매칭으로 돌아간다
             os.environ[GAP_MERGE_FLAG] = "0"
             try:
@@ -1383,8 +1565,13 @@ def _selftest() -> int:
             assert "foo" in _import_candidates(ast.parse("import foo").body[0])
             assert "beta" in set(IDENT_RE.findall("import beta as b"))
             checks.append("shared_utils")
+            os.environ[AUTOFILL_AUX_FLAG] = "0"
+            ctx_a0 = run_scan(root, research_dir, now=1767000000.0, top_n=10)
+            assert "autofill_aux" not in ctx_a0["summary"], "보조근거 롤백인데 autofill_aux 존재"
+            os.environ.pop(AUTOFILL_AUX_FLAG, None)
+            checks.append("autofill_v0_rollback")
         finally:
-            for k, v in ((GAP_MATCH_FLAG, old_match), (ENV_FLAG, old_scan), (GAP_MERGE_FLAG, old_merge), ("MAP5_SELFTEST_NO_TOUCH", old_out)):
+            for k, v in ((GAP_MATCH_FLAG, old_match), (ENV_FLAG, old_scan), (GAP_MERGE_FLAG, old_merge), (AUTOFILL_AUX_FLAG, old_aux), ("MAP5_SELFTEST_NO_TOUCH", old_out)):
                 if v is None:
                     os.environ.pop(k, None)
                 else:

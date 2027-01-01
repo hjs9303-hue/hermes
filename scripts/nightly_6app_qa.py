@@ -88,6 +88,67 @@ DARK_CONTRAST_JS = """() => {
 TAP_SKIP_WORDS = ("삭제", "초기화", "로그아웃", "결제", "전송", "저장", "해지", "탈퇴", "구매", "주문", "보내기")
 
 
+# ---- 270101-APPQA1: CSS 겹침 증가 차단 (!important 기준선) ----
+# 실측 기준선(2027-01-01, 주석 포함 원문 셈): 교번 4210 · 공부 5 · 업무 29. 늘면 실패로 올려 새 층 얹기를 막는다.
+# 기준선을 올리려면 이 표를 의식적으로 고쳐야 한다(롤백: CSS_IMPORTANT_GUARD=0).
+_DASH = HOME / ".hermes" / "services" / "runtime" / "dashboard"
+CSS_IMPORTANT_BASELINE = {
+    "shift": (["shift-app/assets/shared-head.css", "shift-app/assets/shared-ui.css",
+               "shift-app/assets/shift-styles.css", "shift-app/assets/design_systems_5.css",
+               "shift-app/assets/shift_mono_v2.css", "static/shared/ui_kit_5/ui_kit_5.css",
+               "static/shared/ui_kit_5/design_combo.css", "static/shared/primo-v4/unified_theme.css",
+               "static/shared/primo-v4/primo_v4_sheet.css", "static/shared/primo-v4/primo_v4_bridge.css",
+               "shift-app/assets/sgu-261230.css"], "shift.html", 4210),
+    "study": (["static/shared/design_ss_b2_study60/css/study_b2_tokens.css", "study-v2/tokens/b2-bridge.css",
+               "study-v2/layout/shell.css", "study-v2/components/core.css", "study-v2/layout/responsive.css",
+               "study-v2/components/b2.css", "study-v2/components/concepts.css",
+               "static/shared/ui_kit_5/ui_kit_5.css"], "study-v2/index.html", 5),
+    "work": ([], "work-app/index.html", 29),
+    # 270101-APPQA1 대시보드·투자 갈래: 번들 완전중복 규칙 24개 제거 뒤 실측 기준선(2151·946)
+    "dashboard": (["static/css/ux_home_bundle_a63ba22d66.css", "static/shared/ui_kit_5/ui_kit_5.css",
+                   "static/shared/ui_kit_5/design_combo.css"]
+                  + ["static/shared/index-app-%02d.css" % i for i in range(1, 12)], "index.html", 2151),
+    "invest": (["shared_tokens.css", "shared/modules/apps/invest_base.css", "static/shared/app-shell.css",
+                "static/css/dashboard-mobile.css", "static/shared/design-theme.css",
+                "static/shared/common_design_v2.css", "static/css/hermes-paper-ui.css",
+                "static/shared/invest_editorial_v2.css", "shared/multi-style-tokens.css",
+                "shared/paper-tokens.css", "static/shared/ui_scale_80.css",
+                "static/shared/design_systems_5.css", "static/shared/trio_mono_v2.css",
+                "static/shared/invest_masters.css", "static/shared/invest_slim2_261225.css",
+                "shared/modules/signature_parts.css", "static/shared/ui_kit_5/ui_kit_5.css",
+                "static/shared/inv_precalc_108.css", "shared/modules/ui4_pref.css",
+                "shared/modules/apps/invest_overrides.css"], "invest.html", 946),
+}
+
+def css_important_count(files, inline_html=None, base=None):
+    """CSS 파일들 + HTML 인라인 <style> 안 !important 총수."""
+    import re as _re
+    base = base or _DASH
+    n = 0
+    for f in files:
+        try:
+            n += (base / f).read_text(encoding="utf-8", errors="ignore").count("!important")
+        except Exception:
+            pass
+    if inline_html:
+        try:
+            html = (base / inline_html).read_text(encoding="utf-8", errors="ignore")
+            n += sum(b.count("!important") for b in _re.findall(r"<style[^>]*>(.*?)</style>", html, _re.S))
+        except Exception:
+            pass
+    return n
+
+def css_important_guard():
+    """{앱: (현재, 기준선)} 중 기준선 초과만 반환. 꺼져 있으면 빈 dict."""
+    if os.getenv("CSS_IMPORTANT_GUARD", "1") == "0":
+        return {}
+    out = {}
+    for app, (files, inline_html, baseline) in CSS_IMPORTANT_BASELINE.items():
+        cur = css_important_count(files, inline_html)
+        if cur > baseline:
+            out[app] = (cur, baseline)
+    return out
+
 def http_check(path: str):
     t0 = time.time()
     try:
@@ -250,6 +311,9 @@ def run():
         for k in apps:
             apps[k].setdefault("browser_error", str(e)[:200])
     fails = [k for k, v in apps.items() if not v.get("ok")]
+    css_growth = css_important_guard()
+    for _app, (_cur, _base) in css_growth.items():
+        fails.append("css_important_growth:%s:%d>%d" % (_app, _cur, _base))
     warn_apps = {k: v.get("warns") for k, v in apps.items() if v.get("warns")}
     rec = {"ts": datetime.now().isoformat(timespec="seconds"), "ts_epoch": int(time.time()),
            "passed": len(apps) - len(fails), "total": len(apps), "fails": fails,

@@ -1265,6 +1265,21 @@ def _is_scan_failed(d, errs, http_fails):
         or ac.get("scroll_blocked")
     )
 
+def _honest_exit(res):
+    # 261231-786 체크2: 스캔 실패 있어도 rc0 거짓통과 금지. 실패 앱 있으면 1, 본 앱 없으면 2(NOT_SEEN).
+    # 롤백 UI_BUG_SCAN_HONEST_V1=0 (구 상시 rc0). JSON 본문은 그대로라 파싱 소비자는 무영향.
+    if os.getenv('UI_BUG_SCAN_HONEST_V1', '1') == '0':
+        return 0
+    if not isinstance(res, dict) or not res:
+        return 2
+    scanned = [d for d in res.values() if isinstance(d, dict) and not d.get('skipped')]
+    if not scanned:
+        return 2
+    for d in scanned:
+        if _is_scan_failed(d, [], []) or (d.get('console_err') or 0) > 0 or (d.get('http_fail') or 0) > 0:
+            return 1
+    return 0
+
 def _capture_fail_shot(pg, app_key):
     """#15: 실패 시에만 스크린샷을 저장하고 경로를 반환한다."""
     if _is_protected_app(app_key):
@@ -1537,7 +1552,7 @@ def main():
         except Exception:
             pass
         print(json.dumps(res, ensure_ascii=False))
-        return
+        sys.exit(_honest_exit(res))
     res = {}
     with _pw_ctx() as pw:
         br = pw.chromium.launch(headless=True)
@@ -1622,6 +1637,7 @@ def main():
     except Exception:
         pass
     print(json.dumps(res, ensure_ascii=False))
+    sys.exit(_honest_exit(res))
 
 if __name__ == "__main__":
     main()

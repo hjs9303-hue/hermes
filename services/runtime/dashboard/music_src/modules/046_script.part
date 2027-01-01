@@ -1,0 +1,12 @@
+<script>
+if(document.documentElement.hasAttribute('data-primo')){
+ for(const node of document.querySelectorAll('style[id^="mw-ref-261230-"],#mw-atoms,#redesign-r2-music,#redesign-r3-music,#mw-lg-ss-css')){
+  node.media='not all'
+ }
+ document.documentElement.removeAttribute('data-ss6')
+ document.addEventListener('DOMContentLoaded',()=>{
+  const paper=document.getElementById('music-paper-override')
+  if(paper)paper.media='not all'
+ })
+}
+</script>

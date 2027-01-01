@@ -1,0 +1,162 @@
+<script id="mw-atoms-js">
+/* 261225-DESIGN-APP4-MUSIC: 아톰 재생 부품 5종 배선 — ds-seek(진행 막대) · ds-playbtn(재생 버튼) · ds-icon-toggle(셔플·반복·좋아요) · ds-speed-chip(배속) · ds-miniplayer(밑줄 진행)
+   원본 핸들러(#fSeek.oninput · #fPlay.onclick · #fShuf · #fRep · #fLike)는 그대로 두고 겉모습·접근성만 아톰으로 바꾼다.
+   롤백: window.MUSIC_ATOMS_V1=0 / ?MUSIC_ATOMS_V1=0 / localStorage MUSIC_ATOMS_V1=0 */
+(function(){
+  "use strict";
+  try{
+    if (window.MUSIC_ATOMS_V1 === 0 || window.MUSIC_ATOMS_V1 === "0") return;
+    if (/[?&]MUSIC_ATOMS_V1=0(?:&|$)/.test(location.search || "")) return;
+    if (localStorage.getItem("MUSIC_ATOMS_V1") === "0") return;
+  }catch(e){}
+  var root = document.documentElement;
+  root.setAttribute("data-mw-atoms", "1");
+  /* 261231-02: 디자인스튜디오(data-tp-*)는 사용자가 고른 테마가 주인 — 속성을 지우지 않는다. */
+
+  /* 261231-02: 사람별 저장층(music-profile)이 테마픽커보다 늦게 붙어 새로고침 때 저장값을 못 읽던 것 복원 */
+  function __tpRestore(){
+    try{
+      var __tpSaved = localStorage.getItem("mw_theme_v3_app:/music") || localStorage.getItem("mw_theme_v3_app:/");
+      if (__tpSaved && window.MWThemePicker && window.MWThemePicker.setState && root.getAttribute("data-tp-active") !== "1") {
+        var __tpState = JSON.parse(__tpSaved);
+        if (__tpState && __tpState.preset) window.MWThemePicker.setState(__tpState);
+      }
+    }catch(e){}
+  }
+  __tpRestore();
+  document.addEventListener("DOMContentLoaded", __tpRestore);
+  setTimeout(__tpRestore, 300); setTimeout(__tpRestore, 1200);
+  function $(id){ return document.getElementById(id); }
+  function DS(){ try{ return window.DSSignature || null; }catch(e){ return null; } }
+  function parseTime(txt){ var m = /(\d+):(\d+)/.exec(txt || ""); return m ? (+m[1]) * 60 + (+m[2]) : 0; }
+
+  /* ── 1) ds-seek ─────────────────────────────────────────── */
+  var seekEl = null, lastPct = -1;
+  function seekHost(){
+    var row = document.querySelector("#full.mwp2 .mwp2-seekrow");
+    if (row) return row;
+    var f = $("fSeek");
+    return f && f.parentElement && f.parentElement.classList && f.parentElement.classList.contains("mwp2-seekrow") ? f.parentElement : null;
+  }
+  function buildSeek(){
+    var inp = $("fSeek");
+    if (!inp) return;
+    var row = seekHost();
+    if (!row) return;
+    var existing = row.querySelector(".mw-seek-atom");
+    if (existing){
+      seekEl = existing;
+      if (!inp.classList.contains("mw-seek-native")) inp.classList.add("mw-seek-native");
+      return;
+    }
+    /* mwp2 가 독을 다시 그리기 전에 옛 .seek 래퍼에 붙였던 아톰이 있으면 치운다 */
+    var stale = document.querySelectorAll(".mw-seek-atom");
+    for (var s = 0; s < stale.length; s++) if (stale[s].parentNode) stale[s].parentNode.removeChild(stale[s]);
+    seekEl = null; lastPct = -1;
+    var sk = document.createElement("div");
+    sk.className = "ds-seek mw-seek-atom";
+    sk.setAttribute("data-ds-seek", "");
+    sk.setAttribute("aria-label", "재생 위치");
+    sk.innerHTML = '<div class="ds-seek__track"><span class="ds-seek__buffer"></span><span class="ds-seek__fill"></span><span class="ds-seek__marks"></span><span class="ds-seek__thumb"></span></div>';
+    row.appendChild(sk);
+    inp.classList.add("mw-seek-native");
+    seekEl = sk;
+    sk.addEventListener("ds-seek-change", function(ev){
+      var v = ev && ev.detail ? ev.detail.value : null;
+      var current = $("fSeek");
+      if (!current || seekEl !== sk || seekHost() !== row || !row.contains(current)) return;
+      if (typeof v !== "number" && !(typeof v === "string" && /^\s*(?:\d+(?:\.\d*)?|\.\d+)\s*$/.test(v))) return;
+      var pct = Number(v);
+      if (!Number.isFinite(pct) || pct < 0 || pct > 100) return;
+      current.value = pct;
+      try{ current.dispatchEvent(new Event("input", { bubbles: true })); }catch(e){}
+    });
+    syncSeekAtom(true);
+  }
+  function syncSeekAtom(force){
+    if (!seekEl) return;
+    var inp = $("fSeek"), dur = $("fDur");
+    if (!inp) return;
+    var v = Math.max(0, Math.min(100, +inp.value || 0));
+    var D = DS();
+    if (D && D.setSeek && (force || Math.abs(v - lastPct) > 0.05)){
+      try{ D.setSeek(seekEl, v); lastPct = v; }catch(e){}
+    }
+    if (dur){
+      var sec = parseTime(dur.textContent || "");
+      if (sec > 0 && +seekEl.getAttribute("data-duration") !== sec) seekEl.setAttribute("data-duration", String(sec));
+    }
+  }
+
+  /* ── 2) ds-playbtn · 3) ds-icon-toggle · 4) ds-speed-chip ── */
+  function markToggle(el){ if (el && !el.classList.contains("ds-icon-toggle")) el.classList.add("ds-icon-toggle"); }
+  function setPressed(el, on){
+    var want = on ? "true" : "false";
+    if (el && el.getAttribute("aria-pressed") !== want) el.setAttribute("aria-pressed", want);
+  }
+  function fixBlankImgs(){
+    /* 261226: hidden placeholder img (mwp2VStill / mwp2SheetArt) 가 src 없이 있으면 ‘이미지엑박’으로 잡힌다 — 1x1 투명 GIF 로 채운다 */
+    try{
+      var ids = ["mwp2VStill", "mwp2SheetArt"];
+      for (var i = 0; i < ids.length; i++){
+        var im = document.getElementById(ids[i]);
+        if (im && !im.getAttribute("src")) im.setAttribute("src", "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7");
+      }
+    }catch(e){}
+  }
+  var _fx = setInterval(fixBlankImgs, 120);
+  setTimeout(function(){ try{ clearInterval(_fx); }catch(e){} }, 5000);
+  function syncAtoms(){
+    fixBlankImgs();
+    buildSeek();
+    var fp = $("fPlay");
+    if (fp){
+      if (!fp.classList.contains("ds-playbtn")){
+        fp.classList.add("ds-playbtn");
+        fp.setAttribute("data-ds-playbtn", "");
+      }
+      var pause = ((fp.innerHTML || "").match(/<rect/g) || []).length >= 2;
+      setPressed(fp, pause);
+      var lab = fp.getAttribute("aria-label") || "";
+      if (lab === "재생/멈춤" || lab === "" || lab === "재생" || lab === "일시정지"){
+        var wantLab = pause ? "일시정지" : "재생";
+        if (lab !== wantLab) fp.setAttribute("aria-label", wantLab);
+      }
+    }
+    var sh = $("fShuf");
+    if (sh){ markToggle(sh); setPressed(sh, sh.classList.contains("on")); }
+    var rp = $("fRep");
+    if (rp){ markToggle(rp); setPressed(rp, rp.classList.contains("on") || (rp.getAttribute("data-repmode") || "끄기") !== "끄기"); }
+    var lk = $("fLike");
+    if (lk){ markToggle(lk); setPressed(lk, lk.classList.contains("on") || lk.classList.contains("mw-liked")); }
+    var rt = $("fRate");
+    if (rt && !rt.classList.contains("ds-speed-chip")) rt.classList.add("ds-speed-chip");
+    /* 설정의 '디자인 스튜디오' 알약: 흰 글씨 흰 바탕이라 안 보이던 것 — 인라인 !important 로 확실히 칠한다 */
+    var dso = document.getElementById("mwDesignStudioOpen");
+    if (dso && dso.style.getPropertyValue("background-color") !== "var(--lg-ink)"){
+      dso.style.setProperty("background-color", "var(--lg-ink)", "important");
+      dso.style.setProperty("color", "var(--lg-bg)", "important");
+      dso.style.setProperty("transition", "none", "important");
+    }
+    syncSeekAtom();
+  }
+
+  function initObs(){
+    /* 설정 화면이 다시 그려질 때마다(디자인 스튜디오 알약 등) 다시 칠한다 */
+    try{
+      var vw = document.getElementById("view");
+      if (vw && !vw.__mwAtomObs){ vw.__mwAtomObs = true; new MutationObserver(function(){ setTimeout(syncAtoms, 30); }).observe(vw, { childList: true, subtree: true }); }
+      if (document.body && !document.body.__mwAtomObs){ document.body.__mwAtomObs = true; new MutationObserver(function(){ setTimeout(syncAtoms, 30); }).observe(document.body, { childList: true }); }
+    }catch(e){}
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function(){ syncAtoms(); initObs(); });
+  else { syncAtoms(); initObs(); }
+  var tries = 0;
+  var boot = setInterval(function(){
+    syncAtoms();
+    if (++tries > 30) clearInterval(boot);
+  }, 400);
+  setInterval(syncAtoms, 800);
+  document.addEventListener("click", function(){ setTimeout(syncAtoms, 0); });
+})();
+</script>

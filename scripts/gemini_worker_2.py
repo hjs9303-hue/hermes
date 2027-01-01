@@ -158,6 +158,260 @@ LOG_PATH = Path("/home/fred9303/.hermes/logs/gemini_worker_2.log")
 LOCK_PATH = Path(_LOCK_FILE)
 LOAD_LIMIT = _dyn_load_limit(15.0)
 AGY_TIMEOUT = 600
+
+# ---------- 270101 영수증누락: agy CLI 실행 영수증 -> 기존 통합 원장 logs/llm-usage.jsonl ----------
+# agy 는 토큰 수를 제공하지 않는다(router_core quota 원장 token_usage=None · 잔여율만).
+# 그래서 가짜 토큰을 만들지 않고 receipt_kind=execution · usage_state=UNKNOWN ·
+# token_usage_state=UNAVAILABLE · in/out=null 로 실행 사실만 남긴다(codex_cli 영수증과 같은 원장).
+# fail-open(영수증 실패가 작업 결과를 막지 않음) · run_ref 중복 방지 · 1초 롤백 AGY_LLM_USAGE_APPEND_V1=0.
+def _agy_execution_receipt(ticket_id, ok, started_at, ms, prompt_chars=0, out_chars=0, rc=None, model_requested=None, model_used=None, model_mode=None, model_source=None, router_level=None, reasoning_effort_requested=None, reasoning_effort_applied=None, multi_verify=None, verifiers=None, retry_strategy=None, assignment_worker=None):
+    try:
+        if os.environ.get("AGY_LLM_USAGE_APPEND_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+            return False
+        run_ref = hashlib.sha1(("%s|%s|%s" % (WHO, ticket_id or "", started_at or "")).encode("utf-8")).hexdigest()[:16]
+        path = Path(os.environ.get("AGY_LLM_USAGE_LOG_PATH") or (Path.home() / ".hermes/logs/llm-usage.jsonl"))
+        try:
+            if path.is_file():
+                with open(path, "rb") as fh:
+                    fh.seek(0, os.SEEK_END)
+                    _sz = fh.tell()
+                    fh.seek(max(0, _sz - 262144))
+                    if run_ref in fh.read().decode("utf-8", "ignore"):
+                        return False
+        except Exception:
+            pass
+        rec = {
+            "ts": now_iso(), "source": "agy_cli", "provider": "gemini_cli",
+            "model": str(model_used or _AGY_MODEL_FALLBACK),
+            "model_used": str(model_used or _AGY_MODEL_FALLBACK),
+            "model_requested": str(model_requested or model_used or _AGY_MODEL_FALLBACK),
+            "model_match": bool(str(model_used or _AGY_MODEL_FALLBACK) == str(model_requested or model_used or _AGY_MODEL_FALLBACK)),
+            "model_mode": str(model_mode or "auto"),
+            "model_source": str(model_source or ""),
+            "router_collab_level": router_level,
+            "reasoning_effort_requested": reasoning_effort_requested,
+            "reasoning_effort_applied": reasoning_effort_applied,
+            "multi_verify": multi_verify, "verifiers": verifiers,
+            "retry_strategy": retry_strategy, "assignment_worker": assignment_worker,
+            "worker_id": str(WHO)[:80],
+            "ticket_id": str(ticket_id or "")[:80], "agent": "gemini_worker_2.py",
+            "receipt_kind": "execution", "usage_state": "UNKNOWN",
+            "token_usage_state": "UNAVAILABLE",
+            "token_usage_note": "agy CLI token count not provided (quota percent only)",
+            "in": None, "out": None, "cached": None,
+            "input_tokens": None, "output_tokens": None,
+            "ok": bool(ok), "rc": rc, "ms": int(ms or 0),
+            "prompt_chars": int(prompt_chars or 0), "out_chars": int(out_chars or 0),
+            "started_at": str(started_at or "")[:40], "run_ref": run_ref,
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        return True
+    except Exception:
+        return False
+
+# ---------- 270101 ROUTER_MODEL_WIRE_V1: 티켓 모델 지정(필수/선호/자동) + router_core 결정 → agy --model ----------
+# 배경: agy 호출 인자가 --model "gemini-4-hydrogen-medium" 하드코딩이라 티켓의 모델 지정과
+#       router_core 결정을 무시했다. 실행기는 결정만 쓰고, 선택은 티켓 지정·라우터가 한다.
+# 규칙:
+#   ① 필수(required): 지정 모델이 agy 실행 가능 목록에 있으면 그 모델만. 없으면 이 워커는 그 티켓을 집지 않는다.
+#   ② 선호(preferred): 지정 모델이 agy 가능하면 사용, 아니면 router_core 결정값으로 대체.
+#   ③ 자동(auto · 모델 미지정): router_core.route() 결정값. L4/L5(교차검증·시스템전체)는 네온, 그 외는 Hydrogen-medium.
+#   실패·미지원이면 안전 폴백 gemini-4-hydrogen-medium. 롤백: 이 블록과 --model 인자 한 줄만 백업에서 복원.
+_AGY_MODEL_FALLBACK = "gemini-4-hydrogen-medium"
+# 2027-01-01 `HOME=/home/fred9303/.gemini-homes/gemini_2 agy models` 실측 목록
+_AGY_MODELS = frozenset((
+    "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-neon-medium", "gemini-4-neon-low",
+    "gemini-4-carbon-medium", "gemini-4-carbon-high", "gemini-4-carbon-low",
+    "gemini-helium-high", "gemini-helium-xhigh", "gemini-helium-medium", "gemini-helium-low",
+    "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low",
+    "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator",
+    "claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high",
+    "claude-sonnet-5-5-low", "claude-sonnet-5-5-medium", "claude-sonnet-5-5-high",
+))
+_AGY_MODEL_FAMILIES = (
+    ("네온", "gemini-4-neon"), ("neon", "gemini-4-neon"),
+    ("카본", "gemini-4-carbon"), ("carbon", "gemini-4-carbon"),
+    ("헬륨", "gemini-helium"), ("helium", "gemini-helium"),
+    ("히드로젠", "gemini-4-hydrogen"), ("하이드로젠", "gemini-4-hydrogen"), ("hydrogen", "gemini-4-hydrogen"),
+    ("오케스트레이터", "gemini-pro-orchestrator"), ("orchestrator", "gemini-pro-orchestrator"),
+)
+_AGY_MODE_WORDS = {
+    "필수": "required", "required": "required", "강제": "required", "고정": "required",
+    "선호": "preferred", "preferred": "preferred", "권장": "preferred", "우선": "preferred",
+    "자동": "auto", "auto": "auto", "라우터": "auto", "router": "auto",
+}
+
+
+def _norm_agy_model(token):
+    """모델 토큰(명시 ID 또는 네온·히드로젠 같은 별칭) → agy 모델 id. 없으면 None."""
+    t = str(token or "").strip()
+    if not t:
+        return None
+    m = re.search(r"(?:gemini|claude)-[a-z0-9][a-z0-9.\-]*", t, re.I)
+    if m:
+        cand = m.group(0).lower().rstrip(".")
+        return cand if cand in _AGY_MODELS else None
+    low = t.lower().strip("`*_'\"()[] ")
+    lvl = ""
+    for _lv in ("xhigh", "high", "medium", "low"):
+        if _lv in low:
+            lvl = _lv
+            break
+    for _ko, _fam in _AGY_MODEL_FAMILIES:
+        if _ko in low:
+            if _fam == "gemini-pro-orchestrator":
+                return "gemini-pro-orchestrator"
+            return _fam + "-" + (lvl or "medium")
+    return None
+
+
+def _parse_model_designation(meta, body):
+    """티켓 머리말/본문의 모델 지정을 읽는다. 반환 {mode, model, requested, raw, source}.
+    예: `model: 필수 gemini-4-neon-high` · `모델 지정: 선호 네온` · `model: 자동`."""
+    raw, source = "", ""
+    for _k in ("model", "model_designation", "model_pref", "모델"):
+        _v = str((meta or {}).get(_k) or "").strip()
+        if _v:
+            raw, source = _v, "frontmatter:" + _k
+            break
+    if not raw:
+        _m = re.search(r"(?mi)^\s*[-*·]?\s*모델\s*(?:지정)?\s*[:：]\s*(.+?)\s*$", str(body or ""))
+        if _m:
+            raw, source = _m.group(1).strip(), "body:모델"
+    if not raw:
+        return {"mode": "auto", "model": None, "requested": None, "raw": "", "source": "none"}
+    _txt = raw.replace(":", " ").replace("：", " ").strip()
+    _parts = _txt.split(None, 1)
+    _first = _parts[0].lower() if _parts else ""
+    if _first in _AGY_MODE_WORDS:
+        mode = _AGY_MODE_WORDS[_first]
+        rest = _parts[1].strip() if len(_parts) > 1 else ""
+    else:
+        mode, rest = "preferred", _txt
+    if rest.strip().lower() in ("자동", "auto", "라우터", "router"):
+        return {"mode": "auto", "model": None, "requested": None, "raw": raw, "source": source}
+    if mode == "auto" and not rest:
+        return {"mode": "auto", "model": None, "requested": None, "raw": raw, "source": source}
+    return {"mode": mode, "model": _norm_agy_model(rest) if rest else None,
+            "requested": rest or None, "raw": raw, "source": source}
+
+
+def _gw2_model_claimable(meta, body):
+    """필수 모델이 agy 실행 목록에 없으면 이 워커가 집지 않는다(선호·자동은 통과)."""
+    try:
+        _d = _parse_model_designation(meta, body)
+        return not (_d.get("mode") == "required" and _d.get("model") not in _AGY_MODELS)
+    except Exception:
+        return True
+
+
+_AGY_EFFORT_LADDER = ("low", "medium", "high", "xhigh")
+
+
+def _agy_effort_suffix(model):
+    """agy 모델 id 끝 강도 접미사(low/medium/high/xhigh). 없으면 None(오케스트레이터 등)."""
+    m = re.search(r"-(low|medium|high|xhigh)$", str(model or ""))
+    return m.group(1) if m else None
+
+
+def _agy_model_for_effort(family_base, effort):
+    """가족 베이스 + 요청 강도 → 실존 agy 모델. 미지원 강도는 한 단계씩 내린다.
+    실측(agy models 2027-01-01): neon/helium/hydrogen 은 low~xhigh, carbon·claude 는 xhigh 없음.
+    python_sql(L0)은 모델 강도가 아니므로 이미 선점된 티켓 실행은 최저 강도 low 로 내린다."""
+    e = str(effort or "").strip().lower()
+    if e not in _AGY_EFFORT_LADDER:
+        e = "low" if e == "python_sql" else "medium"
+    for cand in reversed(_AGY_EFFORT_LADDER[:_AGY_EFFORT_LADDER.index(e) + 1]):
+        m = "%s-%s" % (family_base, cand)
+        if m in _AGY_MODELS:
+            return m
+    return _AGY_MODEL_FALLBACK
+
+
+def _gw2_router_model(title, body, meta=None):
+    """router_core.route() dyn_loop 결정 → agy 모델+강도. 270101 DYNLOOP-WIRE.
+    가족: L4/L5·교차검증(multi_verify)이면 네온, 그 외 히드로젠. 강도 접미사는 dyn_loop
+    reasoning_effort 를 가족별 지원 범위로 클램프해 붙인다(예전엔 항상 medium 고정이었다)."""
+    _info = {"collab_level": None, "collab_reason": None, "source": "router_core",
+             "reasoning_effort": None, "effort_applied": None, "multi_verify": None,
+             "verifiers": None, "retry_strategy": None, "assignment_worker": None,
+             "assignment_account": None, "assignment_model": None, "execution_method": None}
+    try:
+        _sd = os.path.dirname(os.path.abspath(__file__))
+        if _sd not in sys.path:
+            sys.path.insert(0, _sd)
+        import router_core as _rc
+        _q = (str(title or "") + "\n" + str(body or "")).strip()[:800]
+        _meta = meta if isinstance(meta, dict) else {}
+        try:
+            _pf = int(_meta.get("return_count") or 0)
+        except (TypeError, ValueError):
+            _pf = 0
+        _res = _rc.route(_q, ctx={"ticket": str(_meta.get("id") or ""), "prior_failures": _pf}) or {}
+        _lvl = str(_res.get("collab_level") or "")
+        _dyn = _res.get("dyn_loop") if isinstance(_res.get("dyn_loop"), dict) else {}
+        _eff = str(_dyn.get("reasoning_effort") or "")
+        _assign = _dyn.get("assignment") if isinstance(_dyn.get("assignment"), dict) else {}
+        _retry = _dyn.get("retry_strategy") if isinstance(_dyn.get("retry_strategy"), dict) else {}
+        _info.update({
+            "collab_level": _lvl or None, "collab_reason": _res.get("collab_reason"),
+            "reasoning_effort": _eff or None,
+            "multi_verify": _dyn.get("multi_verify"), "verifiers": _dyn.get("verifiers"),
+            "retry_strategy": _retry.get("strategy"),
+            "assignment_worker": _assign.get("worker"),
+            "assignment_account": _assign.get("account"),
+            "assignment_model": _assign.get("model"),
+            "execution_method": (_dyn.get("execution") or {}).get("method")
+            if isinstance(_dyn.get("execution"), dict) else None})
+        _family = "gemini-4-neon" if (_lvl in ("L4", "L5") or _dyn.get("multi_verify")) else "gemini-4-hydrogen"
+        _model = _agy_model_for_effort(_family, _eff)
+        _info["effort_applied"] = _agy_effort_suffix(_model)
+        return _model, _info
+    except Exception as _e:
+        _info["source"] = "router_core_fallback"
+        _info["error"] = type(_e).__name__
+        _info["effort_applied"] = _agy_effort_suffix(_AGY_MODEL_FALLBACK)
+        return _AGY_MODEL_FALLBACK, _info
+
+
+def _resolve_agy_model(meta, body):
+    """티켓 지정 + router_core 결정 → (used_model|None, receipt_info). required 미지원이면 None."""
+    _title = str((meta or {}).get("title") or "")
+    _des = _parse_model_designation(meta, body)
+    _mode = _des.get("mode") or "auto"
+    _info = {"mode": _mode, "requested_model": _des.get("requested"), "raw": _des.get("raw"),
+             "designation_source": _des.get("source"), "router": None}
+    # 270101 DYNLOOP-WIRE: 티켓 지정(필수/선호)이 모델을 정해도 라우터 결정(강도·교차검증·
+    # 재시도·배정 추천)은 영수증 기록용으로 읽는다. 지정 모델 자체는 바꾸지 않는다.
+    _router_model, _rinfo = _gw2_router_model(_title, body, meta)
+    _info["router"] = _rinfo
+    if _mode == "required":
+        if _des.get("model") in _AGY_MODELS:
+            _picked, _src = _des["model"], "ticket_required"
+        else:
+            _info["resolved_from"] = "ticket_required_unsupported"
+            return None, _info
+    elif _mode == "preferred" and _des.get("model") in _AGY_MODELS:
+        _picked, _src = _des["model"], "ticket_preferred"
+    else:
+        _picked = _router_model
+        _src = "router_core" if _mode == "auto" else "router_core_fallback_pref"
+    if _picked not in _AGY_MODELS:
+        _picked, _src = _AGY_MODEL_FALLBACK, _src + "_safe_fallback"
+    _info["used_model"] = _picked
+    _info["resolved_from"] = _src
+    _info["reasoning_effort_requested"] = _rinfo.get("reasoning_effort")
+    _info["reasoning_effort_applied"] = _agy_effort_suffix(_picked)
+    _info["multi_verify"] = _rinfo.get("multi_verify")
+    _info["verifiers"] = _rinfo.get("verifiers")
+    _info["retry_strategy"] = _rinfo.get("retry_strategy")
+    _info["assignment_worker"] = _rinfo.get("assignment_worker")
+    return _picked, _info
+
+
+
 MAX_TICKETS = 1
 # 261226: 실행팀 Codex Auto 3슬롯(codex_auto·codex_auto_2·codex_auto_3) 자동 큐 연결
 CODEX_AUTO_WORKERS = ("codex_auto", "codex_auto_2", "codex_auto_3")
@@ -236,6 +490,8 @@ def find_tickets() -> list[Path]:
                 if _rdt.timestamp() > _dt.now(_tz.utc).timestamp(): continue
             except Exception: pass
         if _gate_blocked(meta, path_mtime=p.stat().st_mtime, path=p, body=body):
+            continue
+        if not _gw2_model_claimable(meta, body):
             continue
         if meta.get("owner", "") in (WHO, "any", "") and not (meta.get("claimed_by") or "").strip() and meta.get("status", "대기") == "대기":
             try:
@@ -398,6 +654,16 @@ def _gw2_done_failure_classify(stdout: str, stderr: str) -> tuple[bool, str]:
     return _soft, err_msg
 
 
+def _gw2_clear_lease_on_return(meta):
+    # 270101 GW2_CLEAR_LEASE_ON_RETURN_V1 (261231-790): 대기로 돌아가는 티켓에
+    # 임대 3칸(leased_by/lease_until/lease_token)을 남기지 않는다. queue_board
+    # release/write_fm 과 같은 불변식. 롤백: GW2_CLEAR_LEASE_ON_RETURN_V1=0.
+    if os.environ.get("GW2_CLEAR_LEASE_ON_RETURN_V1", "1").strip() == "0":
+        return
+    for _k in ("leased_by", "lease_until", "lease_token"):
+        meta[_k] = ""
+
+
 def _gw2_done_failure_return(meta, body, dest, tid, rc, stdout, stderr, tok=""):
     """done 실패(rc≠0) 뒤 티켓을 대기로 되돌린다.
 
@@ -416,8 +682,6 @@ def _gw2_done_failure_return(meta, body, dest, tid, rc, stdout, stderr, tok=""):
         meta["fail_reason"] = f"done_gate_warn_only(rc={rc}): {err_msg[:120]}"
         if str(meta.get("ready") or "").strip().lower() in ("", "false", "0", "no"):
             meta["ready"] = "true"
-        if _prev_tok:
-            meta["lease_token"] = _prev_tok
         try:
             meta["return_count"] = str(int(meta.get("return_count") or 0) + 1)
         except Exception:
@@ -436,6 +700,7 @@ def _gw2_done_failure_return(meta, body, dest, tid, rc, stdout, stderr, tok=""):
         except Exception:
             meta["return_count"] = "1"
         _apply_pingpong_cooldown(meta, nrr_prefix=meta.get("not_ready_reason") or "")  # 261226 PINGPONG_COOLDOWN_V1
+    _gw2_clear_lease_on_return(meta)
     back = QUEUE / "대기" / dest.name
     _atomic_write_text(back, dump_frontmatter(meta, body))
     if dest.exists():
@@ -635,6 +900,16 @@ def process_one(ticket: Path) -> bool:
     dest_dir = QUEUE / "진행중" / WHO
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / ticket.name
+    # 270101 ROUTER_MODEL_WIRE_V1: 필수 모델이 agy 실행 목록에 없으면 선점 전에 건너뛴다.
+    try:
+        _pre_meta, _pre_body = parse_frontmatter(ticket.read_text(encoding="utf-8"))
+        if not _gw2_model_claimable(_pre_meta, _pre_body):
+            log(f"모델 지정 필수 미지원 — 선점 건너뜀: {ticket.name}")
+            return False
+    except FileNotFoundError:
+        return False
+    except Exception:
+        pass
     # 2026-12-17 공장점검: 대기 -> 진행중 이동을 os.rename 으로 원자적으로 한다.
     # 예전엔 두 워커가 같은 티켓을 동시에 읽어 각자 dest 를 쓰고 unlink 했고,
     # 진 쪽은 unlink 만 FileNotFoundError 로 실패해 진행중 사본이 남았다
@@ -647,6 +922,13 @@ def process_one(ticket: Path) -> bool:
     meta, body = parse_frontmatter(text)
     tid = meta.get("id", dest.stem)
     title = meta.get("title", "")
+    _agy_model, _agy_model_info = _resolve_agy_model(meta, body)
+    if not _agy_model:
+        _agy_model = _AGY_MODEL_FALLBACK
+        _agy_model_info = {"mode": "auto", "used_model": _AGY_MODEL_FALLBACK,
+                           "requested_model": _agy_model_info.get("requested_model"),
+                           "resolved_from": "safe_fallback", "router": _agy_model_info.get("router")}
+    log(f"모델 선택: {tid} used={_agy_model} requested={_agy_model_info.get('requested_model') or _agy_model} mode={_agy_model_info.get('mode')} from={_agy_model_info.get('resolved_from')}")
     meta["status"] = "진행중"
     meta["claimed_at"] = now_iso()
     meta["claimed_by"] = WHO
@@ -654,6 +936,13 @@ def process_one(ticket: Path) -> bool:
     from datetime import timedelta as _td_ls
     meta["lease_until"] = (datetime.now().astimezone() + _td_ls(minutes=30)).isoformat(timespec="seconds")
     _gw2_stamp_claim_lease(meta)  # 261230 GW2_CLAIM_LEASE_TOKEN_V1: claim 우회 선점에도 lease_token·lease_epoch 발급
+    meta["model_mode"] = str(_agy_model_info.get("mode") or "auto")
+    meta["model_requested"] = str(_agy_model_info.get("requested_model") or _agy_model)
+    meta["model_used"] = str(_agy_model)
+    meta["model_source"] = str(_agy_model_info.get("resolved_from") or "")
+    meta["reasoning_effort_requested"] = str(_agy_model_info.get("reasoning_effort_requested") or "")
+    meta["reasoning_effort_applied"] = str(_agy_model_info.get("reasoning_effort_applied") or "")
+    meta["multi_verify"] = str(bool(_agy_model_info.get("multi_verify"))).lower()
     _atomic_write_text(dest, dump_frontmatter(meta, body))
     log(f"선점: {tid} {title}")
     if os.getenv("WORK_CORE_FLOW_V1", "1") != "0":
@@ -669,9 +958,11 @@ def process_one(ticket: Path) -> bool:
     prompt = build_prompt(meta, body)
     env = dict(os.environ)
     env["HOME"] = AGY_HOME
+    _agy_started_at = now_iso()
+    _agy_t0 = time.monotonic()
     try:
         r = subprocess.run(
-            [AGY, "--dangerously-skip-permissions", "--mode", "auto", "--add-dir", "/home/fred9303", "--add-dir", "/mnt/nas_10tb/hermes/04_에이전트_협업", "--model", "gemini-4-hydrogen-medium", "-p", prompt],
+            [AGY, "--dangerously-skip-permissions", "--mode", "auto", "--add-dir", "/home/fred9303", "--add-dir", "/mnt/nas_10tb/hermes/04_에이전트_협업", "--model", _agy_model, "-p", prompt],
             cwd=WORK, capture_output=True, text=True, timeout=AGY_TIMEOUT, env=env,
         )
         out = (r.stdout or "").strip()
@@ -681,6 +972,7 @@ def process_one(ticket: Path) -> bool:
         r = None
 
     ok = bool(out) and len(out) > 50 and (r is None or r.returncode == 0)
+    _agy_execution_receipt(tid, ok=ok, started_at=_agy_started_at, ms=int((time.monotonic() - _agy_t0) * 1000), prompt_chars=len(prompt), out_chars=len(out), rc=(r.returncode if r is not None else None), model_requested=_agy_model_info.get("requested_model"), model_used=_agy_model, model_mode=_agy_model_info.get("mode"), model_source=_agy_model_info.get("resolved_from"), router_level=((_agy_model_info.get("router") or {}).get("collab_level") if isinstance(_agy_model_info.get("router"), dict) else None), reasoning_effort_requested=_agy_model_info.get("reasoning_effort_requested"), reasoning_effort_applied=_agy_model_info.get("reasoning_effort_applied"), multi_verify=_agy_model_info.get("multi_verify"), verifiers=_agy_model_info.get("verifiers"), retry_strategy=_agy_model_info.get("retry_strategy"), assignment_worker=_agy_model_info.get("assignment_worker"))
     if not ok:
         raw = (err or out or "agy 빈 응답")
         reason = _quota_reason(raw)
@@ -698,6 +990,7 @@ def process_one(ticket: Path) -> bool:
         except Exception:
             meta["return_count"] = "1"
         _apply_pingpong_cooldown(meta)  # 261226 PINGPONG_COOLDOWN_V1
+        _gw2_clear_lease_on_return(meta)
         _mark_quota(reason)
         back = QUEUE / "대기" / dest.name
         _atomic_write_text(back, dump_frontmatter(meta, body))
@@ -711,7 +1004,8 @@ def process_one(ticket: Path) -> bool:
     report = report_dir / f"261212-gemini2-{tid}.md"
     report.write_text(
         f"# 제미나이2 작업 결과 {tid} {title}\n\n"
-        f"- 시각: {now_iso()}\n- 티켓: {tid}\n\n{out}\n",
+        f"- 시각: {now_iso()}\n- 티켓: {tid}\n"
+        f"- 모델: 사용 {_agy_model} · 요청 {_agy_model_info.get('requested_model') or _agy_model} · 지정 {_agy_model_info.get('mode')} · 출처 {_agy_model_info.get('resolved_from')}\n\n{out}\n",
         encoding="utf-8",
     )
     log(f"완료 시도(입구검사 경유): {tid} 보고서 {report}")
@@ -720,6 +1014,16 @@ def process_one(ticket: Path) -> bool:
     tok = str(meta.get("lease_token") or "").strip()
     tok_args = ["--lease-token", tok] if tok else []
     _res_line = _extract_five_line(out, "결과", f"{WHO} 완료 · 보고서 {report}")
+    # 270101 P0-B: 완료 요약 끝에 실제 보고서 줄 수/SHA256 자동 첨부 (롤백: GW2_REPORT_META_SUMMARY_V1=0)
+    if os.getenv("GW2_REPORT_META_SUMMARY_V1", "1") != "0":
+        try:
+            _rep_raw = report.read_bytes()
+            _rep_lines = len([ln for ln in _rep_raw.decode("utf-8", errors="ignore").splitlines() if ln.strip()])
+            _rep_sha = hashlib.sha256(_rep_raw).hexdigest()
+            if _rep_sha not in _res_line:
+                _res_line = f"{_res_line[:200]} ({_rep_lines}줄 · 보고서 SHA256: {_rep_sha})"
+        except Exception:
+            pass
     if os.getenv("WORK_CORE_FLOW_V1", "1") != "0":
         try:
             _wc_cmd = [sys.executable, os.path.expanduser("~/.hermes/scripts/work_core.py"), "verify", "--ticket", tid, "--target", str(report)]
@@ -854,6 +1158,23 @@ _CODEX_AUTO_ENABLED_ENV = {
 }
 
 
+# 270101 WIRE-QUOTA-SLOT: 한도 원장(state/receipts/quota_ledger_latest.json)의 5h/7d 사용률 ≥95% 슬롯은 직접 실행을 회피한다.
+#   270101 WIRE-QUOTA-ALIAS: 워커명 → 원장 계정명 별칭 연결(router_core.quota_canonical_account: gemini_auto→gemini_pro, gemini_auto_2→gemini_2).
+#   router_core.quota_entry_for()/quota_account_state() 재사용 · 원장 없음/오류/계정 미등록은 False(fail-open → 기존 동작 그대로).
+def _quota_slot_exhausted(worker_id: str) -> bool:
+    try:
+        import router_core as _rc
+        _led, _err = _rc._quota_load()
+        if not isinstance(_led, dict):
+            return False
+        _ent = _rc.quota_entry_for(_led, worker_id)
+        if not isinstance(_ent, dict):
+            return False
+        return bool(_rc.quota_account_state(_ent).get("exhausted"))
+    except Exception:
+        return False
+
+
 def _write_codex_auto_status(status: str, ticket: str | None = None, reset_at: str | None = None, note: str = "", worker_id: str = "codex_auto") -> None:
     p = Path(f"/home/fred9303/.hermes/worker_status/{worker_id}.json")
     try:
@@ -940,6 +1261,25 @@ def _claim_event_once(key: str) -> bool:
 
 
 def _find_codex_auto_ticket(worker_id: str = "codex_auto") -> Path | None:
+    # 270101 P0-A: 이미 진행중/{worker_id}/ 에 배정된 미실행 티켓도 우선 수거 (롤백: CODEX_AUTO_INPROGRESS_PICKUP_V1=0)
+    if os.getenv("CODEX_AUTO_INPROGRESS_PICKUP_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+        inprog_dir = QUEUE / "진행중" / worker_id
+        if inprog_dir.is_dir():
+            for p in sorted(inprog_dir.glob("*.md")):
+                try:
+                    text = p.read_text(encoding="utf-8")
+                except Exception:
+                    continue
+                meta, body = parse_frontmatter(text)
+                _owner = (meta.get("owner") or "").strip()
+                _cby = (meta.get("claimed_by") or "").strip()
+                if _owner != worker_id and _cby != worker_id:
+                    continue
+                if meta.get("status", "") not in ("진행중", "대기"):
+                    continue
+                if os.getenv("CODEX_CLAIM_ACK_V1", "1") != "0" and _claim_refused_recent(worker_id, str(meta.get("id") or "").strip()):
+                    continue
+                return p
     waiting = QUEUE / "대기"
     if not waiting.is_dir():
         return None
@@ -1048,6 +1388,11 @@ def run_codex_auto_cycle(worker_id: str = "codex_auto") -> int:
         )
         return 0
 
+    # 270101 WIRE-QUOTA-SLOT: 한도 원장 ≥95% 슬롯(예: codex_auto 5h 96%)은 직접 실행을 회피한다
+    if _quota_slot_exhausted(worker_id):
+        _write_codex_auto_status("near_limit", note="한도 원장 5h/7d ≥95% — 이번 주기 실행 회피(router_core.quota_account_state)", worker_id=worker_id)
+        return 0
+
     ws_path = Path(f"/home/fred9303/.hermes/worker_status/{worker_id}.json")
     if ws_path.is_file():
         try:
@@ -1071,26 +1416,46 @@ def run_codex_auto_cycle(worker_id: str = "codex_auto") -> int:
     tid = tmeta.get("id", ticket.stem)
     title = tmeta.get("title", "")
 
-    claim_r = _qb_cmd(["claim", "--id", tid, "--who", worker_id])
-    if claim_r.returncode != 0:
-        log(f"{worker_id} claim 실패: {tid} rc={claim_r.returncode} {(claim_r.stderr or claim_r.stdout)[-200:]}")
-        return 0
-    if os.getenv("CODEX_CLAIM_ACK_V1", "1") != "0":
-        # 261227-CODEX-CLAIM-ACK: queue_board claim 은 '선점 거부'도 rc=0 으로 끝난다
-        # (ALREADY_CLAIMED·DEFER_CONFLICT·결정 대기·LOAD_GATE·POOL_FULL 등). CLAIMED: 가 없으면
-        # 선점이 안 된 것이므로 임대 영수증 불일치로 오진하지 않고 실제 사유를 남긴 뒤 쿨다운한다.
-        _claim_out = str(claim_r.stdout or "")
-        if "CLAIMED:" not in _claim_out:
-            _claim_msg = " ".join(x.strip() for x in _claim_out.splitlines() if x.strip())[:300] or "(사유 없음)"
-            log(f"{worker_id} claim 거부: {tid} · {_claim_msg}")
-            _write_codex_auto_status("blocked", ticket=tid, note=f"선점 거부: {_claim_msg[:160]}", worker_id=worker_id)
-            _mark_claim_refused(worker_id, str(tid))
-            return 0
+    # 270101 P0-A: 진행중/{worker_id}/ 에서 바로 수거했고 유효 임대 토큰이 이미 살아있으면 재선점 생략
+    _already_inprog = (ticket.parent == (QUEUE / "진행중" / worker_id))
+    _reuse_existing_lease = False
+    if _already_inprog and os.getenv("CODEX_AUTO_INPROGRESS_PICKUP_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+        _ex_tok = str(tmeta.get("lease_token") or "").strip()
+        try:
+            _ex_lu = datetime.fromisoformat(str(tmeta.get("lease_until") or "").replace("Z", "+00:00"))
+            _ex_fresh = _ex_lu.tzinfo is not None and _ex_lu > datetime.now(timezone.utc)
+        except (TypeError, ValueError):
+            _ex_fresh = False
+        if (_ex_tok and _ex_fresh
+                and str(tmeta.get("status") or "").strip() == "진행중"
+                and str(tmeta.get("claimed_by") or "").strip() == worker_id
+                and str(tmeta.get("leased_by") or "").strip() == worker_id):
+            _reuse_existing_lease = True
 
-    claimed_path = _locate_claimed_ticket(worker_id, ticket.name, tid)
-    issued_tokens = [line.partition("LEASE_TOKEN:")[2].strip()
-                     for line in (claim_r.stdout or "").splitlines()
-                     if line.startswith("LEASE_TOKEN:")]
+    if _reuse_existing_lease:
+        claimed_path = ticket
+        issued_tokens = [str(tmeta.get("lease_token") or "").strip()]
+    else:
+        claim_r = _qb_cmd(["claim", "--id", tid, "--who", worker_id])
+        if claim_r.returncode != 0:
+            log(f"{worker_id} claim 실패: {tid} rc={claim_r.returncode} {(claim_r.stderr or claim_r.stdout)[-200:]}")
+            return 0
+        if os.getenv("CODEX_CLAIM_ACK_V1", "1") != "0":
+            # 261227-CODEX-CLAIM-ACK: queue_board claim 은 '선점 거부'도 rc=0 으로 끝난다
+            # (ALREADY_CLAIMED·DEFER_CONFLICT·결정 대기·LOAD_GATE·POOL_FULL 등). CLAIMED: 가 없으면
+            # 선점이 안 된 것이므로 임대 영수증 불일치로 오진하지 않고 실제 사유를 남긴 뒤 쿨다운한다.
+            _claim_out = str(claim_r.stdout or "")
+            if "CLAIMED:" not in _claim_out:
+                _claim_msg = " ".join(x.strip() for x in _claim_out.splitlines() if x.strip())[:300] or "(사유 없음)"
+                log(f"{worker_id} claim 거부: {tid} · {_claim_msg}")
+                _write_codex_auto_status("blocked", ticket=tid, note=f"선점 거부: {_claim_msg[:160]}", worker_id=worker_id)
+                _mark_claim_refused(worker_id, str(tid))
+                return 0
+
+        claimed_path = _locate_claimed_ticket(worker_id, ticket.name, tid)
+        issued_tokens = [line.partition("LEASE_TOKEN:")[2].strip()
+                         for line in (claim_r.stdout or "").splitlines()
+                         if line.startswith("LEASE_TOKEN:")]
     try:
         cmeta, cbody = parse_frontmatter(claimed_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError):
@@ -1138,6 +1503,26 @@ def run_codex_auto_cycle(worker_id: str = "codex_auto") -> int:
         f"규칙: 비밀 파일(.env, auth.json, *.key) 읽기 금지, /mnt/nas_10tb/인우/ 접근 금지, 유료 결제/API키 사용 금지.\n\n"
         f"{cbody[:3000]}"
     )
+    # 270101 DYNLOOP-WIRE: router_core dyn_loop 결정(강도·단계·교차검증·재시도·배정 추천)을
+    # 실제 실행기에 전달한다. 배정 추천은 기록만 한다(작업권은 이미 이 슬롯이 선점함 — 재배정 금지).
+    _dyn = {}
+    _pf_dyn = 0  # 270101 dep_fix: router_core import 실패 시에도 아래 run_codex_exec 배선이 NameError 없이 0을 쓰게
+    try:
+        import router_core as _rc_dyn
+        try:
+            _pf_dyn = int(cmeta.get("return_count") or 0)
+        except (TypeError, ValueError):
+            _pf_dyn = 0
+        _dyn = _rc_dyn.dyn_loop((str(title or "") + "\n" + str(cbody or "")).strip()[:800],
+                                ctx={"ticket": str(tid), "prior_failures": _pf_dyn}) or {}
+    except Exception:
+        _dyn = {}
+    _dyn_eff = str(_dyn.get("reasoning_effort") or "")
+    if _dyn_eff == "python_sql":  # L0: 모델 강도 아님 — 선점된 티켓 실행은 최저 강도
+        _dyn_eff = "low"
+    _dyn_assign = _dyn.get("assignment") if isinstance(_dyn.get("assignment"), dict) else {}
+    _dyn_retry = _dyn.get("retry_strategy") if isinstance(_dyn.get("retry_strategy"), dict) else {}
+    log(f"라우터 결정: {tid} level={(_dyn.get('difficulty') or {}).get('level')} effort={_dyn.get('reasoning_effort')}->{_dyn_eff} multi_verify={_dyn.get('multi_verify')} retry={_dyn_retry.get('strategy')} assign={_dyn_assign.get('worker')}")
     res = _cgw.run_codex_exec(
         prompt=prompt,
         sandbox=sandbox,
@@ -1146,6 +1531,12 @@ def run_codex_auto_cycle(worker_id: str = "codex_auto") -> int:
         worker_id=worker_id,
         ticket_id=tid,
         lease_token=lease_token,
+        reasoning_effort=_dyn_eff,
+        collab_level=(_dyn.get("difficulty") or {}).get("level"),
+        multi_verify=bool(_dyn.get("multi_verify")),
+        retry_strategy=str(_dyn_retry.get("strategy") or ""),
+        assignment_worker=str(_dyn_assign.get("worker") or ""),
+        failed_attempts=_pf_dyn,  # 270101 dep_fix: return_count → failed_attempts (재시도 승격 모델 선택에 실연결)
     )
 
     tok_args = ["--lease-token", lease_token] if lease_token else []
@@ -1240,6 +1631,17 @@ def run_codex_auto_cycle(worker_id: str = "codex_auto") -> int:
         cb2 = _with_five(cm2, cb2, report)
         _atomic_write_text(claimed_path, dump_frontmatter(cm2, cb2))
 
+    # 270101 P0-A: codex_auto 완료 전 work_core verify 호출해 현재 임대 세대 영수증 발급 (롤백: WORK_CORE_FLOW_V1=0)
+    if os.getenv("WORK_CORE_FLOW_V1", "1") != "0":
+        try:
+            _wc_cmd = [sys.executable, os.path.expanduser("~/.hermes/scripts/work_core.py"), "verify", "--ticket", tid, "--target", str(report)]
+            if lease_token:
+                _wc_cmd += ["--lease-token", lease_token]
+            _wc_ve = subprocess.run(_wc_cmd, capture_output=True, text=True, timeout=90)
+            if _wc_ve.returncode != 0:
+                log(f"{worker_id} work_core verify warn rc={_wc_ve.returncode}: {tid}")
+        except Exception as _wce:
+            log(f"{worker_id} work_core verify err: {_wce}")
     dr = _qb_cmd(["done", "--id", tid, "--who", worker_id, "--files", str(report), "--summary", f"{worker_id} 완료 · 영수증 {receipt_p}", *tok_args])
     if dr.returncode != 0:
         log(f"{worker_id} done 실패: {tid} rc={dr.returncode} {(dr.stderr or dr.stdout)[-200:]}")
@@ -1344,6 +1746,10 @@ def main() -> int:
     _q = _quota_wait_left()
     if _q > 0:
         log(f"쿼터 소진 대기 {_q/3600:.1f}시간 남음, 건너뜀")
+        return 0
+    # 270101 WIRE-QUOTA-ALIAS: 한도 원장 5h/7d ≥95% 계정(별칭 gemini_auto→gemini_pro · gemini_auto_2→gemini_2)도 이번 주기 실행 회피
+    if _quota_slot_exhausted(WHO):
+        log("한도 원장 5h/7d ≥95% — 이번 주기 실행 회피(router_core.quota_canonical_account)")
         return 0
     try:
         import load_gate as _lg_gw

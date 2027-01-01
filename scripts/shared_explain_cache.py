@@ -403,8 +403,26 @@ def explain(app_id: str, item_id: str, source_text: str, fallback_summary: str =
         _close(conn)
         return _fallback(base, fb, "source_excerpt", llm_called=False)
 
+    # 261231-680 p04 실배선: 짧은 원문은 폴백, 긴 원문은 압축해 LLM 입력 절감.
+    # PREFILTER_EXPLAIN_CACHE_V1=0 이면 passthrough -> 기존 경로.
+    _p04_src = src
+    try:
+        _zt = str(pathlib.Path(__file__).resolve().parent / "neon_live_c")
+        if _zt not in sys.path:
+            sys.path.insert(0, _zt)
+        from pre_filter_hooks.p04_explain_cache_prefilter import prefilter_explain_request
+        _pre = prefilter_explain_request(src, fb, style=sty, prompt_hint=hint)
+        if _pre.get("action") in ("zero_token", "cache_hit") and str(_pre.get("text") or "").strip():
+            _record_event(conn, app, itm, digest, "zero_token_fallback", 0, 0, "p04_" + str(_pre.get("reason") or _pre.get("action")))
+            _close(conn)
+            return _fallback(base, str(_pre["text"]), "p04_" + str(_pre.get("reason") or "zero_token"), llm_called=False)
+        if _pre.get("action") == "call_llm" and str(_pre.get("source_text") or "").strip():
+            _p04_src = str(_pre["source_text"])
+    except Exception:
+        _p04_src = src
+
     # 3) 무료 LLM 딱 1회 호출
-    prompt = build_prompt(src, sty, hint)
+    prompt = build_prompt(_p04_src, sty, hint)
     try:
         if callable(llm_fn):
             raw = llm_fn(prompt)

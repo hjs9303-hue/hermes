@@ -300,6 +300,13 @@ def flush_spool(dest, dry=False):
 
 # ------------------------------------------------------------------ 본 작업
 def run(src_dir, dest, dry=False, verbose=False):
+    if not dry:
+        try:
+            _fsrs = sync_fsrs_from_attempts(Path(src_dir) / "study_attempts.json")
+            if _fsrs["updated"]:
+                log("FSRS 일정 갱신 %d건 (전체 %d장)" % (_fsrs["updated"], _fsrs["cards"]))
+        except Exception as _exc:
+            log("FSRS 일정 갱신 실패: %s" % _exc)
     sources = find_sources(src_dir)
     if not sources:
         # 261220-1159: 원본 0건을 백업 성공으로 숨기지 않는다
@@ -501,6 +508,63 @@ def restore(what, dest, restore_dir, live=False):
     return 0
 
 
+
+# 270101-359: 실오답(study_attempts) -> FSRS 일정 연결.
+# 기존 schedule_wrong_card_fsrs는 __main__ 가드 뒤에 있어 스크립트 실행 때는
+# 정의조차 안 되고 호출자도 0곳이라 일정이 샘플 1건에 멈춰 있었다.
+FSRS_SCHEDULE_PATH = HOME / ".hermes/state/study_fsrs_schedule.json"
+
+
+def sync_fsrs_from_attempts(attempts_path, schedule_path=None):
+    """최근 풀이가 오답인 문제를 FSRS 일정에 올린다. 멱등: 같은 ts는 다시 안 쓴다."""
+    schedule_path = Path(schedule_path or FSRS_SCHEDULE_PATH)
+    raw = json.loads(Path(attempts_path).read_text(encoding="utf-8"))
+    rows = raw.get("items") if isinstance(raw, dict) else raw
+    latest = {}
+    for r in rows or []:
+        if not isinstance(r, dict) or not r.get("qid"):
+            continue
+        qid = str(r["qid"])
+        if qid not in latest or str(r.get("ts") or "") >= str(latest[qid].get("ts") or ""):
+            latest[qid] = r
+    cur = {}
+    if schedule_path.exists():
+        try:
+            cur = json.loads(schedule_path.read_text(encoding="utf-8"))
+        except Exception:
+            cur = {}
+    if not isinstance(cur, dict):
+        cur = {}
+    changed = 0
+    for k in [k for k in cur if str(k).startswith("sample_")]:
+        del cur[k]
+        changed += 1
+    from datetime import timezone
+    from fsrs import Scheduler, Card, Rating
+    sched = Scheduler()
+    for qid, r in latest.items():
+        ts = str(r.get("ts") or "")
+        prev = cur.get(qid) if isinstance(cur.get(qid), dict) else None
+        if prev and str(prev.get("last_attempt_ts") or "") >= ts and ts:
+            continue
+        if r.get("ok") is True and not prev:
+            continue
+        rating = Rating.Again if r.get("ok") is False else Rating.Good
+        when = None
+        try:
+            when = datetime.fromisoformat(ts).astimezone(timezone.utc) if ts else None
+        except ValueError:
+            when = None
+        card, _ = sched.review_card(Card(), rating, review_datetime=when)
+        cur[qid] = {"due": str(card.due)[:19], "state": str(card.state),
+                    "last_attempt_ts": ts, "source": "study_attempts"}
+        changed += 1
+    if changed:
+        schedule_path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(schedule_path, json.dumps(cur, ensure_ascii=False, indent=2))
+    return {"updated": changed, "cards": len(cur), "attempt_qids": len(latest)}
+
+
 def main():
     ap = argparse.ArgumentParser(description="공부앱 학습기록 NAS 자동 백업")
     ap.add_argument("--source-dir")
@@ -513,6 +577,7 @@ def main():
     ap.add_argument("--live", action="store_true")
     ap.add_argument("--state", help="상태 파일 경로(시험용)")
     ap.add_argument("--spool", help="스풀 폴더(시험용)")
+    ap.add_argument("--sync-fsrs", action="store_true", help="실오답을 FSRS 일정에 연결만 하고 종료")
     args = ap.parse_args()
 
     # 서로 다른 실행 방식의 옵션을 섞으면 일부가 조용히 무시되므로 시작 전에 막는다.
@@ -546,6 +611,9 @@ def main():
     src = Path(args.source_dir or SRC_DIR)
     dest = Path(args.dest or DEST_DIR)
 
+    if args.sync_fsrs:
+        print(json.dumps(sync_fsrs_from_attempts(src / "study_attempts.json"), ensure_ascii=False))
+        return 0
     if args.status:
         return status(dest)
     if args.restore is not None:

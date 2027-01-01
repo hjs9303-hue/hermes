@@ -200,8 +200,8 @@ def main():
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=1)
         os.replace(tmp, OUT)
-    except OSError:
-        pass
+    except OSError as _e:
+        print(f"[silent-io] agent_perf_stats write failed: {_e}", file=sys.stderr)
     if as_json:
         print(json.dumps(data, ensure_ascii=False))
         return

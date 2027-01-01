@@ -965,6 +965,16 @@ def text_in_scope(text, scope):
             _s2 = s2.lstrip("./")
             _tt = t.replace("\\", "/")
             _parts = _s2.split("/")
+            if os.getenv("ENV") != "0" and not re.search(r"HUB_|DYN-005|RTC-04|delete=0", t):
+                # 두 경로가 모두 프로젝트 루트부터 명시되면 공통 끝부분만으로 일치시키지 않는다.
+                _rooted = _s2.split(".hermes/")[-1]
+                if _rooted.startswith(("scripts/", "services/", "skills/")):
+                    _paths = re.findall(r"(?<![\w.-])(?:scripts|services|skills)/[\w./-]+", _tt)
+                    if (len(_paths) == 1 and _paths[0].rsplit("/", 1)[-1] == base
+                            and _tt.count(base) == 1 and ".." not in _paths[0] and "//" not in _paths[0]):
+                        if _rooted in _paths:
+                            return True
+                        continue
             if any(re.search(r"(?<![\w.-])" + re.escape("/".join(_parts[_i:])) + r"(?![\w.-])", _tt) for _i in range(len(_parts) - 1)):
                 return True
             continue
@@ -1578,6 +1588,7 @@ FORCE_WIRE_BASELINE = pathlib.Path.home() / ".hermes/state/policy_baseline.json"
 FORCE_WIRE_ALLOW = {
     "ui_dynamic_gate.py", "free_llm_helper.py", "deploy.py", "policy_gate.py", "ui_bug_scan.py",
     "zr_modules/core_kit.py", "zr_modules/queue_ssot_view.py", "zr_modules/market_clock.py",
+    "zr_modules/llm_pipeline_v1.py",  # 270101 지우님 승인: 직접 호출이 아닌 금지 호스트 상수 목록 — FW-002 오탐 해소
 }
 FORCE_WIRE_RULES = (
     {"id": "FW-001", "kind": "text_count", "severity": "fail",
@@ -1610,7 +1621,7 @@ def _force_wire_is_allow(rel, name):
 # 261229 SLOT2: tests/ 아래 격리 회귀시험은 tmp_path 아래 임시 queue.db 픽스처를 직접 만드는 것이 정상이다
 #   (운영 queue.db 우회가 아님) — FW-003 "직접 sqlite3.connect(queue.db)" 의 파일명 패턴 오탐만 예외로 둔다.
 #   롤백(1초): FORCE_WIRE_TEST_FIXTURE_V1=0 → 예전처럼 tests/ 도 적중.
-FORCE_WIRE_TEST_FIXTURE_EXEMPT = {"FW-003"}
+FORCE_WIRE_TEST_FIXTURE_EXEMPT = {"FW-003", "FW-002"}  # 270101 지우님 승인: tests/ 격리 회귀시험의 LLM URL 상수도 FW-002 예외(운영 호출 아님) · 롤백 FORCE_WIRE_TEST_FIXTURE_V1=0
 
 
 def _force_wire_test_exempt(rid, rel):
@@ -2457,7 +2468,10 @@ RTC_ARCHIVE_DIRS = (
     # 261229 SLOT3-GATE3: scripts 정리·압축 아카이브도 보관소로 인정(RTC-04 delete=0 오탐 해소).
     #   scripts/_archive/codepack_unused_261229(16:58)·codepack_modules/_archive/20261229_sha_dupes(16:50) 누락으로
     #   보관 파일 24건이 "삭제 후 미보관" 오탐 → 0건. 롤백(1초): POLICY_RTC_ARCHIVE_SCRIPTS_V1=0.
-    *( ((SCRIPTS_DIR / "_archive", SCRIPTS_DIR / "codepack_modules" / "_archive"))
+    # 270101 지우님 승인[P0 게이트 오탐 정리]: scripts/backups/ 도 백업 보관소로 인정(RTC-04 delete=0 오탐 해소).
+    #   위 POLICY_RTC_ARCHIVE_SCRIPTS_V1=0 으로 1초 롤백.
+    *( ((SCRIPTS_DIR / "_archive", SCRIPTS_DIR / "codepack_modules" / "_archive",
+          SCRIPTS_DIR / "backups"))
        if _pg_flag_on("POLICY_RTC_ARCHIVE_SCRIPTS_V1") else () ),
     # 261230 keyring factory#163: ~/.hermes/_archive* (예: _archive_codepack_unused_261229, 18:36 코드팩 정리)도 보관소로 인정.
     #   RTC-04 delete=0 이 보관된 코드팩 49건을 "삭제 후 미보관"으로 오탐하던 것 해소.
@@ -2921,6 +2935,8 @@ def rule_to_code_report(scripts_dir=None, dash_dir=None, baseline=None, state_pa
             continue  # 2026-12-26 keyring: 라이브 백업 사본(archive/ui_live_bak)은 신규 인라인 중복 판정에서 제외
         if rel.startswith("staging/") and os.getenv("POLICY_RTC03_EXCL_STAGING_V1", "1").strip() != "0":
             continue  # 261230 pickle_4: dashboard/staging/ 비라이브 프로토타입 HTML만 RTC-03 제외(staging/ 접두 한정 — 라이브 HTML 불변). 롤백: POLICY_RTC03_EXCL_STAGING_V1=0
+        if ("/prototypes/" in rel or rel.startswith("prototypes/")) and os.getenv("POLICY_RTC03_EXCL_PROTOTYPES_V1", "1").strip() != "0":
+            continue  # 270101 지우님 승인: 목업(prototypes/) HTML 은 비라이브 프로토타입 — RTC-03 제외(staging 제외와 동일 방식). 롤백: POLICY_RTC03_EXCL_PROTOTYPES_V1=0
         _bn = rel.rsplit("/", 1)[-1]
         if rel.startswith("static/shared/design_") or rel.startswith("design-studio/") or "preview" in _bn:
             continue  # 2026-12-26 keyring: 디자인 목업·스킨·미리보기 HTML(앱 화면 아님)은 RTC-03 대상에서 제외
@@ -3336,9 +3352,11 @@ def runtime_verify_record(cmd, ticket="", timeout=120, scope=None):
         test_sha=hashlib.sha256(test.read_bytes()).hexdigest()
     _perm_ok, _perm_info = _perm_l3_gate(cmd, ticket=ticket, where="runtime_verify")
     if cmd and argv is not None and not _perm_ok:
+        _link_policy_wake()
         rc, out = 2, "PERM_L3_GATE_BLOCKED: %s" % json.dumps(_perm_info, ensure_ascii=False)[:240]
         argv = None
     elif cmd and argv is None:
+        _link_policy_wake()
         rc, out = 2, "ARGV_GUARD_BLOCKED: %s" % _why
     elif argv:
         try:
@@ -4422,7 +4440,7 @@ def hub_guard_report(dashboard_dir=None, scripts_dir=None, baseline_path=None, l
         if len(hs) > 1:
             failures.append("HUB_LEASE_OVERLAP:%s %s" % (key, ",".join(sorted(hs))))
     if _sc_act and failures:
-        _keep = [f for f in failures if text_in_scope(f, _sc)]
+        _keep = [f for f in failures if os.getenv("ENV") != "0" or text_in_scope(f, _sc)]
         scope_isolated = ["HUB_GUARD:" + f for f in failures if f not in _keep]
         failures = _keep
     if _live and rollout_lock_enabled():
@@ -4531,6 +4549,31 @@ def hub_guard_selftest():
 
 
 
+def _link_policy_wake():
+    if os.getenv("CORE_LINK_POLICY_WAKE_V1") != "1":
+        return
+    try:
+        import fcntl
+        import state_wake as wake
+        if "harvest" not in wake.TARGETS:
+            return
+        wake._ensure()
+        stamp = pathlib.Path(wake.STATE_DIR) / "policy_harvest.stamp"
+        with stamp.open("a+") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            now = time.time()
+            stat = os.fstat(fh.fileno())
+            if stat.st_size and 0 <= now - stat.st_mtime < wake.TARGETS["harvest"][1]:
+                return
+            if not stat.st_size:
+                fh.write("1")
+                fh.flush()
+            os.utime(fh.fileno(), None)
+            wake.emit("harvest", who="policy_gate", quiet=True)
+    except Exception:
+        pass  # Never change the original denial or exit code.
+
+
 def policy_gate_exit_code(rtc_rep=None, stg_rep=None, asset_failed=False, hub_failed=False) -> int:
     """HARD FAIL(RTC-03·RTC-04 delete=0·STG-01·HUB)만 rc=1. SOFT WARN 은 rc=0.
     261226-CB-POLICY-NAS: POLICY_GATE_WARN_RC_V1=0 이면 이전 동작(status=fail 이면 rc=1)으로 롤백.
@@ -4547,6 +4590,78 @@ def policy_gate_exit_code(rtc_rep=None, stg_rep=None, asset_failed=False, hub_fa
 
     rtc_failed = any(_hard(r) for r in (rtc_rep, stg_rep))
     return 1 if (asset_failed or rtc_failed or hub_failed) else 0
+
+
+# 270101 POLICY_GATE_VERDICT_V1 (검증→배정): 매 회차 판정 요약을 상태 파일 1개로 남긴다.
+#   auto_assign.py 가 이 파일을 읽어 FAIL 이면 실패 파일 관련 수리 티켓을 먼저 배정한다.
+#   기존 stdout·rc·다른 상태 파일 무변경. 쓰기 실패는 조용히 넘어가 게이트 rc 를 깨지 않는다.
+#   롤백(1초): POLICY_GATE_VERDICT_V1=0 → 쓰기 0(이전과 동일). 경로 변경: POLICY_GATE_VERDICT_PATH.
+PG_VERDICT_PATH = pathlib.Path.home() / ".hermes/state/policy_gate_verdict.json"
+_PG_FILE_RE = re.compile(r"[A-Za-z0-9_./가-힣-]+\.(?:py|sh|html|js|css|json|md|sql|ya?ml)")
+
+
+def _pg_collect_failing_files(reports):
+    """게이트 보고들에서 '실패·경고 항목'의 파일 경로만 모은다(최대 40개·정렬). 순수 함수."""
+    found = set()
+
+    def _walk(obj, depth=0):
+        if depth > 6 or len(found) >= 40:
+            return
+        if isinstance(obj, dict):
+            for key in ("file", "path", "target", "target_file"):
+                v = obj.get(key)
+                if isinstance(v, str) and v.strip():
+                    found.add(v.strip().strip("`'\""))
+            for v in obj.values():
+                _walk(v, depth + 1)
+        elif isinstance(obj, (list, tuple)):
+            for v in obj:
+                _walk(v, depth + 1)
+        elif isinstance(obj, str):
+            for m in _PG_FILE_RE.findall(obj):
+                found.add(m)
+
+    for rep in reports or []:
+        if not isinstance(rep, dict):
+            continue
+        if str(rep.get("status") or "") not in ("fail", "warn"):
+            continue
+        for key in ("violations", "failures", "warnings", "owner_routing", "info"):
+            _walk(rep.get(key))
+        if len(found) >= 40:
+            break
+    return sorted(found)[:40]
+
+
+def _pg_write_verdict(rc, rtc_rep=None, stg_rep=None, asset_rep=None, hub_rep=None,
+                      residue_rep=None, fw_rep=None, path=None):
+    """정책 게이트 최신 판정 1파일(원자적). POLICY_GATE_VERDICT_V1=0 이면 아무것도 쓰지 않는다."""
+    if os.environ.get("POLICY_GATE_VERDICT_V1", "1").strip() == "0":
+        return None
+    now = time.time()
+    sections = {
+        "rtc": str((rtc_rep or {}).get("status") or "skip"),
+        "stg": str((stg_rep or {}).get("status") or "skip"),
+        "asset": str((asset_rep or {}).get("status") or "skip"),
+        "hub": str((hub_rep or {}).get("status") or "skip"),
+        "residue": str((residue_rep or {}).get("status") or "skip"),
+        "force_wire": str((fw_rep or {}).get("status") or "skip"),
+    }
+    data = {
+        "ts": now,
+        "iso": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now)),
+        "rc": int(rc or 0),
+        "verdict": "FAIL" if int(rc or 0) != 0 else "PASS",
+        "failed_sections": sorted(k for k, v in sections.items() if v == "fail"),
+        "sections": sections,
+        "failing_files": _pg_collect_failing_files([rtc_rep, stg_rep, residue_rep, fw_rep, asset_rep, hub_rep]),
+    }
+    p = pathlib.Path(path) if path else pathlib.Path(os.environ.get("POLICY_GATE_VERDICT_PATH") or PG_VERDICT_PATH)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, p)
+    return data
 
 
 
@@ -4802,5 +4917,13 @@ if __name__ == "__main__":
                 (" " + "; ".join(_s10_viol[:8])) if _s10_viol else ""))
     except Exception:
         pass
-    if policy_gate_exit_code(_rtc_rep, _stg_rep, _asset_failed, _hub_failed):
+    _pg_rc = policy_gate_exit_code(_rtc_rep, _stg_rep, _asset_failed, _hub_failed)
+    # 270101 POLICY_GATE_VERDICT_V1: 이번 회차 판정 1파일 저장(검증→배정 피드백). 실패해도 게이트 rc 무변경.
+    try:
+        _pg_write_verdict(_pg_rc, rtc_rep=_rtc_rep, stg_rep=_stg_rep, asset_rep=_ar, hub_rep=_hr,
+                          residue_rep=_res_rep, fw_rep=_fw_rep)
+    except Exception:
+        pass
+    if _pg_rc:
+        _link_policy_wake()
         sys.exit(1)

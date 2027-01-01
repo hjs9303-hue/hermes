@@ -807,8 +807,24 @@ def check_report_only_completion(files, meta, args, ticket_path=None) -> tuple[b
         if fp.exists() and fp.suffix.lower() not in REPORT_ONLY_EXT
         and fp.suffix.lower() not in STATE_DB_EXT and fp.name != "queue.db"
     ]
+    # 270101 P0-B: .md/.txt/.json 산출물(03_보고서_리서치/ 제외)이 선점(claimed_at 또는 changed_files) 뒤
+    # 실제로 비어 있지 않게 수정된 경우 정당 산출물로 인정한다. 롤백: REPORT_ONLY_DELIVERABLE_V1=0
+    _has_claim_anchor = bool(
+        str((meta or {}).get("claimed_at") or "").strip()
+        or str(getattr(args, "changed_files", "") or (meta or {}).get("changed_files") or "").strip()
+    )
+    deliverable_doc_files = [
+        fp for fp in report_files
+        if fp.suffix.lower() in (".md", ".txt", ".json")
+        and "03_보고서_리서치" not in fp.parts
+        and "03_보고서_리서치/" not in str(fp).replace("\\", "/")
+    ] if (_flag_enabled("REPORT_ONLY_DELIVERABLE_V1") and _has_claim_anchor) else []
     screen_files = [fp for fp in code_files if fp.suffix.lower() in SCREEN_ONLY_EXT]
     modified_code = [fp for fp in code_files if _actually_modified_in_claim(fp, meta, args)]
+    modified_deliverable = [
+        fp for fp in deliverable_doc_files
+        if _actually_modified_in_claim(fp, meta, args) and fp.stat().st_size > 0
+    ]
     modified_screen = [fp for fp in screen_files if _actually_modified_in_claim(fp, meta, args)]
     rec_text = _completion_record_text(meta, args, ticket_path)
     has_number = bool(_REPORT_NUMBER_RE.search(rec_text))
@@ -830,12 +846,12 @@ def check_report_only_completion(files, meta, args, ticket_path=None) -> tuple[b
             return False, ["[GATE1 차단 · REPORT_ONLY_GATE_V2] 화면 일인데 화면 확인 숫자가 없습니다 ("
                            + "; ".join(ui_errs[:3]) + ") — " + ", ".join(fp.name for fp in modified_screen[:3])]
         return True, []
-    if modified_code:
+    if modified_code or modified_deliverable:
         return True, []
     if has_vcmd and has_number:
         return True, []
     why = []
-    if not modified_code:
+    if not modified_code and not modified_deliverable:
         why.append("이번 선점 뒤 바뀐 수정 파일 없음")
     if not has_vcmd:
         why.append("verify_cmd 없음")
@@ -954,14 +970,29 @@ def _immunity_entry_matches(e, tid, files, meta=None):
     return any(str(m).strip().lower() in names for m in mods if str(m).strip())
 
 
-def check_immunity_for_bugfix(tid, meta, files, args=None):
+def check_immunity_for_bugfix(tid, meta, files, args=None, verify_rc_ok=None):
     """(ok, msgs). 오류수정 티켓은 error_immunity.json 에 근본원인·게이트·테스트가 등록돼야 닫힌다.
-    예외: 티켓 머리말 immunity_exempt: <사유> (기록 남김). 롤백: IMMUNITY_DONE_GATE_V1=0."""
+    예외: 티켓 머리말 immunity_exempt: <사유> (기록 남김). 롤백: IMMUNITY_DONE_GATE_V1=0.
+    270101-138: 선점 뒤 바뀐 파일이 0개(이미 적용)이고 verify_cmd rc=0 이면 면역 등록 요구를 건너뛴다.
+    롤백: IMMUNITY_ALREADY_APPLIED_V1=0."""
     if not _ticket_is_bugfix(meta):
         return True, []
     exempt = str((meta or {}).get("immunity_exempt") or "").strip()
     if exempt and exempt.lower() not in ("none", "-", "없음"):
         return True, [f"[GATE1 정보 · IMMUNITY_DONE_GATE_V1] 면역 예외(사유): {exempt[:160]}"]
+    if _flag_enabled("IMMUNITY_ALREADY_APPLIED_V1"):
+        try:
+            _changed = _touched_files(files, meta, args)
+        except Exception:
+            _changed = list(files or [])
+        _vok = verify_rc_ok
+        if _vok is None:
+            _vr = getattr(args, "verify_rc", None) if args is not None else None
+            if _vr is None:
+                _vr = (meta or {}).get("verify_rc")
+            _vok = str(_vr).strip() == "0"
+        if files and not _changed and _vok:
+            return True, ["[GATE1 정보 · IMMUNITY_DONE_GATE_V1] 선점 뒤 변경 파일 0개(이미 적용) + verify_cmd rc=0 → 면역 등록 요구 건너뜀"]
     entries = _immunity_entries()
     for e in entries:
         if _immunity_entry_matches(e, tid, files, meta):
@@ -994,9 +1025,23 @@ def run_immunity_selftest():
             ip.write_text(json.dumps([{"id": "ERR-SYN-02", "root_cause": "r", "gate": "", "test": "t",
                                        "modules": ["some_script.py"]}], ensure_ascii=False), encoding="utf-8")
             empty_gate_ok, _ = check_immunity_for_bugfix("SYN-1", meta, [fake])
+            import time as _t
+            _now = _t.time()
+            fake.write_text("# syn\n", encoding="utf-8")
+            os.utime(fake, (_now - 3600, _now - 3600))
+            _ca = datetime.now().astimezone().isoformat()
+            meta_ap = {"id": "SYN-3", "title": "오류 수정 합성", "intent_type": "bugfix", "claimed_at": _ca}
+            ip.write_text("[]", encoding="utf-8")
+            applied_ok, _ = check_immunity_for_bugfix("SYN-3", meta_ap, [fake], verify_rc_ok=True)
+            applied_noverify_ok, _ = check_immunity_for_bugfix("SYN-3", meta_ap, [fake], verify_rc_ok=False)
+            os.utime(fake, (_now, _now))
+            changed_ok, _ = check_immunity_for_bugfix("SYN-3", meta_ap, [fake], verify_rc_ok=True)
             return {"no_reg_rejected": (not no_reg_ok), "registered_passes": bool(reg_ok),
                     "non_bugfix_passes": bool(notbug_ok), "empty_gate_rejected": (not empty_gate_ok),
-                    "ok": (not no_reg_ok) and bool(reg_ok) and bool(notbug_ok) and (not empty_gate_ok)}
+                    "applied_passes": bool(applied_ok), "applied_no_verify_rejected": (not applied_noverify_ok),
+                    "changed_file_rejected": (not changed_ok),
+                    "ok": (not no_reg_ok) and bool(reg_ok) and bool(notbug_ok) and (not empty_gate_ok)
+                          and bool(applied_ok) and (not applied_noverify_ok) and (not changed_ok)}
         finally:
             if old is None:
                 os.environ.pop("ERROR_IMMUNITY_JSON", None)
@@ -1437,6 +1482,7 @@ def check_exit_hard_gate(
             _record_gate_event("http_8082", False, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
 
     # 티켓 내 --verify-cmd / 지정 검증 명령 0토큰 직접 실행
+    _vcmd_rc_ok = False
     vcmd = _normalize_vcmd(getattr(args, "verify_cmd", "") or meta.get("verify_cmd") or "")
     verify_rc_raw = getattr(args, "verify_rc", None)
     if verify_rc_raw is None:
@@ -1473,6 +1519,7 @@ def check_exit_hard_gate(
                     msgs.append(_rv_guard)
                 else:
                     _record_gate_event("verify_cmd", False, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
+                    _vcmd_rc_ok = True
                     msgs = _delta48h_mask_observe(vcmd, r, msgs)   # 261230 DELTA_48H d03 관찰(차단 0) · 롤백 DONE_EXIT_DELTA48H_D03_V1=0
         except subprocess.TimeoutExpired:
             _slow_done = False
@@ -1484,6 +1531,7 @@ def check_exit_hard_gate(
                         _slow_done = True
                         if _r_slow.returncode == 0:
                             _record_gate_event("verify_cmd", False, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
+                            _vcmd_rc_ok = True
                             msgs.append(f"[GATE1 완화 통과 · GATE_SLOW_VCMD_V1] verify_cmd 가 {timeout_sec}초 제한 초과 → 완화 한도 {_relaxed}초에서 rc=0 통과. 5초 이내 빠른 검사로 바꾸면 더 좋습니다: {str(vcmd)[:100]}")
                             msgs = _delta48h_mask_observe(vcmd, _r_slow, msgs)
                         else:
@@ -1761,7 +1809,9 @@ def check_exit_hard_gate(
     #   (기존 done 게이트·lesson_store 와 중복 아님 — error_immunity.json 기록 여부만 본다. 롤백 IMMUNITY_DONE_GATE_V1=0)
     if _flag_enabled("IMMUNITY_DONE_GATE_V1"):
         try:
-            _im_ok, _im_msgs = check_immunity_for_bugfix(tid, meta, files, args)
+            _im_ok, _im_msgs = check_immunity_for_bugfix(
+                tid, meta, files, args,
+                verify_rc_ok=bool(_vcmd_rc_ok or str(verify_rc_raw or "").strip() == "0"))
             if not _im_ok:
                 failed = True
                 _record_gate_event("immunity_done_gate", True, state_path=state_path,
@@ -1791,6 +1841,23 @@ def check_exit_hard_gate(
     except Exception as _rge:
         failed = True
         msgs.append(_unverified_msg(REFS_GATE_RULE_ID, f"검사 예외({type(_rge).__name__})"))
+
+    # 270101 WORK_CORE_5WHY_GATE_V1: 5Why 출구 3칸 정적 게이트(모듈 위임·관찰 기본·롤백 0)
+    if _flag_enabled("WORK_CORE_5WHY_GATE_V1") and str(os.getenv("ENV", "1")).strip() != "0":
+        try:
+            from wc_modules import s2_rootcause as _wc5
+            _obs_log = None if str(state_path) == str(STATE_PATH) else str(Path(state_path).parent / "wc_5why_observe.jsonl")
+            _w5 = _wc5.exit_check(ticket=tid, meta=meta, ticket_path=ticket_path,
+                                  files=[str(x) for x in touched], observe_log=_obs_log)
+            if _w5.get("enabled"):
+                msgs.extend(_w5.get("warnings") or [])
+            if _w5.get("blocked"):
+                failed = True
+                _record_gate_event("why5_exit_gate", True, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
+            elif _w5.get("enabled") and _w5.get("violations"):
+                _record_gate_event("why5_exit_gate", False, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
+        except Exception:
+            pass
 
     # 261228 슬롯1(DONEEXIT-APPV1): 실패 때 꼬리 메시지가 observe_only 경고라서 "REFS 가 막았다"고 오인하던 문제 —
     #   실제 차단 게이트 태그를 마지막 줄에 요약한다. 롤백: DONE_EXIT_REFS3_OBS_V1=0

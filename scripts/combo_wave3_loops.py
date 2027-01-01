@@ -42,9 +42,6 @@ except Exception:
     def _atomic_write_text(path, text, encoding="utf-8", **kw):
         with open(path, "w", encoding=encoding) as _f:
             _f.write(text)
-    def _atomic_write_bytes(path, data, **kw):
-        with open(path, "wb") as _f:
-            _f.write(data)
 
 import argparse
 import datetime
@@ -72,6 +69,13 @@ QUEUE = HERMES / "local_queue" / "백로그_큐"
 SUCCESS_PREFIX = "+ "
 SUCCESS_KEEP = 200
 _OFF = ("0", "false", "off", "no")
+
+
+def _warn_io(context: str, exc: Exception) -> None:
+    # 선택 입력 부재(FileNotFoundError)는 정상 폴백이라 조용히 두고, 그 밖 실패는 stderr 1줄로 드러낸다 (270101-226).
+    if isinstance(exc, FileNotFoundError):
+        return
+    print(f"[combo_wave3_loops] {context} failed: {exc}", file=sys.stderr)
 
 
 def flag_on(name: str) -> bool:
@@ -619,8 +623,8 @@ def e2e_record(report: dict, timer: StageTimer, ticket: str = "", receipt_path: 
                 except Exception:
                     pass
                 _atomic_write_text(rp, json.dumps(d, ensure_ascii=False, indent=2) + "\n")
-        except Exception:
-            pass
+        except Exception as _e:
+            _warn_io("e2e_receipt_stamp", _e)
     return e2e
 
 
@@ -882,8 +886,8 @@ def _record_better_way_and_impact(report: dict, lessons_path: str | Path | None 
                     res["candidate_tips_count"] = len(new_lines)
                     res["candidate"] = True
                     res["candidate_file"] = str(target_lp)
-        except Exception:
-            pass
+        except Exception as _e:
+            _warn_io("lessons_append", _e)
     # Append lightweight component usage log (0-won) — 항상 기록하되 verified/promoted 로 정본과 구분
     if tgt:
         try:
@@ -937,8 +941,8 @@ def _record_better_way_and_impact(report: dict, lessons_path: str | Path | None 
                     res["candidate_recorded"] = key
                 except Exception:
                     pass
-        except Exception:
-            pass
+        except Exception as _e:
+            _warn_io("parts_usage_log", _e)
     return res
 
 

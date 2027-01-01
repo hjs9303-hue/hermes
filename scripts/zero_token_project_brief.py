@@ -240,6 +240,7 @@ def integrated_morning_brief():
             lines.append(f"- {proj}: {len(items)}건")
         lines.append("")
     lines += youtube_summary_lines()+[""]+lesson_summary_lines()+[""]
+    lines += life_saving_lines() + [""]
     body="\n".join(lines)
     written=[]
     for dest in (Path.home()/".hermes/data/최신_작업현황_구조/04_아침브리핑_통합.md",Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/최신_작업현황_구조/04_아침브리핑_통합.md")):
@@ -493,6 +494,220 @@ def batch_approve_need_user(ids=None, approve_all=False, queue_root=None, out_pa
     return {"ok": True, "approved": approved, "count": len(approved)}
 
 
+# --- 270101-P1-LIFE-COST-SAVING: 생활 절약 후보 0토큰 탐지 (기존 수집 데이터 재사용 · LIFE_SAVING_V1=0 롤백) ---
+LIFE_SAVING_V1_ENV = "LIFE_SAVING_V1"
+_LS_NAME_KEYS = ("name", "title", "이름", "서비스", "merchant", "상호")
+_LS_AMOUNT_KEYS = ("amount", "금액", "monthly", "월금액", "price", "요금")
+_LS_WHEN_KEYS = ("next_renewal", "renewal_date", "renewal", "갱신일", "만료일", "expires", "expires_at", "expiry", "warranty_until", "보증만료", "due_date")
+_LS_CYCLE_KEYS = ("cycle_days", "cycle", "주기일")
+
+
+def life_saving_enabled():
+    return _os.getenv(LIFE_SAVING_V1_ENV, "1") != "0"
+
+
+def _ls_date(v):
+    m = re.search(r"(\d{4})[-./]?(\d{2})[-./]?(\d{2})", str(v or ""))
+    if not m:
+        return None
+    try:
+        return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))).date()
+    except ValueError:
+        return None
+
+
+def _ls_amount(v):
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return int(v)
+    m = re.search(r"(\d[\d,]*)", str(v))
+    if not m:
+        return None
+    try:
+        return int(m.group(1).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _ls_collect_records(obj, source, found, depth=0, key_hint=""):
+    """기존 JSON 저장물에서 '이름 + (금액 또는 갱신·만료일)' 레코드만 뽑는다(읽기 전용)."""
+    if depth > 6:
+        return
+    if isinstance(obj, dict):
+        name = ""
+        for k in _LS_NAME_KEYS:
+            if isinstance(obj.get(k), str) and obj[k].strip():
+                name = obj[k].strip()
+                break
+        amt = None
+        for k in _LS_AMOUNT_KEYS:
+            if k in obj:
+                amt = _ls_amount(obj.get(k))
+                if amt is not None:
+                    break
+        when = ""
+        for k in _LS_WHEN_KEYS:
+            if k in obj and str(obj.get(k) or "").strip():
+                when = str(obj[k]).strip()
+                break
+        if not name and key_hint and (amt is not None or when):
+            name = key_hint
+        if name and (amt is not None or when):
+            cyc = None
+            for k in _LS_CYCLE_KEYS:
+                if k in obj:
+                    cyc = _ls_amount(obj.get(k))
+                    break
+            found.append({"source": source, "name": name[:40], "amount": amt, "when": when, "cycle_days": cyc})
+        for k, v in obj.items():
+            _ls_collect_records(v, source, found, depth + 1, str(k) if isinstance(v, dict) else "")
+    elif isinstance(obj, list):
+        for v in obj:
+            _ls_collect_records(v, source, found, depth + 1, key_hint)
+
+
+def _ls_finalize(records, today, limit=8):
+    """레코드 중복 제거 + D-day·월 환산(예상치) 후 합계를 낸다."""
+    seen = set()
+    cands = []
+    for rec in records:
+        key = (rec.get("name"), rec.get("when"), rec.get("amount"))
+        if key in seen:
+            continue
+        seen.add(key)
+        due = _ls_date(rec.get("when"))
+        dday = (due - today).days if due else None
+        monthly = None
+        if rec.get("amount") is not None:
+            cyc = rec.get("cycle_days") or 30
+            try:
+                monthly = int(round(rec["amount"] * 30.0 / float(cyc)))
+            except Exception:
+                monthly = rec["amount"]
+        cands.append({"source": rec.get("source", ""), "name": rec.get("name", ""), "amount": rec.get("amount"),
+                      "when": rec.get("when", ""), "dday": dday, "monthly_est": monthly,
+                      "basis": "예상치(실측 아님)"})
+    cands = cands[:limit]
+    monthly_sum = sum(c["monthly_est"] for c in cands if c.get("monthly_est"))
+    return {"candidates": cands, "monthly_est": monthly_sum, "yearly_est": monthly_sum * 12}
+
+
+def _ls_sources():
+    home = _hermes_root_046()
+    return (
+        ("구독목록", home / "knowledge" / "textbooks" / ".delivery_subscriptions.json"),
+        ("메일메타", home / "state" / "mail.json"),
+    )
+
+
+def collect_life_saving_candidates(today=None, limit=8):
+    """기존 수집 데이터만 읽어 구독·정기결제·보험·보증 만료 절약 후보를 0토큰으로 집계한다(쓰기·해지·결제 없음)."""
+    if not life_saving_enabled():
+        return {"enabled": False, "rollback": LIFE_SAVING_V1_ENV + "=0", "candidates": [], "sources": [],
+                "monthly_est": 0, "yearly_est": 0}
+    today = today or datetime.now().date()
+    records = []
+    sources = []
+    for label, path in _ls_sources():
+        if not path.exists():
+            sources.append({"source": label, "path": str(path), "state": "파일 없음(미확인)", "count": 0})
+            continue
+        try:
+            data = _json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        except Exception as exc:
+            sources.append({"source": label, "path": str(path), "state": "읽기 실패(미확인): " + type(exc).__name__, "count": 0})
+            continue
+        before = len(records)
+        _ls_collect_records(data, label, records)
+        n = len(records) - before
+        if n:
+            state = "레코드 %d건" % n
+        elif label == "메일메타" and isinstance(data, dict):
+            state = "계정 %d개 마지막 ID만 저장(제목·금액 메타 없음 · 미확인)" % len(data.get("last_ids") or {})
+        else:
+            state = "레코드 0건"
+        sources.append({"source": label, "path": str(path), "state": state, "count": n})
+    db = _hermes_root_046() / "data" / "life.db"
+    db_state = "파일 없음(미확인)"
+    if db.exists():
+        try:
+            import sqlite3 as _sq
+            con = _sq.connect("file:" + str(db) + "?mode=ro", uri=True)
+            tabs = [r[0] for r in con.execute("select name from sqlite_master where type='table'")]
+            con.close()
+            ledger = [t for t in tabs if re.search(r"subscri|구독|정기|결제|ledger|receipt|warranty|보증", t, re.I)]
+            if ledger:
+                db_state = "원장 후보 테이블: " + ",".join(ledger[:4])
+            else:
+                db_state = "구독·결제 원장 테이블 없음(테이블 %d개: %s)" % (len(tabs), ", ".join(tabs[:4]))
+        except Exception as exc:
+            db_state = "읽기 실패(미확인): " + type(exc).__name__
+    sources.append({"source": "가계부DB", "path": str(db), "state": db_state, "count": 0})
+    asset_store = _hermes_root_046() / "state" / "home_assets.json"
+    if asset_store.exists():
+        try:
+            data = _json.loads(asset_store.read_text(encoding="utf-8", errors="replace"))
+            before = len(records)
+            _ls_collect_records(data, "자산대장", records)
+            n = len(records) - before
+            sources.append({"source": "자산대장", "path": str(asset_store), "state": "레코드 %d건" % n, "count": n})
+        except Exception as exc:
+            sources.append({"source": "자산대장", "path": str(asset_store), "state": "읽기 실패(미확인): " + type(exc).__name__, "count": 0})
+    else:
+        sources.append({"source": "자산대장", "path": str(asset_store), "state": "저장 파일 없음(미확인 · lf_home_assets_and_docs.py 모듈만 있음)", "count": 0})
+    fin = _ls_finalize(records, today, limit=limit)
+    return {"enabled": True, "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M"), "sources": sources,
+            "candidates": fin["candidates"], "monthly_est": fin["monthly_est"], "yearly_est": fin["yearly_est"],
+            "basis_note": ("예상치/미확인 — 실측 근거 없음" if not fin["candidates"] else "저장값 기준 예상치(해지·중복 확인 전)")}
+
+
+def life_saving_lines():
+    """아침 브리핑에 붙는 생활 절약 후보(0토큰 · 3줄 내외)."""
+    if not life_saving_enabled():
+        return ["## 생활 절약 후보", "- 중지됨 (%s=0)" % LIFE_SAVING_V1_ENV]
+    res = collect_life_saving_candidates()
+    lines = ["## 생활 절약 후보 (구독·정기결제·보험·보증 · 0토큰)"]
+    cands = res.get("candidates") or []
+    if cands:
+        for c in cands:
+            d = c.get("dday")
+            dd = ("D-%d" % d) if d is not None and d >= 0 else (("D+%d" % abs(d)) if d is not None else "날짜 미확인")
+            amt = ("월 약 %s원" % format(c["monthly_est"], ",")) if c.get("monthly_est") else "금액 미확인"
+            lines.append("- [%s] %s · %s (%s · 출처 %s)" % (dd, c["name"], amt, c["basis"], c["source"]))
+        lines.append("- 월 예상 절약 %s원 · 연 %s원 (%s)" % (format(res["monthly_est"], ","), format(res["yearly_est"], ","), res["basis_note"]))
+    else:
+        lines.append("- 탐지 0건 · 월 예상 절약 0원 · 연 0원 (예상치/미확인 — 실측 근거 없음)")
+    miss = ["%s: %s" % (s["source"], s["state"]) for s in res.get("sources") or [] if s.get("count") == 0]
+    if miss:
+        lines.append("- 미확인 소스: " + " · ".join(miss)[:180])
+    return lines
+
+
+def life_saving_selftest():
+    """합성 레코드로 D-day·월 환산·중복 제거·롤백 스위치를 검사한다."""
+    from datetime import date as _d
+    recs = []
+    _ls_collect_records({"subscriptions": {"합성구독A": {"amount": "12000", "next_renewal": "2027-01-11", "cycle_days": 30},
+                                           "합성구독B": {"amount": 6000, "next_renewal": "2027-01-20", "cycle_days": 30}}}, "합성", recs)
+    _ls_collect_records({"subscriptions": {"합성구독A": {"amount": "12000", "next_renewal": "2027-01-11", "cycle_days": 30}}}, "합성", recs)
+    fin = _ls_finalize(recs, _d(2027, 1, 1))
+    names = [c["name"] for c in fin["candidates"]]
+    assert names.count("합성구독A") == 1 and len(names) == 2, names
+    a = [c for c in fin["candidates"] if c["name"] == "합성구독A"][0]
+    assert a["dday"] == 10 and a["monthly_est"] == 12000 and a["basis"].startswith("예상치"), a
+    assert fin["monthly_est"] == 18000 and fin["yearly_est"] == 216000, fin
+    _os.environ[LIFE_SAVING_V1_ENV] = "0"
+    try:
+        off = collect_life_saving_candidates()
+        assert off.get("enabled") is False and off.get("rollback") == LIFE_SAVING_V1_ENV + "=0", off
+        assert life_saving_lines()[1].startswith("- 중지됨"), life_saving_lines()
+    finally:
+        _os.environ.pop(LIFE_SAVING_V1_ENV, None)
+    print("LIFE_SAVING_SELFTEST PASS candidates=2 monthly_est=18000 yearly_est=216000 dup_removed=1 rollback=ok")
+    return 0
+
+
 if __name__ == "__main__":
     import atexit as _zr_atexit, sys as _zr_sys
     if "/home/fred9303/.hermes/scripts" not in _zr_sys.path:
@@ -540,6 +755,14 @@ if __name__ == "__main__":
         sync_status_doc()
         print("SYNC_DOC_OK")
         sys.exit(0)
+    if "--life-saving" in args:
+        print("\n".join(life_saving_lines()))
+        sys.exit(0)
+    if "--life-saving-json" in args:
+        print(_json.dumps(collect_life_saving_candidates(), ensure_ascii=False))
+        sys.exit(0)
+    if "--life-saving-selftest" in args:
+        sys.exit(life_saving_selftest())
     target = args[0] if args else "대기"
     total, groups = summarize_folder(target)
     print(f"[{target}] 총 {total}건 (0토큰 집계)")

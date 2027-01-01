@@ -54,13 +54,26 @@ def main(argv):
     fix = "--fix" in argv
     as_json = "--json" in argv
     bad, total = scan(fix)
+    # 261231-786 체크2: override 0개(폴더 없음/빈 폴더)인데 OK rc0 거짓통과 금지.
+    # 롤백 TIMER_OVERRIDE_HONEST_V1=0.
+    honest = os.getenv("TIMER_OVERRIDE_HONEST_V1", "1") != "0"
+    seen = total
+    status = "NOT_SEEN" if seen == 0 else ("HITS" if bad else "OK")
     if as_json:
-        print(_json.dumps({"bad": len(bad), "total": total,
+        print(_json.dumps({"ok": (not bad and seen > 0) if honest else not bad,
+                           "status": status if honest else ("HITS" if bad else "OK"),
+                           "hits": len(bad), "seen": seen,
+                           "bad": len(bad), "total": total,
                            "items": [{"path": p, "why": w} for p, w in bad]},
                           ensure_ascii=False))
+        if honest and seen == 0:
+            return 2
         return 1 if bad else 0
     for p, why in bad:
         print("BAD %s — %s%s" % (p, why, " (고침)" if fix else ""))
+    if honest and seen == 0:
+        print("NOT_SEEN override 0개 — 검사 대상을 못 봤다")
+        return 2
     if not bad:
         print("OK override %d개 모두 OnCalendar 값이 살아 있다" % total)
     return 1 if bad else 0

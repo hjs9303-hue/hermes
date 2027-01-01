@@ -43,6 +43,9 @@ FOLD_FLAG_ENV = "MEALKIT_FOLD_REF_V1"   # 1=참고·검토함 자동 접힘(기�
 DONE_METRICS_ENV = "MEALKIT_DONE_METRICS_V1"
 DONE_SUMMARY_ENV = "MEALKIT_DONE_SUMMARY"
 ORDER_MATCH_FLAG_ENV = "ORDER_DELIVERY_MATCH_V1"   # 1=발주↔납품 현황 표시(기본) · 0=예전 출력 그대로(1초 롤백)
+# 270101 점유·정본 합승 블록: 상단에 지금 진행중 티켓·점유 파일·정본 SHA·core_lock open 수(≤15줄, 읽기 전용).
+#   롤백: BOARD_LIVE_CLAIMS_V1=0 → 기존 출력 100% 그대로.
+LIVE_CLAIMS_FLAG_ENV = "BOARD_LIVE_CLAIMS_V1"
 PACK_TXT_PREFIXES = ("CODEPACK_", "REVIEW_ONLY_")
 DEFAULT_CONTENT_DIRS = (
     "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/코덱스_함",
@@ -242,8 +245,8 @@ def read_queue(db_path):
                         "lease_until": r[3] or "", "title": r[4] or "", "folder": r[5] or "",
                         "updated_at": r[6] or 0, "filename": r[7] or "",
                         "quarantined": False, "blocked_reason": ""})
-    except Exception:
-        pass
+    except Exception as _silent_e:
+        print("[silent-io] scripts/mealkit_board.py:248 %r" % (_silent_e,), file=sys.stderr)
     finally:
         if con is not None:
             try:
@@ -385,8 +388,8 @@ def _read_zip_head(p, max_entries=8, max_bytes=24000):
                         with z.open(nm) as fh:
                             raw = fh.read(max_bytes)
                         chunks.append(raw.decode("utf-8", "ignore"))
-                    except Exception:
-                        pass
+                    except Exception as _silent_e:
+                        print("[silent-io] scripts/mealkit_board.py:391 %r" % (_silent_e,), file=sys.stderr)
                 if len(chunks) >= max_entries:
                     break
         return "\n".join(chunks)
@@ -925,9 +928,100 @@ def render_order_match_lines(order_match):
     return L
 
 
+# ─────────────── 지금 점유 중 & 최신 정본 (270101 · BOARD_LIVE_CLAIMS_V1) ───────────────
+#  상단 요약 블록(≤15줄, 0토큰·읽기 전용): 정본 SHA 2줄 + 진행중 티켓·점유 파일 + core_lock open 수.
+#  롤백(1초): BOARD_LIVE_CLAIMS_V1=0 → 기존 출력 100% 그대로.
+
+def live_claims_enabled():
+    return os.environ.get(LIVE_CLAIMS_FLAG_ENV, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _claim_doc_line(label, path):
+    """정본 1줄: 이름 · `sha앞8` · YYYY-MM-DD HH:MM (없으면 '없음')."""
+    try:
+        p = Path(path)
+        import hashlib
+        h = hashlib.sha256(p.read_bytes()).hexdigest()[:8]
+        mt = dt.datetime.fromtimestamp(p.stat().st_mtime, KST).strftime("%Y-%m-%d %H:%M")
+        return "- 정본 `%s` · `%s` · %s" % (label, h, mt)
+    except Exception:
+        return "- 정본 `%s` · 없음" % label
+
+
+def _claim_core_lock(home):
+    """(open 수, 예약 수) — core_lock.py status --json 읽기 전용 호출. 실패면 None."""
+    try:
+        script = Path(home) / "scripts" / "core_lock.py"
+        if not script.is_file():
+            return None
+        r = subprocess.run([sys.executable, str(script), "status", "--json"],
+                           capture_output=True, text=True, timeout=6)
+        d = json.loads((r.stdout or "").strip() or "{}")
+        if not d.get("ok"):
+            return None
+        return int(d.get("open_count") or 0), int(d.get("reservations_count") or 0)
+    except Exception:
+        return None
+
+
+def _claim_files_of(queue_root, filename, title):
+    """진행중 티켓의 점유 파일 이름 — .md 앞머리 target_file/files, 없으면 제목의 file:…. 읽기 전용."""
+    names = []
+    fm = read_fm(Path(queue_root) / filename) if filename else {}
+    for key in ("target_file", "files"):
+        for part in str(fm.get(key) or "").split(","):
+            part = part.strip().strip('"').strip("'").rstrip("/")
+            if part:
+                b = os.path.basename(part)
+                if b and b not in names:
+                    names.append(b)
+    if not names:
+        m = re.search(r"file:([^\s—]+)", str(title or ""))
+        if m:
+            names.append(os.path.basename(m.group(1).rstrip(".,)")))
+    if not names:
+        return "-"
+    out = "+".join(names[:2])
+    return out if len(out) <= 44 else out[:43] + "…"
+
+
+def _claim_ticket_lines(rows, queue_root, max_lines=10):
+    """진행중 티켓 줄(최대 max_lines줄) — 비어 있으면 '점유 0건'."""
+    if not rows:
+        return ["- 점유 0건"]
+    rows = sorted(rows, key=lambda t: (str(t.get("lease_until") or "9999"), str(t.get("id") or "")))
+    out = []
+    for t in rows[:max_lines]:
+        f = _claim_files_of(queue_root, t.get("filename") or "", t.get("title") or "")
+        until = hhmm(t.get("lease_until")) or "시간 미정"
+        title = re.sub(r"\s+", " ", str(t.get("title") or "")).strip()
+        tag = (" · " + (title[:22] + ("…" if len(title) > 22 else ""))) if title else ""
+        out.append("- `%s` @%s · `%s` · ~%s%s"
+                   % (t.get("id") or "-", t.get("claimed_by") or "누군가", f, until, tag))
+    if len(rows) > max_lines:
+        out.append("- … 외 %d건" % (len(rows) - max_lines))
+    return out
+
+
+def render_live_claims(paths, queue_rows):
+    """상단 요약 블록(≤15줄) — 최신 정본 2줄 + 진행중 점유 티켓 + core_lock open 수."""
+    home = paths.get("home") or Path("/home/fred9303/.hermes")
+    L = ["## 🚦 지금 점유 중 & 최신 정본"]
+    L.append(_claim_doc_line("PLAYBOOK_CURRENT.md", Path(home) / "docs" / "PLAYBOOK_CURRENT.md"))
+    L.append(_claim_doc_line("DECISIONS_LATEST.md", Path(home) / "docs" / "DECISIONS_LATEST.md"))
+    rows = [r for r in (queue_rows or []) if (r.get("status") or "") == "진행중" and not r.get("quarantined")]
+    lock = _claim_core_lock(home)
+    lock_txt = ((("core_lock open %d" % lock[0]) + (", 예약 %d" % lock[1] if lock[1] else ""))
+                if lock else "core_lock 확인불가")
+    L.append("- 진행중 티켓 %d건 · %s" % (len(rows), lock_txt))
+    L.extend(_claim_ticket_lines(rows, paths.get("queue_root") or "", max_lines=10))
+    return L[:15]
+
+
 # ───────────────────────────── 출력 ─────────────────────────────
 
-def render_board(model, dmeta, paths, delta_line=None, fold=True, order_match=None, done_metrics=None):
+def render_board(model, dmeta, paths, delta_line=None, fold=True, order_match=None, done_metrics=None,
+                 queue_rows=None):
     b = model["buckets"]
     c = model["counts"]
     labels = {}
@@ -950,6 +1044,9 @@ def render_board(model, dmeta, paths, delta_line=None, fold=True, order_match=No
     L.append("")
     L.append("_갱신: %s KST · 0토큰 자동 · 읽기 전용_" % now)
     L.append("")
+    if live_claims_enabled():
+        L.extend(render_live_claims(paths, queue_rows))
+        L.append("")
     if fold:
         L.append("**전체 %d개 · 진짜 할 일 %d (바로 가능 %d · 작업중 %d · 진짜 대기 %d) · 참고 %d · 완료 %d**"
                  % (c["total"], c.get("real_todo", c["ready"] + c["working"] + c["review"]),
@@ -1230,7 +1327,7 @@ def run_once(offline=False, quiet=False):
         if done_metrics_enabled():
             done_metrics = build_done_metrics(paths["out"].parent, paths["ledger"])
         text = render_board(model, dmeta, paths, delta_line=delta_line, fold=fold_on,
-                            order_match=order_match, done_metrics=done_metrics)
+                            order_match=order_match, done_metrics=done_metrics, queue_rows=queue_rows)
         atomic_write(paths["out"], text)
         if done_metrics is not None:
             write_done_summary(paths["out"].parent, done_metrics, model["counts"])

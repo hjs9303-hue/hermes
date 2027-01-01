@@ -89,8 +89,8 @@ def main():
                 "source": "muse_4", "to": "all", "kind": "coord",
                 "summary": f"자동조율: 대기 {len(waiting)} 개입 {rec['interventions']} 반납고리 {loops} 평균나이 {rec['avg_wait_age_days']}일"},
                 ensure_ascii=False) + "\n")
-    except OSError:
-        pass
+    except OSError as _e:
+        print(f"[silent-io] auto_coord events write failed: {_e}", file=sys.stderr)
     if ambiguous:
         msg = ("[muse_4 자동조율] 개입 %d건(중복표시 %d·쪼개기후보 %d·재검토일 %d), "
                "애매한 건 총괄 판단 필요: %s. 결정은 결정기록에 남겨주세요."

@@ -34,6 +34,11 @@ if os.environ.get("SUCCESS_PATTERN_JOB_V1", "1").strip() != "0":
     JOBS.append(("성공패턴추출", "impact_sim_and_success_patterns.py", 1440,
                  ["patterns", "--top", "5", "--min-support", "3",
                   "--out", str(HOME / ".hermes" / "state" / "success_patterns.json")]))
+# 270101-414 GF-W1-P13: 반복 성공 작업 L0 0토큰 자동 승격 후보 산출(0원·delete=0) — 롤백: L0_RECIPE_PROMOTE_JOB_V1=0
+if os.environ.get("L0_RECIPE_PROMOTE_JOB_V1", "1").strip() != "0":
+    _l0_hist = HOME / ".hermes" / "state" / "l0_promotion_history.json"
+    _l0_args = ["--input", str(_l0_hist), "--min-success", "3"] if _l0_hist.exists() else ["--min-success", "3"]
+    JOBS.append(("L0자동승격", "neon_gaps/l0_recipe_promoter.py", 60, _l0_args))
 
 def counts():
     out = {}

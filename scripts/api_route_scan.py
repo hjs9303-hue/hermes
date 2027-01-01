@@ -6,6 +6,7 @@ Usage:
 """
 import collections
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -65,7 +66,8 @@ def run_scan() -> dict:
     keys = ("route_404_or_401", "api_json_schema_error")
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     return {
-        "ok": True,
+        # 261231-786 체크2: 적발 있으면 ok=False (롤백 BUG_SCAN_HONEST_V1=0)
+        "ok": os.getenv("BUG_SCAN_HONEST_V1", "1") == "0" or sum(len(hits[k]) for k in keys) == 0,
         "elapsed_ms": elapsed_ms,
         "route_status": route_status,
         "counts": {k: len(hits[k]) for k in keys},
@@ -82,7 +84,7 @@ def main() -> int:
         print(f"API_ROUTE_SCAN ok={res['ok']} elapsed={res['elapsed_ms']}ms")
         for k, v in res["counts"].items():
             print(f"  [{k}] {v}")
-    return 0
+    return 0 if res["ok"] else 1
 
 
 if __name__ == "__main__":

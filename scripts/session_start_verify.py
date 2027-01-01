@@ -410,6 +410,23 @@ def _symlink_whitelisted(rel):
     return any(w in ('/' + rel) for w in _WL)
 
 
+_SYMLINK_SCOPE_V2 = os.environ.get('SYMLINK_VERIFY_SCOPE_V2', '0') == '1'
+ignored_known = []
+
+
+def _classify_known_broken_symlink(rel, target_str):
+    if rel.startswith('services/crowdsec/') and (
+            target_str.startswith('/staging/') or target_str.startswith('/etc/crowdsec/hub/')):
+        return 'container_managed'
+    if rel.startswith('runtime/') and '/profiles/' in target_str:
+        after = target_str.split('/profiles/', 1)[1]
+        if '/' in after:
+            prof_name = after.split('/', 1)[0]
+            if prof_name and prof_name not in ('.', '..') and not (HERMES / 'profiles' / prof_name).exists():
+                return 'profile_removed'
+    return None
+
+
 for root in scan_roots:
     if not root.exists():
         continue
@@ -424,7 +441,11 @@ for root in scan_roots:
                             and not _symlink_whitelisted(rel)):
                         target_str = str(target)
                         if not target_str.startswith('/mnt/') and not target_str.startswith('/media/'):
-                            broken.append(rel)
+                            _cls = _classify_known_broken_symlink(rel, target_str) if _SYMLINK_SCOPE_V2 else None
+                            if _cls:
+                                ignored_known.append({'path': rel, 'class': _cls})
+                            else:
+                                broken.append(rel)
                 rel = str(p.relative_to(HERMES))
                 if any(rel.startswith(prefix) for prefix in ['governance/RULE/', 'runtime/registry/', 'scripts/']):
                     if str(target) == str(p):
@@ -437,8 +458,12 @@ findings.append({'check': 'broken_symlinks_non_quarantine',
 try:
     _bsr = HERMES / 'state' / 'broken_symlinks_report.json'
     _bsr.parent.mkdir(parents=True, exist_ok=True)
-    _bsr.write_text(json.dumps({'ts': datetime.now(timezone.utc).isoformat(),
-        'nas_mounted': _nas_ok, 'count': len(broken), 'paths': broken[:50]}, ensure_ascii=False, indent=1), encoding='utf-8')
+    _bsr_payload = {'ts': datetime.now(timezone.utc).isoformat(),
+        'nas_mounted': _nas_ok, 'count': len(broken), 'paths': broken[:50]}
+    if _SYMLINK_SCOPE_V2:
+        _bsr_payload['ignored_count'] = len(ignored_known)
+        _bsr_payload['ignored'] = ignored_known[:50]
+    _bsr.write_text(json.dumps(_bsr_payload, ensure_ascii=False, indent=1), encoding='utf-8')
 except Exception:
     pass
 if self_ref:

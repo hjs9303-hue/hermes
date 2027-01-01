@@ -1,0 +1,17 @@
+
+
+<!-- 261227-167 슬롯3: 공용 UI 부품 5종(ui_kit_5.css) 연결 -->
+<link rel="stylesheet" href="/static/shared/ui_kit_5/ui_kit_5.css?v=ff86aa62">
+
+<!-- ===== SS6 staging overlay (2026-12-30) — 얇은 CSS 겹옷 + 최소 셀렉터 매핑 =====
+     · 롤백: ?theme=legacy → CSS disabled + ss6_map.js 무동작 (라이브 원본 100%). ===== -->
+<!-- ===== PRIMO V4 (2026-12-30) — 단일 페인트 공장 × 공용 V4 인앱 설정 시트 =====
+     · 색 정본: presets_ssot.json → primo_v4_sheet.js 가 html 에 --primo-* · data-theme/radius/font/density 투영. CSS 색 하드코딩 0.
+     · ?theme=legacy → SS6 · V4 시트 · 정본 모두 비활성 → 라이브 /music-app/ 원본 100% ===== -->
+<link rel="stylesheet" href="/static/shared/musewave_tokens.css" id="mw-v5-tokens">
+<link rel="stylesheet" href="/static/shared/primo-v4/MuseWave_SS6_overlay.css" id="ss6-css">
+<link rel="stylesheet" href="/static/shared/primo-v4/ss6_map.css?v=80e12ac0" id="ss6-map-css">
+<link rel="stylesheet" href="/static/shared/primo-v4/unified_theme.css" id="primo-unified-css">
+<link rel="stylesheet" href="/static/shared/primo-v4/primo_v4_unify.css?v=91c071b5" id="primo-unify-css">
+<link rel="stylesheet" href="/static/shared/primo-v4/primo_v4_sheet.css" id="primo-v4-css">
+<link rel="stylesheet" href="/static/shared/musewave_v5_bridge.css" id="mw-v5-bridge">

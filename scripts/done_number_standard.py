@@ -11,10 +11,13 @@
   python3 done_number_standard.py check <티켓.md>     # 한 건 판정
   python3 done_number_standard.py audit [일수]        # 완료 폴더 포함률 집계
   python3 done_number_standard.py meta4 <티켓.md>     # 4칸 관문 단독 판정
+  python3 done_number_standard.py precheck <티켓.md>  # 보고 전 4칸+3단계 자동 점검
   python3 done_number_standard.py selftest            # 모의 반례 8건 자가점검
 
 환경 변수:
-  META4_GATE_V1=0  (기본 끄기; =1 시 check()에서도 4칸 미달이면 강제 차단)
+  META4_GATE_V1=0  (기본 끄기: 기존 숫자 표준만 강제, 4칸은 자연·관찰 기록만 유지;
+                    =1 시 check() 및 pre_report_check()에서 4칸 미달이면 실제 강제 차단,
+                    =0 설정으로 즉시 1초 롤백)
 """
 import glob
 import os
@@ -114,10 +117,57 @@ def judge(text):
     }
 
 
+COMPLIANCE_TIERS = ("강제", "자연", "자율")
+
+
+def judge_compliance_3tier(text, meta4_on=None):
+    """3단계 준수(강제·자연·자율) 판정 규칙을 명시적으로 분리한다.
+    - 강제: 숫자 표준(단위숫자 또는 전후비교) + (META4_GATE_V1=1일 때 4칸 관문 통과). 미달 시 차단.
+    - 자연: 4칸 관문 자체 충족 및 네 줄 구조 준수(META4_GATE_V1=0일 때는 관찰·경고만).
+    - 자율: 단위숫자+전후비교 동시 충족 등 권장 품질 지표(차단 영향 0).
+    """
+    m4_active = meta4_enabled() if meta4_on is None else bool(meta4_on)
+    flags = judge(text)
+    num_ok = flags["단위숫자"] or flags["전후비교"]
+    m4_ok = bool(flags.get("4칸", False))
+    enforced_missing = []
+    if not num_ok:
+        enforced_missing.append("숫자표준(단위숫자|전후비교)")
+    if m4_active and not m4_ok:
+        enforced_missing.extend(flags.get("4칸누락") or ["4칸미달"])
+    natural_missing = []
+    if not m4_ok:
+        natural_missing.extend(flags.get("4칸누락") or ["4칸미달"])
+    if not flags["네줄"]:
+        natural_missing.append("네줄(결과·확인 방법·다시 쓸 것·증거 자리)")
+    autonomous_ok = bool(flags["단위숫자"] and flags["전후비교"])
+    return {
+        "강제": {"통과": len(enforced_missing) == 0, "차단": len(enforced_missing) > 0, "누락": enforced_missing},
+        "자연": {"통과": len(natural_missing) == 0, "차단": False, "누락": natural_missing},
+        "자율": {"통과": autonomous_ok, "차단": False, "권장": [] if autonomous_ok else ["단위숫자+전후비교 병기"]},
+        "meta4_enabled": m4_active,
+    }
+
+
+def pre_report_check(text, meta4_on=None):
+    """보고 전 자동 점검: 4칸 관문(meta4)과 3단계 준수를 연결한다."""
+    m4_active = meta4_enabled() if meta4_on is None else bool(meta4_on)
+    flags = judge(text)
+    tiers = judge_compliance_3tier(text, meta4_on=m4_active)
+    passed = tiers["강제"]["통과"]
+    return {
+        "passed": passed,
+        "blocked": not passed,
+        "meta4_enabled": m4_active,
+        "flags": flags,
+        "3단계준수": tiers,
+    }
+
+
 def ok(flags):
     num_ok = flags["단위숫자"] or flags["전후비교"]
     if meta4_enabled():
-        return num_ok and flags.get("4칸", True)
+        return num_ok and bool(flags.get("4칸", False))
     return num_ok
 
 
@@ -242,6 +292,15 @@ if __name__ == "__main__":
         for path in sys.argv[2:]:
             m4, good = check_meta4(path)
             print(("통과 " if good else "차단 ") + os.path.basename(path), m4)
+    elif cmd == "precheck":
+        any_blocked = False
+        for path in sys.argv[2:]:
+            body = open(path, encoding="utf-8", errors="ignore").read()
+            res = pre_report_check(worker_record(body))
+            if res["blocked"]:
+                any_blocked = True
+            print(("통과 " if res["passed"] else "차단 ") + os.path.basename(path), res["3단계준수"])
+        sys.exit(1 if any_blocked else 0)
     elif cmd == "selftest":
         passed, total = selftest_meta4()
         sys.exit(0 if passed == total else 1)

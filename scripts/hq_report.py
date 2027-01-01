@@ -133,9 +133,55 @@ def _dup_candidate_pairs():
     return n
 
 
-def main_debt():
+def _kst_today():
+    return datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date()
+
+
+def _debt_status():
+    if not os.path.exists(HIST):
+        print(json.dumps({'state': 'NOT_FOUND', 'last_date': None, 'days_stale': None, 'rows': 0}, ensure_ascii=False))
+        return
+    valid_rows = []
+    try:
+        with open(HIST, encoding='utf-8') as f:
+            for raw in f:
+                s = raw.strip()
+                if not s:
+                    continue
+                obj = json.loads(s)
+                if not isinstance(obj, dict):
+                    raise ValueError('non-dict debt row')
+                valid_rows.append(obj)
+    except Exception:
+        print(json.dumps({'state': 'ERROR', 'last_date': None, 'days_stale': None, 'rows': len(valid_rows)}, ensure_ascii=False))
+        return
+    if not valid_rows:
+        print(json.dumps({'state': 'ERROR', 'last_date': None, 'days_stale': None, 'rows': 0}, ensure_ascii=False))
+        return
+    last_date = valid_rows[-1].get('날짜')
+    try:
+        last_dt = datetime.date.fromisoformat(str(last_date))
+    except Exception:
+        print(json.dumps({'state': 'ERROR', 'last_date': None, 'days_stale': None, 'rows': len(valid_rows)}, ensure_ascii=False))
+        return
+    days_stale = (_kst_today() - last_dt).days
+    if days_stale < 0:
+        state = 'ERROR'
+    elif days_stale == 0:
+        state = 'FOUND'
+    else:
+        state = 'STALE'
+    print(json.dumps({'state': state, 'last_date': last_dt.isoformat(), 'days_stale': days_stale, 'rows': len(valid_rows)}, ensure_ascii=False))
+
+
+def main_debt(status=False, force=False):
+    if status and os.environ.get('DEBT_STATUS_V1', '1') != '0':
+        _debt_status()
+        return
+    guard_on = os.environ.get('DEBT_WRITE_GUARD_V1', '0') != '0'
+    today_iso = _kst_today().isoformat() if guard_on else datetime.date.today().isoformat()
     m = {
-        '날짜': datetime.date.today().isoformat(),
+        '날짜': today_iso,
         '도구_스크립트': len(glob.glob(os.path.join(SCRIPTS, '*.py'))),
         'hq_도구': len(glob.glob(os.path.join(SCRIPTS, 'hq_*.py'))),
         '공유문서': count(SHARE),
@@ -156,13 +202,41 @@ def main_debt():
 
     os.makedirs(os.path.dirname(HIST), exist_ok=True)
     prev = {}
+    same_date_exists = False
     if os.path.exists(HIST):
-        try:
-            lines = [json.loads(l) for l in open(HIST, encoding='utf-8') if l.strip()]
-            if lines:
-                prev = lines[-1]
-        except Exception as _io_exc:
-            print(f"[io_warn] {_io_exc}", file=sys.stderr)
+        if guard_on:
+            bad_count = 0
+            last_bad = None
+            try:
+                with open(HIST, encoding='utf-8') as f:
+                    for raw in f:
+                        s = raw.strip()
+                        if not s:
+                            continue
+                        try:
+                            obj = json.loads(s)
+                            if not isinstance(obj, dict):
+                                raise ValueError('non-dict debt row')
+                            prev = obj
+                            if obj.get('날짜') == m['날짜']:
+                                same_date_exists = True
+                        except Exception as _row_exc:
+                            bad_count += 1
+                            last_bad = _row_exc
+            except Exception as _io_exc:
+                print(f"[io_warn] {_io_exc}", file=sys.stderr)
+            if bad_count > 0:
+                print(f"[io_warn] debt.jsonl broken_lines={bad_count} last={last_bad}", file=sys.stderr)
+        else:
+            try:
+                lines = [json.loads(l) for l in open(HIST, encoding='utf-8') if l.strip()]
+                if lines:
+                    prev = lines[-1]
+            except Exception as _io_exc:
+                print(f"[io_warn] {_io_exc}", file=sys.stderr)
+    if guard_on and same_date_exists and not force:
+        print(json.dumps({'ok': True, 'skipped': 'same_date', '날짜': m['날짜']}, ensure_ascii=False))
+        return
     with open(HIST, 'a', encoding='utf-8') as f:
         f.write(json.dumps(m, ensure_ascii=False) + '\n')
 
@@ -268,9 +342,16 @@ def main_merge():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('cmd', choices=['tips', 'debt', 'merge'])
+    if os.environ.get('DEBT_STATUS_V1', '1') != '0':
+        ap.add_argument('--status', action='store_true')
+    if os.environ.get('DEBT_WRITE_GUARD_V1', '0') != '0':
+        ap.add_argument('--force', action='store_true')
     a = ap.parse_args()
     sys.argv = ['hq_report']
-    {'tips': main_tips, 'debt': main_debt, 'merge': main_merge}[a.cmd]()
+    if a.cmd == 'debt':
+        main_debt(status=getattr(a, 'status', False), force=getattr(a, 'force', False))
+        return
+    {'tips': main_tips, 'merge': main_merge}[a.cmd]()
 
 
 if __name__ == '__main__':

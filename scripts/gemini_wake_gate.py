@@ -22,6 +22,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -64,6 +65,21 @@ ACCOUNTS = {
 }
 # 261226: 실행팀 Codex Auto 3슬롯 — 슬롯마다 guard·상태파일·owner 가 따로다.
 CODEX_AUTO_WORKERS = ("codex_auto", "codex_auto_2", "codex_auto_3")
+# 270101 할당량 원장 갱신: 이 게이트가 5분마다 돌므로 오래된 Gemini 실측만 router_core 로 갱신한다(0토큰).
+ROUTER_CORE = Path("/home/fred9303/.hermes/scripts/router_core.py")
+
+
+def quota_ledger_refresh_if_stale(max_age_sec: int = 600) -> None:
+    """Gemini 계정 한도 원장(state/receipts/quota_ledger_latest.json)을 agy usage(0토큰)로 갱신.
+    max_age_sec 보다 실측이 오래됐을 때만 실제 조회하고, 어떤 실패도 게이트를 막지 않는다(fail-open)."""
+    try:
+        if not ROUTER_CORE.is_file():
+            return
+        subprocess.run([sys.executable, str(ROUTER_CORE), "--quota", "--refresh",
+                        "--if-stale", str(int(max_age_sec)), "--quiet"],
+                       capture_output=True, text=True, timeout=25)
+    except Exception:
+        pass
 
 
 def now_dt() -> datetime:
@@ -435,6 +451,7 @@ def main() -> int:
     ap.add_argument("--report", action="store_true", help="제미니별 남은 양 표만 찍고 끝냄")
     args = ap.parse_args()
     who = args.who
+    quota_ledger_refresh_if_stale()
 
     if who in CODEX_AUTO_WORKERS:
         if _codex_auto_has_work(who):

@@ -243,6 +243,32 @@ source: "구조 업데이트 기록 자동 집계"
 - {today.isoformat(timespec='seconds')} 구조기록 집계: 병목 개선 일감 생성
 """
     fname = f"auto_{tid}_구조기록_{label}_병목_개선.md".replace(" ", "_").replace("/", "_")
+    if not dry and lane == "대기":
+        # 270101 공동작업인식 A(QB_UNIFY 편입): 대기/ 직접 쓰기 대신 qb_add 공통 접수
+        # 함수(intake_ticket→cmd_add_impl)를 탄다. 중복·상한·없는 파일 거름망·queue.db
+        # 거울이 한 경로로 적용돼 다른 담당자가 같은 일감을 공동으로 인식한다.
+        # 제안함(사람 승인 lane)은 접수 함수가 대기 전용이라 기존 직접 쓰기를 유지한다.
+        # 롤백: structure_patchnote.py.bak_270101_collabA 복구(새 스위치 없음).
+        content = body.split("---\n", 2)[-1].lstrip("\n") if body.startswith("---\n") else body
+        try:
+            if "/home/fred9303/.hermes/scripts" not in sys.path:
+                sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+            from qb_modules.qb_add import intake_ticket
+            rc, got_tid, path, out = intake_ticket(
+                root=str(Q), title=title, content=content,
+                source="구조 업데이트 기록 자동 집계", priority=2, id=tid, size="작음",
+                why=f"구조기록 병목({label}) 감점 {entry['bottleneck']['deduct']}점 자동 집계",
+                dod="병목 개선 조치와 확인 방법(다음 날 구조기록 감점 감소)을 티켓에 기록",
+                allow_machine_id=True, no_event=True)
+        except Exception as exc:
+            rc, got_tid, path, out = 12, "", "", f"{type(exc).__name__}: {exc}"
+        if rc != 0 or not path:
+            tail = (out or "").strip().splitlines()[-1][:160] if (out or "").strip() else ""
+            return {"created": False, "lane": lane, "id": got_tid or tid, "title": title,
+                    "file": fname, "note": f"공통 접수 미생성 rc={rc} {tail}"}
+        return {"created": True, "lane": lane, "id": got_tid or tid, "title": title,
+                "file": pathlib.Path(path).name,
+                "note": "바로 고칠 수 있는 병목이라 공통 접수로 대기에 보냈습니다."}
     if not dry:
         (Q / lane / fname).write_text(body, encoding="utf-8")
     return {"created": True, "lane": lane, "id": tid, "title": title, "file": fname,

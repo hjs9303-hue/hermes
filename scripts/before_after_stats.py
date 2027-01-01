@@ -121,8 +121,8 @@ def load_mem():
         avail = info.get("MemAvailable")
         if total and avail:
             mem_used_pct = round((total - avail) * 100.0 / total, 1)
-    except Exception:
-        pass
+    except Exception as _e:
+        print(f"[silent-io] before_after_stats meminfo read failed: {_e}", file=sys.stderr)
     return {"load1": load1, "load5": load5, "load15": load15, "mem_used_pct": mem_used_pct}
 
 

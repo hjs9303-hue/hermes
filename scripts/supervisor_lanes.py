@@ -13,6 +13,33 @@ except Exception:
 Q="/home/fred9303/.hermes/local_queue/백로그_큐"
 APPS={"뮤직":["뮤직","MuseWave","music"],"교번":["교번","shift"],"공부":["공부","study"],"투자":["투자","무한","VR"],"대시보드":["대시보드","협업관제","collab"]}
 
+# 270101 WIRE-QUOTA-ASSIGN: 배정 직전 router_core 한도 원장(quota_ledger_latest.json)의 5h/7d ≥95% 계정(워커 이름)을
+#   quota_pick_account() 후보로 읽어 빈 담당자·확정 배정에서 뺀다. 원장 없음·오류면 빈 집합(fail-open → 기존 동작 그대로).
+_SUP_QUOTA_EXH = None
+
+def _sup_quota_exhausted():
+    global _SUP_QUOTA_EXH
+    if _SUP_QUOTA_EXH is not None:
+        return _SUP_QUOTA_EXH
+    _SUP_QUOTA_EXH = set()
+    try:
+        import router_core as _rc
+        for _prov in ("codex", "gemini"):
+            _r = _rc.quota_pick_account(_prov)
+            for _c in (_r.get("candidates") or []):
+                if _c.get("exhausted") is True and _c.get("account"):
+                    _SUP_QUOTA_EXH.add(str(_c.get("account")))
+                    # 270101 WIRE-QUOTA-ALIAS: 후보 account 는 원장 계정명(gemini_pro·gemini_2) —
+                    #   워커명(gemini_auto·gemini_auto_2) 별칭도 같은 집합에 넣어 이름 불일치를 닫는다.
+                    try:
+                        for _w in _rc.quota_worker_aliases(_c.get("account")):
+                            _SUP_QUOTA_EXH.add(str(_w))
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    return _SUP_QUOTA_EXH
+
 def _r005_fix_text(txt, tid="", title="", assume_nonwrite=True):
     """261231 R005_DIRECT_UNIFY_V1(기본 ON · =0 롤백): 승격 티켓도 공용 R005 보완(qb_add)을 거친다."""
     try:
@@ -467,6 +494,8 @@ for sf in glob.glob(os.path.expanduser("~/.hermes/worker_status/*.json")):
     if w in holders or w.startswith("hermes") or w.startswith("_"): continue
     # 2026-12-17: 선작업 전용 레인은 본티켓 담당자가 아니다. 상태 파일이 idle이어도 배정 제외.
     if w in ("nvidia_team","openrouter_team"): continue
+    # 270101 WIRE-QUOTA-ASSIGN: 한도 원장 ≥95% 계정(워커 이름)은 빈 담당자에서 제외
+    if w in _sup_quota_exhausted(): continue
     # 제미나이 자동 워커는 쿼터 소진 기록이 미래면 배정 제외(게이트와 워커 판정 일치).
     if w.startswith("gemini_auto"):
         try:
@@ -702,6 +731,9 @@ _active_now=_active_file_targets()
 for x in plan:
     w=x.get("worker")
     if not w or w.startswith("미정"): continue
+    if w in _sup_quota_exhausted():
+        out.setdefault("skip_quota_confirmed", []).append(x["ticket"][:60])
+        continue  # 270101 WIRE-QUOTA-ASSIGN: 원장 ≥95% 계정은 확정 배정 직전에 회피
     src=os.path.join(Q,"대기",x["ticket"])
     dstdir=os.path.join(Q,"진행중",w)
     dstf=os.path.join(dstdir,x["ticket"])

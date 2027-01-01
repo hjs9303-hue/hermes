@@ -427,7 +427,7 @@ def _candidate_entries(d=None):
     return out
 
 
-def scan_active_skills():
+def scan_active_skills(*, exclude_stubs=None):
     """스킬 루트 바로 아래 SKILL.md 후보 스캔. SKILL_ROUTER_SKIP_STUBS_V1=1 이면 포인터 껍데기 제외(49 -> 21)."""
     rows = []
     try:
@@ -437,7 +437,9 @@ def scan_active_skills():
                 rows.append((name, p))
     except OSError:
         return {'total': 0, 'active': 0, 'skipped_stubs': 0, 'active_names': [], 'skipped': []}
-    if not _skip_stubs_on():
+    if exclude_stubs is None:
+        exclude_stubs = _skip_stubs_on()
+    if not exclude_stubs:
         return {'total': len(rows), 'active': len(rows), 'skipped_stubs': 0,
                 'active_names': [n for n, _ in rows], 'skipped': []}
     active, skipped = [], []
@@ -1263,6 +1265,27 @@ def stats():
     return 0
 
 
+def _warn_unrouted_skills(d):
+    active = scan_active_skills(exclude_stubs=True)['active_names']
+    routed_paths, routed_names = set(), set()
+    wire_pillars = {pillar for keys, pillar in WIRE4_EXTRA if keys} if SKILL_WIRE4_V1 else set()
+    for entry in _candidate_entries(d):
+        keywords = entry.get('keywords') or []
+        if (any(isinstance(key, str) and key.strip() for key in keywords)
+                or entry.get('pillar') in wire_pillars
+                or _entry_bonus(entry.get('name'), 'A vs B')):
+            routed_paths.add(os.path.realpath(entry['abs']))
+            routed_names.add(entry.get('name'))
+    missing = [
+        name for name in active
+        if name not in routed_names
+        and os.path.realpath(os.path.join(SKILLS_ROOT, name, 'SKILL.md')) not in routed_paths
+    ]
+    if missing:
+        print('  WARN 스킬 라우팅 키워드 없음 %d/%d개: %s'
+              % (len(missing), len(active), ', '.join(missing)))
+
+
 def selftest():
     """상한 3 강제·경로 형식·보관 제외·--match 정본 경로를 스스로 시험한다. 실패가 있으면 rc 1."""
     cases = [
@@ -1346,6 +1369,8 @@ def selftest():
           % (total, len(fails), len(cases), len(bad_rels), sample, MAX_SKILLS))
     for f in fails:
         print('  FAIL ' + f)
+    if d and os.environ.get('SKILL_ROUTER_COV_CHECK_V1', '1') != '0':
+        _warn_unrouted_skills(d)
     return 1 if fails else 0
 
 

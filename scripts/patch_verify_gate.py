@@ -49,6 +49,16 @@ def _resolve_target_paths(raw: str) -> list[Path]:
             continue
         p = Path(s)
         if p.is_absolute():
+            if (not p.exists()
+                    and os.environ.get("PATCH_VERIFY_MISS_FIX_V1", "1").strip() != "0"):
+                try:
+                    p.relative_to(HERMES)
+                except ValueError:
+                    pass
+                else:
+                    hit = _find_target_by_name(p.name)
+                    if hit is not None:
+                        p = hit
             out.append(p)
             continue
         for base in (HERMES, HERMES / "scripts", DASH):
@@ -252,12 +262,15 @@ def _open_recovery_ids() -> set[str]:
             continue
         for p in d.rglob("*.md"):
             if "누락복구" in p.name:
-                m = re.search(r"26\d{4}-\d+", p.name)
+                _fix = os.environ.get("PATCH_VERIFY_MISS_FIX_V1", "1").strip() != "0"
+                m = re.search(r"auto_miss_(.+)_누락복구" if _fix else r"26\d{4}-\d+", p.name)
                 if m:
-                    ids.add(m.group(0))
+                    ids.add(m.group(1) if _fix else m.group(0))
                 try:
                     t = p.read_text(encoding="utf-8", errors="ignore")[:500]
-                    for m2 in re.findall(r"원본티켓:\s*(26\d{4}-\d+)", t):
+                    for m2 in re.findall(
+                            r"원본티켓:\s*([0-9A-Za-z][0-9A-Za-z_-]*)" if _fix
+                            else r"원본티켓:\s*(26\d{4}-\d+)", t):
                         ids.add(m2)
                 except OSError:
                     pass
@@ -268,7 +281,10 @@ def audit_recent_done(apply: bool = False, hours: int = 24) -> dict:
     """사후 0원 누락 탐지기 (zero_routines.py r29 호출용)."""
     done_dir = QUEUE_ROOT / "완료"
     if not done_dir.is_dir():
-        return {"name": "r29_patch_verify_audit", "field": "자동화·검문", "ok": True,
+        _fix = os.environ.get("PATCH_VERIFY_MISS_FIX_V1", "1").strip() != "0"
+        return {"name": "r29_patch_verify_audit", "field": "자동화·검문",
+                "ok": not _fix, "status": "NOT_SEEN" if _fix else "OK",
+                "hits": 0, "scanned": 0,
                 "summary": "완료 폴더 없음", "detail": []}
 
     cutoff = time.time() - hours * 3600
@@ -310,10 +326,14 @@ def audit_recent_done(apply: bool = False, hours: int = 24) -> dict:
         m_cr = re.search(r"^created_at:\s*[\x22\x27]?([^\x22\x27\n]+)", head, re.M)
         created_ts = _parse_ts(m_cr.group(1)) if m_cr else None
         if m_tf and created_ts:
+            _declared = m_tf.group(1).strip().strip('"').strip("'")
             for tp in _resolve_target_paths(m_tf.group(1)):
                 if tp.exists():
+                    _moved = (Path(_declared).is_absolute()
+                              and str(tp) != _declared
+                              and os.environ.get("PATCH_VERIFY_MISS_FIX_V1", "1").strip() != "0")
                     try:
-                        if tp.stat().st_mtime < created_ts - 5:
+                        if not _moved and tp.stat().st_mtime < created_ts - 5:
                             misses.append(f"target_file 미갱신({tp.name} mtime < created_at)")
                     except OSError:
                         pass
@@ -364,10 +384,14 @@ def audit_recent_done(apply: bool = False, hours: int = 24) -> dict:
             except Exception:
                 pass
 
+    _fix = os.environ.get("PATCH_VERIFY_MISS_FIX_V1", "1").strip() != "0"
     return {
         "name": "r29_patch_verify_audit",
         "field": "자동화·검문",
-        "ok": True,
+        "ok": (not findings) if _fix else True,
+        "status": ("HITS" if findings else "OK") if _fix else "OK",
+        "hits": len(findings),
+        "scanned": scanned,
         "summary": f"최근24h 완료 {scanned}건 점검 · 누락의심 {len(findings)}건 · 복구발행 {created}건",
         "detail": [f"{tid}: {', '.join(ms)}" for tid, _, ms in findings[:5]],
     }
@@ -395,7 +419,21 @@ def _selftest() -> int:
         ok3, r3 = check_before_done(bad_file, {"target_file": "scripts/__missing_903_file__.py", "title": "파일없음"})
         assert not ok3 and any("미존재" in x for x in r3), (ok3, r3)
 
-    print("SELFTEST_903_OK: 3/3 (정상/막힘/미존재)")
+        # 4. 이동된 절대경로: 선언 위치엔 없지만 이름으로 찾으면 통과
+        moved_p = tdir / "moved.md"
+        moved_p.write_text("## 2. 대상\n", encoding="utf-8")
+        ok4, r4 = check_before_done(moved_p, {
+            "target_file": str(HERMES / "scripts" / "zr_modules" / "zero_routines.py"),
+            "title": "이동파일"})
+        assert ok4, r4
+
+        # 5. 진짜 없는 절대경로는 여전히 막힘
+        ok5, r5 = check_before_done(moved_p, {
+            "target_file": str(HERMES / "scripts" / "__missing_903_abs__.py"),
+            "title": "없는파일"})
+        assert not ok5 and any("미존재" in x for x in r5), (ok5, r5)
+
+    print("SELFTEST_903_OK: 5/5 (정상/막힘/미존재/이동절대경로/없는절대경로)")
     return 0
 
 
@@ -403,4 +441,7 @@ if __name__ == "__main__":
     import sys
     if "--selftest" in sys.argv:
         raise SystemExit(_selftest())
-    print(json.dumps(audit_recent_done(apply="--apply" in sys.argv), ensure_ascii=False, indent=2))
+    _r = audit_recent_done(apply="--apply" in sys.argv)
+    print(json.dumps(_r, ensure_ascii=False, indent=2))
+    if os.environ.get("PATCH_VERIFY_MISS_FIX_V1", "1").strip() != "0":
+        raise SystemExit(2 if _r.get("status") == "NOT_SEEN" else (1 if _r.get("hits") else 0))

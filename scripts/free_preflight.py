@@ -45,6 +45,19 @@ def run_cmd(cmd, timeout=20):
         return f"[ERR] {e}", 1
 
 
+def _z04_preflight_brief(raw_ctx, goal=""):
+    """261231-680 z04: SLOT PACK 8줄 브리프 0토큰 추출. ZERO_PREFLIGHT_BRIEF_V1=0/ENV=0/예외면 None -> 기존 LLM subprocess."""
+    try:
+        _neon = os.path.join(SCRIPTS, "neon_live_c")
+        if _neon not in sys.path:
+            sys.path.insert(0, _neon)
+        from zero_token_replacements.z04_preflight_brief_parser import build_preflight_brief_zero_token
+        out = build_preflight_brief_zero_token(raw_ctx, goal=goal or "")
+        return out.strip() if isinstance(out, str) and out.strip() else None
+    except Exception:
+        return None
+
+
 def _ticket_name_match(tid, fn):
     if not fn.endswith(".md"):
         return False
@@ -1033,6 +1046,9 @@ def _pf_cache_key(args, t_path, t_body):
               "IMPACT_SIM_SUCCESS_V1", "PREFLIGHT_PARTS_SCAN_V1", "PREFLIGHT_PARTS_SCAN_MAX",
               "HIVEMIND_MEMORY_V1", "HIVEMIND_CONTEXT_V1"):
         parts.append("%s=%s" % (k, os.getenv(k, "")))
+    if _node_dedup_on():
+        parts.append("NODE_DEDUP_REUSE_V1=1")
+        parts.append("d10=%s" % (_node_d10_sha20() or "missing"))
     return hashlib.sha256("|".join(parts).encode("utf-8", "ignore")).hexdigest()[:24]
 
 
@@ -1077,9 +1093,14 @@ def _pf_cache_put(key, body):
         items[key] = {"ts": now_ts, "body": body[:60000]}
         if len(items) > _PF_CACHE_MAX_ITEMS:
             items = dict(sorted(items.items(), key=lambda kv: float((kv[1] or {}).get("ts") or 0), reverse=True)[:_PF_CACHE_MAX_ITEMS])
+        payload_out = {"version": 1, "items": items}
+        if isinstance(d.get("node_reuse"), dict):
+            payload_out["node_reuse"] = d["node_reuse"]
+        if isinstance(d.get("node_reuse_stats"), dict):
+            payload_out["node_reuse_stats"] = d["node_reuse_stats"]
         tmp = "%s.tmp.%d" % (path, os.getpid())
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"version": 1, "items": items}, fh, ensure_ascii=False)
+            json.dump(payload_out, fh, ensure_ascii=False)
         os.replace(tmp, path)
     except Exception:
         _ = None  # noqa: BLE001,S110 — 261229-612 best-effort(실패해도 본 흐름과 무관함을 명시)
@@ -1145,7 +1166,108 @@ def _pf_cache_lock_release(fh):
         pass
 
 
-def find_hivemind_context(query_text, ticket="", limit_chars=1200):
+def _node_dedup_on():
+    return os.getenv("NODE_DEDUP_REUSE_V1", "0").strip().lower() in ("1", "true", "on", "yes")
+
+
+def _node_is_blocked(path):
+    p = str(path or "")
+    return p.startswith("/mnt/nas_10tb/인우") or "/인우" in p
+
+
+def _node_sha20(path):
+    import hashlib
+    if not path or _node_is_blocked(path) or not os.path.isfile(path):
+        return None
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for ch in iter(lambda: fh.read(65536), b""):
+                h.update(ch)
+        return h.hexdigest()[:20]
+    except Exception:
+        return None
+
+
+def _node_d10_sha20():
+    sp = os.getenv("HERMES_D10_SWITCHES") or os.path.join(HERMES, "config", "d10_switches.env")
+    return _node_sha20(sp)
+
+
+def _node_build_fingerprint(query_text, ticket, paths=None):
+    """파일 지문 + d10_switches.env + hive_deps 역의존 지문을 조합(판단 불가는 ok=False)."""
+    import hashlib
+    env_sha = _node_d10_sha20()
+    if not env_sha:
+        return None, "unknown_evidence:d10_switches_missing"
+    file_shas = {}
+    for p in (paths or []):
+        ep = os.path.expanduser(str(p or ""))
+        if not ep or _node_is_blocked(ep):
+            return None, "unknown_evidence:blocked_path"
+        sh = _node_sha20(ep)
+        if not sh:
+            return None, "unknown_evidence:file_missing:%s" % os.path.basename(ep)
+        file_shas[os.path.basename(ep)] = sh
+    dep_shas = {}
+    try:
+        if SCRIPTS not in sys.path:
+            sys.path.insert(0, SCRIPTS)
+        from zr_modules import zr_core_ssot_a as _ssot_a
+        kg_db = os.getenv("HERMES_KG_DB") or os.path.join(HERMES, "data", "kg.db")
+        if paths and hasattr(_ssot_a, "hive_brief_reverse_deps"):
+            for p in paths:
+                for dp in (_ssot_a.hive_brief_reverse_deps(os.path.basename(str(p)), kg_db=kg_db) or []):
+                    if _node_is_blocked(dp):
+                        continue
+                    cand = dp if os.path.isabs(dp) else os.path.join(SCRIPTS, dp)
+                    dsh = _node_sha20(cand) or _node_sha20(os.path.join(HERMES, dp))
+                    if dsh:
+                        dep_shas[dp] = dsh
+    except Exception:
+        pass
+    base_key = hashlib.sha256(("%s|%s" % (str(ticket or "").strip(), str(query_text or "").strip())).encode("utf-8", "ignore")).hexdigest()[:20]
+    fp_blob = json.dumps({"env": env_sha, "files": file_shas, "deps": dep_shas}, sort_keys=True, ensure_ascii=False)
+    fp_sha = hashlib.sha256(fp_blob.encode("utf-8")).hexdigest()[:20]
+    return {"base_key": base_key, "fp_sha": fp_sha, "env": env_sha, "files": file_shas, "deps": dep_shas}, "ok"
+
+
+def _node_cache_load():
+    try:
+        with open(_pf_cache_path(), encoding="utf-8") as fh:
+            d = json.load(fh)
+        if isinstance(d, dict):
+            return d
+    except Exception:
+        pass
+    return {"version": 1, "items": {}}
+
+
+def _node_cache_save(d):
+    path = _pf_cache_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = "%s.tmp.%d.%d" % (path, os.getpid(), int(time.time() * 1000000) % 1000000)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(d, fh, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def _clamp_ctx(text, line, limit_chars):
+    lim = int(limit_chars or 1200)
+    if not line:
+        return (text[:lim - 1].rstrip() + "…") if len(text) > lim else text
+    base = (text or "").strip()
+    joined = ("%s\n%s" % (base, line)) if base else line
+    if len(joined) <= lim:
+        return joined
+    keep = max(0, lim - len(line) - 2)
+    return ("%s…\n%s" % (base[:keep].rstrip(), line))[:lim]
+
+
+def find_hivemind_context(query_text, ticket="", limit_chars=1200, paths=None):
     """261230 HIVEMIND_MEMORY_V1: 3종 기억(일화·의미·절차) 짧은 문맥 — 자동 문맥 제공.
     전체 대화록 대신 관련 결정·실패 사례·검증된 해결법·관련 대화만 짧게. 롤백 HIVEMIND_CONTEXT_V1=0."""
     if os.getenv("HIVEMIND_CONTEXT_V1", "1").strip().lower() in ("0", "false", "off", "no"):
@@ -1154,9 +1276,388 @@ def find_hivemind_context(query_text, ticket="", limit_chars=1200):
         if SCRIPTS not in sys.path:
             sys.path.insert(0, SCRIPTS)
         from zr_modules import hivemind_memory_v1 as _hm
-        return _hm.context_block(query_text, ticket=ticket, limit_chars=limit_chars) or ""
+        if not _node_dedup_on():
+            return _hm.context_block(query_text, ticket=ticket, limit_chars=limit_chars) or ""
+
+        fp, fp_reason = _node_build_fingerprint(query_text, ticket, paths=paths)
+        if fp is None:
+            raw = _hm.context_block(query_text, ticket=ticket, limit_chars=limit_chars) or ""
+            return _clamp_ctx(raw, "[노드 재사용] reuse=0 saved_ms=0 reason=%s" % fp_reason, limit_chars)
+
+        lock_fh = _pf_cache_lock_acquire("nd_" + fp["base_key"], wait_s=10.0)
+        try:
+            d = _node_cache_load()
+            nr = d.setdefault("node_reuse", {})
+            st = d.setdefault("node_reuse_stats", {"hits": 0, "misses": 0, "saved_ms": 0})
+            prev = nr.get(fp["base_key"])
+            if isinstance(prev, dict) and prev.get("fp_sha") == fp["fp_sha"] and isinstance(prev.get("text"), str):
+                saved_ms = max(1, int(prev.get("cost_ms") or 20))
+                st["hits"] = int(st.get("hits") or 0) + 1
+                st["saved_ms"] = int(st.get("saved_ms") or 0) + saved_ms
+                st["last_hit_ts"] = time.time()
+                _node_cache_save(d)
+                try:
+                    _hm._stat(None, "node_reuse_hit", 1)
+                    _hm._stat(None, "node_reuse_saved_ms", saved_ms)
+                except Exception:
+                    pass
+                return _clamp_ctx(prev["text"], "[노드 재사용] reuse=1 saved_ms=%d reason=unchanged" % saved_ms, limit_chars)
+
+            miss_reason = "first_seen"
+            if isinstance(prev, dict):
+                if prev.get("env") != fp["env"]:
+                    miss_reason = "env_changed:d10_switches.env"
+                elif prev.get("files") != fp["files"]:
+                    miss_reason = "file_changed"
+                elif prev.get("deps") != fp["deps"]:
+                    miss_reason = "dep_changed"
+            t0 = time.time()
+            raw = _hm.context_block(query_text, ticket=ticket, limit_chars=limit_chars) or ""
+            cost_ms = max(1, int((time.time() - t0) * 1000))
+            nr[fp["base_key"]] = {
+                "fp_sha": fp["fp_sha"], "env": fp["env"], "files": fp["files"], "deps": fp["deps"],
+                "text": raw[:int(limit_chars or 1200)], "cost_ms": cost_ms, "ts": time.time(),
+            }
+            if len(nr) > _PF_CACHE_MAX_ITEMS:
+                nr_sorted = sorted(nr.items(), key=lambda kv: float((kv[1] or {}).get("ts") or 0), reverse=True)[:_PF_CACHE_MAX_ITEMS]
+                d["node_reuse"] = dict(nr_sorted)
+            st["misses"] = int(st.get("misses") or 0) + 1
+            _node_cache_save(d)
+            return _clamp_ctx(raw, "[노드 재사용] reuse=0 saved_ms=0 reason=%s" % miss_reason, limit_chars)
+        finally:
+            _pf_cache_lock_release(lock_fh)
     except Exception:
         return ""
+
+
+# ── 270101-ADV2-DECISION-CACHE: 증거 기반 판단 재사용 엔진 (kg.db hive_lessons·hive_deps 확장) ──
+def _decision_kg_db_path(kg_db=None):
+    if kg_db:
+        return os.path.expanduser(str(kg_db))
+    env_p = (os.getenv("HERMES_KG_DB") or "").strip()
+    if env_p:
+        return os.path.expanduser(env_p)
+    cand = os.path.join(HERMES, "data", "kg.db")
+    if os.path.isfile(cand):
+        return cand
+    real_cand = "/home/fred9303/.hermes/data/kg.db"
+    if os.path.isfile(real_cand):
+        return real_cand
+    return cand
+
+
+def _decision_ensure_schema(con):
+    cols = {r[1] for r in con.execute("PRAGMA table_info(hive_lessons)")}
+    if not cols:
+        return False
+    add_cols = (
+        ("decision_id", "TEXT DEFAULT ''"),
+        ("apply_condition", "TEXT DEFAULT ''"),
+        ("evidence_fp", "TEXT DEFAULT ''"),
+        ("disproof_condition", "TEXT DEFAULT ''"),
+        ("dep_nodes", "TEXT DEFAULT '[]'"),
+        ("reuse_count", "INTEGER DEFAULT 0"),
+        ("saved_cost", "INTEGER DEFAULT 0"),
+    )
+    for col, ctype in add_cols:
+        if col not in cols:
+            con.execute(f"ALTER TABLE hive_lessons ADD COLUMN {col} {ctype}")
+    return True
+
+
+def _decision_now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%S+09:00", time.localtime())
+
+
+def build_decision_fingerprint(query_text, ticket="", paths=None, kg_db=None, switches_path=None):
+    """코드(대상 파일) + 설정(d10_switches.env) + 데이터/의존 노드(kg.db hive_deps·hive_lessons) 근거 지문 생성."""
+    import hashlib
+    import sqlite3
+
+    db_path = _decision_kg_db_path(kg_db)
+    if switches_path:
+        sp = os.path.expanduser(str(switches_path))
+        if _node_is_blocked(sp):
+            return None, "unknown_evidence:blocked_switches"
+        env_sha = _node_sha20(sp)
+        if not env_sha:
+            return None, "unknown_evidence:d10_switches_missing"
+    else:
+        env_exp = (os.getenv("HERMES_D10_SWITCHES") or "").strip()
+        if env_exp:
+            sp = os.path.expanduser(env_exp)
+            if _node_is_blocked(sp):
+                return None, "unknown_evidence:blocked_switches"
+            env_sha = _node_sha20(sp)
+            if not env_sha:
+                return None, "unknown_evidence:d10_switches_missing"
+        else:
+            sp = os.path.join(HERMES, "config", "d10_switches.env")
+            if not os.path.isfile(sp):
+                sp = "/home/fred9303/.hermes/config/d10_switches.env"
+            env_sha = _node_sha20(sp) or "missing"
+
+    file_shas = {}
+    norm_paths = []
+    for p in (paths or []):
+        ep = os.path.expanduser(str(p or ""))
+        if not ep or _node_is_blocked(ep):
+            return None, "unknown_evidence:blocked_path"
+        sh = _node_sha20(ep)
+        if not sh:
+            return None, "unknown_evidence:file_missing:%s" % os.path.basename(ep)
+        bn = os.path.basename(ep)
+        file_shas[bn] = sh
+        norm_paths.append(bn)
+    norm_paths = sorted(set(norm_paths))
+
+    dep_shas = {}
+    dep_db_shas = {}
+    data_sig = {"deps_cnt": 0, "lessons_cnt": 0}
+    if os.path.isfile(db_path) and not _node_is_blocked(db_path):
+        try:
+            con = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True, timeout=1.0)
+            try:
+                tbls = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if "hive_deps" in tbls:
+                    data_sig["deps_cnt"] = int(con.execute("SELECT COUNT(*) FROM hive_deps").fetchone()[0] or 0)
+                    for fp_col, sh_col, imp_col in con.execute("SELECT file_path, sha256, imports_json FROM hive_deps"):
+                        fp_s = str(fp_col or "")
+                        imp_s = str(imp_col or "")
+                        if any(bn in fp_s or bn in imp_s for bn in norm_paths):
+                            dep_db_shas[fp_s] = str(sh_col or "")[:20]
+                            if not _node_is_blocked(fp_s):
+                                for base_dir in (SCRIPTS, HERMES, "/home/fred9303/.hermes/scripts", "/home/fred9303/.hermes"):
+                                    cand = fp_s if os.path.isabs(fp_s) else os.path.join(base_dir, fp_s)
+                                    dsh = _node_sha20(cand)
+                                    if dsh:
+                                        dep_shas[fp_s] = dsh
+                                        break
+                if "hive_lessons" in tbls:
+                    row_l = con.execute(
+                        "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM hive_lessons "
+                        "WHERE archived=0 AND COALESCE(scope,'') != 'decision_cache'"
+                    ).fetchone()
+                    if row_l:
+                        data_sig["lessons_cnt"] = int(row_l[0] or 0)
+                        data_sig["lessons_max_id"] = int(row_l[1] or 0)
+            finally:
+                con.close()
+        except Exception:
+            pass
+
+    key_blob = "%s|%s|%s" % (str(ticket or "").strip(), str(query_text or "").strip(), ",".join(norm_paths))
+    fp_key = "dc_" + hashlib.sha256(key_blob.encode("utf-8", "ignore")).hexdigest()[:20]
+    decision_id = "DEC-" + fp_key[3:15].upper()
+    fp_payload = {
+        "code": file_shas,
+        "config": env_sha,
+        "deps": dep_shas,
+        "dep_db": dep_db_shas,
+        "data": data_sig,
+    }
+    evidence_fp = hashlib.sha256(json.dumps(fp_payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:24]
+    dep_nodes = sorted(set(list(dep_shas.keys()) + list(dep_db_shas.keys())))
+    apply_cond = {
+        "ticket": str(ticket or "").strip(),
+        "paths": norm_paths,
+        "query": str(query_text or "").strip()[:120],
+    }
+    return {
+        "fp_key": fp_key,
+        "decision_id": decision_id,
+        "evidence_fp": evidence_fp,
+        "code": file_shas,
+        "config": env_sha,
+        "deps": dep_shas,
+        "dep_nodes": dep_nodes,
+        "norm_paths": norm_paths,
+        "apply_condition": json.dumps(apply_cond, ensure_ascii=False, sort_keys=True),
+        "disproof_condition": "evidence_fp_changed|code_changed|d10_switches_changed|dep_node_changed|kg_data_changed",
+        "symptom": ("[%s] %s" % (str(ticket or "preflight").strip(), str(query_text or "").strip()[:100])).strip(),
+        "kg_db": db_path,
+    }, "ok"
+
+
+def decision_cache_lookup(query_text, ticket="", paths=None, kg_db=None, switches_path=None, step_cost=None):
+    """시간 경과가 아니라 근거 지문(evidence_fp) 일치 여부로 기존 판단 재사용 또는 자동 무효화."""
+    import sqlite3
+
+    fp, reason = build_decision_fingerprint(
+        query_text, ticket=ticket, paths=paths, kg_db=kg_db, switches_path=switches_path
+    )
+    if fp is None:
+        return {"hit": False, "stale_reuse": 0, "invalidated": False, "reason": reason, "fp": None}
+
+    db_path = fp["kg_db"]
+    if not os.path.isfile(db_path) or _node_is_blocked(db_path):
+        return {"hit": False, "stale_reuse": 0, "invalidated": False, "reason": "kg_db_missing", "fp": fp}
+
+    try:
+        con = sqlite3.connect(db_path, timeout=2.0)
+        try:
+            if not _decision_ensure_schema(con):
+                return {"hit": False, "stale_reuse": 0, "invalidated": False, "reason": "hive_lessons_missing", "fp": fp}
+            row = con.execute(
+                "SELECT id, decision_id, apply_condition, evidence_fp, fix, disproof_condition, "
+                "dep_nodes, reuse_count, saved_cost, hits, state, archived "
+                "FROM hive_lessons WHERE fingerprint=? LIMIT 1",
+                (fp["fp_key"],),
+            ).fetchone()
+            if not row:
+                con.commit()
+                return {"hit": False, "stale_reuse": 0, "invalidated": False, "reason": "first_seen", "fp": fp}
+
+            (rid, dec_id, app_cond, ev_fp, fix_txt, disproof, dep_json, r_cnt, s_cost, hits, state, archived) = row
+            if archived == 0 and (state or "active") == "active" and ev_fp == fp["evidence_fp"] and fix_txt:
+                unit_cost = 25
+                try:
+                    ac_obj = json.loads(app_cond or "{}")
+                    if isinstance(ac_obj, dict) and int(ac_obj.get("unit_cost_ms") or 0) > 0:
+                        unit_cost = int(ac_obj["unit_cost_ms"])
+                except Exception:
+                    pass
+                inc_cost = max(1, int(step_cost) if step_cost is not None else unit_cost)
+                new_rc = int(r_cnt or 0) + 1
+                new_sc = int(s_cost or 0) + inc_cost
+                now_s = _decision_now_iso()
+                con.execute(
+                    "UPDATE hive_lessons SET reuse_count=?, saved_cost=?, hits=COALESCE(hits,0)+1, "
+                    "last_verified_at=?, updated_ts=? WHERE id=?",
+                    (new_rc, new_sc, now_s, now_s, rid),
+                )
+                con.commit()
+                try:
+                    deps_list = json.loads(dep_json or "[]")
+                except Exception:
+                    deps_list = []
+                return {
+                    "hit": True,
+                    "stale_reuse": 0,
+                    "invalidated": False,
+                    "reason": "evidence_fp_match",
+                    "decision_id": dec_id or fp["decision_id"],
+                    "evidence_fp": ev_fp,
+                    "fix": fix_txt,
+                    "apply_condition": app_cond,
+                    "disproof_condition": disproof or fp["disproof_condition"],
+                    "dep_nodes": deps_list,
+                    "reuse_count": new_rc,
+                    "saved_cost": new_sc,
+                    "fp": fp,
+                }
+            con.commit()
+            return {
+                "hit": False,
+                "stale_reuse": 0,
+                "invalidated": True,
+                "reason": "evidence_fp_changed",
+                "prev_evidence_fp": ev_fp or "",
+                "fp": fp,
+            }
+        finally:
+            con.close()
+    except Exception as e:
+        return {"hit": False, "stale_reuse": 0, "invalidated": False, "reason": "db_err:%s" % type(e).__name__, "fp": fp}
+
+
+def decision_cache_store(fp, fix_text, cost_ms=1, kg_db=None):
+    """판단 결과를 kg.db hive_lessons에 근거 지문·적용/반증 조건·의존 노드와 함께 저장/갱신."""
+    import sqlite3
+
+    if not isinstance(fp, dict) or not fix_text:
+        return False
+    db_path = _decision_kg_db_path(kg_db or fp.get("kg_db"))
+    if not os.path.isfile(db_path) or _node_is_blocked(db_path):
+        return False
+
+    try:
+        ac_obj = json.loads(fp.get("apply_condition") or "{}")
+    except Exception:
+        ac_obj = {}
+    if isinstance(ac_obj, dict):
+        ac_obj["unit_cost_ms"] = max(1, int(cost_ms or 1))
+    ac_json = json.dumps(ac_obj, ensure_ascii=False, sort_keys=True)
+    dep_json = json.dumps(fp.get("dep_nodes") or [], ensure_ascii=False)
+    tf_json = json.dumps(fp.get("norm_paths") or [], ensure_ascii=False)
+    now_s = _decision_now_iso()
+    ev_fp = str(fp.get("evidence_fp") or "")
+
+    try:
+        con = sqlite3.connect(db_path, timeout=2.0)
+        try:
+            if not _decision_ensure_schema(con):
+                return False
+            row = con.execute("SELECT id FROM hive_lessons WHERE fingerprint=? LIMIT 1", (fp["fp_key"],)).fetchone()
+            if row:
+                con.execute(
+                    "UPDATE hive_lessons SET decision_id=?, apply_condition=?, evidence_fp=?, "
+                    "fix=?, disproof_condition=?, dep_nodes=?, target_files=?, sig_hash=?, "
+                    "state='active', archived=0, confidence=0.9, hits=COALESCE(hits,0)+1, "
+                    "last_verified_at=?, updated_ts=? WHERE id=?",
+                    (
+                        fp["decision_id"], ac_json, ev_fp, str(fix_text)[:60000],
+                        fp["disproof_condition"], dep_json, tf_json, "ev:" + ev_fp,
+                        now_s, now_s, row[0],
+                    ),
+                )
+            else:
+                con.execute(
+                    "INSERT INTO hive_lessons "
+                    "(fingerprint, scope, symptom, fix, target_files, hits, archived, updated_ts, "
+                    "state, confidence, last_verified_at, sig_hash, pinned, "
+                    "decision_id, apply_condition, evidence_fp, disproof_condition, dep_nodes, reuse_count, saved_cost) "
+                    "VALUES (?, 'decision_cache', ?, ?, ?, 1, 0, ?, 'active', 0.9, ?, ?, 0, ?, ?, ?, ?, ?, 0, 0)",
+                    (
+                        fp["fp_key"], fp["symptom"], str(fix_text)[:60000], tf_json, now_s,
+                        now_s, "ev:" + ev_fp,
+                        fp["decision_id"], ac_json, ev_fp, fp["disproof_condition"], dep_json,
+                    ),
+                )
+            con.commit()
+            return True
+        finally:
+            con.close()
+    except Exception:
+        return False
+
+
+# ── 270101 연결선⑤: 재발연결 영수증(state/temporal_recurrence_last.json) → 작업 입구(preflight) 표시 ──
+#   temporal_recurrence_link.py --write-receipt 가 30분마다 갱신한 '과거 완료 티켓 재발 의심' 중
+#   지금 --ticket 의 것만 짧게 보여준다(읽기 전용 · 0토큰 · 새 파일 0). 롤백(1초): RECURRENCE_ENTRY_V1=0
+def _recurrence_entry_on():
+    return os.getenv("RECURRENCE_ENTRY_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _recurrence_entry_lines(ticket):
+    tid = str(ticket or "").strip()
+    if not tid:
+        return []
+    try:
+        p = os.getenv("TEMPORAL_RECURRENCE_PATH") or os.path.join(HERMES, "state", "temporal_recurrence_last.json")
+        with open(p, encoding="utf-8") as fh:
+            rec = json.load(fh)
+        if not isinstance(rec, dict):
+            return []
+        for m in (rec.get("matches") or []):
+            tk = (m or {}).get("ticket") or {}
+            if str(tk.get("id") or "") != tid:
+                continue
+            lines = []
+            for c in ((m.get("past") or [])[:3]):
+                title = " ".join(str(c.get("title") or "").split())
+                if len(title) > 64:
+                    title = title[:63] + "…"
+                toks = list(c.get("strong_matches") or []) + list(c.get("normal_matches") or [])
+                lines.append("- %s %s [완료] %s (score %.1f · 겹침: %s)" % (
+                    c.get("no") or "-", c.get("id") or "", title, float(c.get("score") or 0),
+                    ", ".join(str(t) for t in toks[:4])))
+            if lines:
+                return ["[🔁 재발연결 — 과거 완료 티켓 재발 의심 (영수증 %s · 과거 기록 무수정)]" % str(rec.get("ts") or "-")] + lines
+            return []
+    except Exception:
+        return []
+    return []
 
 
 def _pf_body(args, t_path=None, t_body=None):
@@ -1222,7 +1723,7 @@ def _pf_body(args, t_path=None, t_body=None):
         _q = (args.goal or "") + " " + t_body[:800]
         lessons, existing_parts, reg_mesh_ctx = _independent_reads(_q)
         core_kit_ctx = find_core_kit_context(_q, paths=args.paths)
-        hv_ctx = find_hivemind_context(_q, ticket=getattr(args, "ticket", "") or "")
+        hv_ctx = find_hivemind_context(_q, ticket=getattr(args, "ticket", "") or "", paths=getattr(args, "paths", None))
 
         # 261228 FREE_PREFLIGHT_GUARD_V1(=0 롤백): 무료 LLM은 --llm 또는 FREE_PREFLIGHT_ALLOW_LLM=1 로 명시 요청할 때만 부른다(기본 0원·무호출).
         _guard = _guard_on()
@@ -1231,9 +1732,13 @@ def _pf_body(args, t_path=None, t_body=None):
         _cpl = find_conveyor_ready_line()
         if _cpl:
             print(_cpl)
+        _z04_out = None if (args.no_llm or not _llm_ok) else _z04_preflight_brief(raw_ctx, goal=args.goal)
         if args.no_llm or not os.path.exists(FREE_LLM) or not _llm_ok:
             print("=== SLOT PACK (NO-LLM) ===")
             print(raw_ctx[:2000])
+        elif _z04_out:
+            print("=== SLOT PACK (0토큰 z04 · 261231-680) ===")
+            print(_z04_out)
         else:
             prompt = (
                 "아래 실제 티켓과 폴더 정보에 있는 사실만 사용해 실행 슬롯용 8줄 이내 핵심 브리프를 한국어 개조식으로 써라. "
@@ -1265,6 +1770,14 @@ def _pf_body(args, t_path=None, t_body=None):
         if hv_ctx:
             print("\n" + hv_ctx)
 
+        if _recurrence_entry_on():
+            try:
+                _rec_lines = _recurrence_entry_lines(getattr(args, "ticket", "") or "")
+            except Exception:
+                _rec_lines = []
+            if _rec_lines:
+                print("\n" + "\n".join(_rec_lines))
+
         if existing_parts:
             print("\n[기존 부품·DB 실측 — 재사용 우선]")
             print("\n".join(existing_parts))
@@ -1286,7 +1799,20 @@ def main():
     ap.add_argument("--llm", action="store_true", help="무료 LLM 브리프 생성을 명시 요청 (FREE_PREFLIGHT_GUARD_V1=1 기본은 호출 안 함)")
     ap.add_argument("--slot-precheck", nargs="+", default=None, metavar="PATH",
                     help="261228 출발 전 1초 사전 검사: 정확한 파일 경로 1~N개 → 한 줄 JSON(status GO|WAIT|MISSING, holders, sha8, mtime, bytes). 읽기 전용·LLM 0회 (SLOT_PRECHECK_V1=0 롤백)")
+    ap.add_argument("--c2-refresh", action="store_true",
+                    help="261231-795(제안1033): 승인 기준선을 현재 실물 SHA 로 다시 기록")
+    ap.add_argument("--reason", default="", help="--c2-refresh 사유(감사 로그에 남는다)")
     args = ap.parse_args()
+
+    # 261231-795(제안1033): 수정 뒤 재기준선 출구 — 여기서만 하고 바로 종료(탐색·LLM 0회).
+    if getattr(args, "c2_refresh", False):
+        _tp = find_ticket_md(args.ticket) if args.ticket else ""
+        if not _tp:
+            print("[C2_REFRESH] " + json.dumps({"ok": False, "error": "ticket_not_found"}, ensure_ascii=False))
+            return 4
+        _rr = c2_refresh_approved(_tp, reason=str(getattr(args, "reason", "") or ""))
+        print("[C2_REFRESH] " + json.dumps(_rr or {"ok": False, "error": "refresh_unavailable"}, ensure_ascii=False, separators=(",", ":")))
+        return 0 if (_rr or {}).get("ok") else 4
 
     # 261228 SLOT_PRECHECK_V1: 단독 1초 사전 검사 모드 — 이것만 하고 바로 종료(LLM·탐색 0회).
     if args.slot_precheck is not None:
@@ -1317,12 +1843,26 @@ def main():
         except OSError:
             t_body = ""
 
+    # 270101-ADV2-DECISION-CACHE: 근거 지문 기반 판단 재사용 조회 (--llm 명시 호출 제외)
+    _dc_res = None
+    _dc_q = (args.goal or "") + " " + t_body[:800]
+    if not getattr(args, "llm", False):
+        _dc_res = decision_cache_lookup(_dc_q, ticket=getattr(args, "ticket", "") or "", paths=getattr(args, "paths", None))
+
     # 261229 COMBO-A TTL 캐시 + single-flight — 같은 티켓 이중 기동을 1회 계산으로 합친다.
     #   --llm 명시 호출은 캐시하지 않는다(LLM 결과는 부를 때마다 새로). 롤백 PREFLIGHT_TTL_CACHE_V1=0
     _pf_key = None
     _pf_body_txt = None
     _pf_lk = None
-    if _pf_cache_on() and not getattr(args, "llm", False):
+    if isinstance(_dc_res, dict) and _dc_res.get("hit") and isinstance(_dc_res.get("fix"), str):
+        _dc_line = (
+            "[DECISION_CACHE] hit=1 decision_id=%s evidence_fp=%s reuse_count=%d saved_cost=%d stale_reuse=0 reason=%s\n"
+            % (_dc_res.get("decision_id", ""), _dc_res.get("evidence_fp", ""),
+               int(_dc_res.get("reuse_count") or 0), int(_dc_res.get("saved_cost") or 0),
+               _dc_res.get("reason", "evidence_fp_match"))
+        )
+        _pf_body_txt = _dc_res["fix"].rstrip("\n") + "\n" + _dc_line
+    elif _pf_cache_on() and not getattr(args, "llm", False) and not (isinstance(_dc_res, dict) and _dc_res.get("invalidated")):
         try:
             _pf_key = _pf_cache_key(args, t_path, t_body)
             _pf_body_txt, _pf_age = _pf_cache_get(_pf_key)
@@ -1345,7 +1885,17 @@ def main():
             else:
                 _elapsed("flock_skipped_for_io")
     if _pf_body_txt is None:
+        _dc_t0 = time.monotonic()
         _pf_body_txt, t_path, t_body = _pf_body(args, t_path, t_body)
+        _dc_cost_ms = max(1, int((time.monotonic() - _dc_t0) * 1000))
+        if isinstance(_dc_res, dict) and isinstance(_dc_res.get("fp"), dict):
+            decision_cache_store(_dc_res["fp"], _pf_body_txt, cost_ms=_dc_cost_ms)
+            _dc_line = (
+                "[DECISION_CACHE] hit=0 decision_id=%s evidence_fp=%s reuse_count=0 saved_cost=0 stale_reuse=0 reason=%s\n"
+                % (_dc_res["fp"].get("decision_id", ""), _dc_res["fp"].get("evidence_fp", ""),
+                   _dc_res.get("reason", "first_seen"))
+            )
+            _pf_body_txt = _pf_body_txt.rstrip("\n") + "\n" + _dc_line
         if _pf_key:
             if _pf_lk is None:
                 _pf_lk = _pf_cache_lock_acquire(_pf_key, wait_s=2.0)
@@ -1470,10 +2020,23 @@ def _c2_preflight_save_state(data):
 # 261228 C2-PREFLIGHT-RECLAIM-REFRESH: 반납 표지 시그니처 — 하나라도 바뀌면 새 선점 사이클.
 _PREFLIGHT_RETURN_KEYS = ("return_count", "returned_at", "last_returned_at", "released_at",
                           "block_bounce_count", "rework_count")
+# 270101-164(제안1029): 재선점 표지에 선점 세대(lease_epoch·reclaim_count_v1)도 넣는다.
+#   반납 표지가 그대로인 채 회수·재선점만 반복되면 return_sig 가 안 바뀌어 옛 기준선이 보존되고,
+#   스캐너가 다시 쓴 state 파일과 SHA 가 어긋나 PREFLIGHT_HOLD(missing_verify_target) 가 반복됐다.
+#   선점마다 1씩 오르는 lease_epoch 를 넣어 새 선점이면 기준선을 새로 찍는다
+#   (같은 선점 사이클의 중복 호출은 종전처럼 첫 기준선을 보존한다).
+#   롤백(1초): C2_PREFLIGHT_RECLAIM_SIG_V2=0 → 종전 여섯 키만 사용.
+_PREFLIGHT_RECLAIM_SIG_KEYS = ("lease_epoch", "reclaim_count_v1")
+
+
+def _c2_preflight_return_keys():
+    if os.getenv("C2_PREFLIGHT_RECLAIM_SIG_V2", "1").strip().lower() in ("0", "false", "off", "no"):
+        return _PREFLIGHT_RETURN_KEYS
+    return _PREFLIGHT_RETURN_KEYS + _PREFLIGHT_RECLAIM_SIG_KEYS
 
 
 def _c2_preflight_return_sig(fm):
-    _vals = [str((fm or {}).get(k) or "").strip() for k in _PREFLIGHT_RETURN_KEYS]
+    _vals = [str((fm or {}).get(k) or "").strip() for k in _c2_preflight_return_keys()]
     if not any(_vals):
         return ""
     return "|".join(_vals)
@@ -1686,6 +2249,70 @@ def c2_record_approved(t_path, t_body=None, root=None):
         _c2_preflight_state_unlock(_lfh)
 
 
+def c2_refresh_approved(t_path, t_body=None, root=None, reason=""):
+    """261231-795(제안1033): 수정 뒤 승인 기준선을 현재 실물 SHA 로 다시 찍는 정식 출구.
+
+    c2_record_approved 는 같은 승인 사이클(반납 표지 불변)에서는 첫 기준선을 보존하므로,
+    선점 뒤 파일을 고친 일꾼은 work_core prep 에서 PREFLIGHT_HOLD 로 막혔다.
+    이 함수는 그 출구다 — 현재 SHA 를 기준선에 다시 기록하고
+    ~/.hermes/state/c2_preflight_refresh.jsonl 에 before/after·사유를 남긴다.
+    롤백(1초): C2_PREFLIGHT_REFRESH_V1=0 → None(갱신 거부).
+    """
+    if os.getenv("C2_PREFLIGHT_REFRESH_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+        return None
+    _root = root or _C2_ROOT
+    _p10 = _c2_preflight_p10()
+    if _p10 is None:
+        return None
+    _meta = _c2_preflight_meta(t_path, t_body)
+    if not _meta.get("ticket") or not _meta.get("targets"):
+        return None
+    _files = {}
+    _missing = []
+    for _rel in _meta["targets"]:
+        try:
+            _files[_rel] = _c2_nas_sha(_p10, _root, _rel)
+        except Exception:
+            _files[_rel] = "MISSING"
+            _missing.append(_rel)
+    _text = ""
+    try:
+        with open(t_path, encoding="utf-8", errors="ignore") as _fh:
+            _text = _fh.read(65536)
+    except Exception:
+        _text = t_body or ""
+    _ret_sig = _c2_preflight_return_sig(_c2_preflight_parse_fm(_text))
+    _lfh = _c2_preflight_state_lock(_c2_preflight_state_path())
+    try:
+        _state = _c2_preflight_load_state()
+        _old = _state.get(_meta["ticket"])
+        _before = dict(_old.get("files_sha256") or {}) if isinstance(_old, dict) else {}
+        _cnt = int(_old.get("refresh_count") or 0) + 1 if isinstance(_old, dict) else 1
+        _now = int(time.time())
+        _approved = dict(_meta, files_sha256=_files, missing_targets=_missing,
+                         return_sig=_ret_sig, recorded_at=_now,
+                         refreshed_at=_now, refresh_count=_cnt,
+                         refresh_reason=str(reason or "")[:200])
+        _state[_meta["ticket"]] = _approved
+        if len(_state) > 500:
+            _state = dict(sorted(_state.items(),
+                                 key=lambda kv: float((kv[1] or {}).get("recorded_at") or 0))[-400:])
+        _c2_preflight_save_state(_state)
+        try:
+            _lp = os.path.join(HERMES, "state", "c2_preflight_refresh.jsonl")
+            with open(_lp, "a", encoding="utf-8") as _lf:
+                _lf.write(json.dumps({"ts": _now, "ticket": _meta["ticket"],
+                                      "reason": str(reason or "")[:200],
+                                      "before": _before, "after": _files,
+                                      "refresh_count": _cnt}, ensure_ascii=False) + "\n")
+        except Exception:
+            _ = None
+        return {"ok": True, "ticket": _meta["ticket"], "files_sha256": _files,
+                "refresh_count": _cnt, "reason": str(reason or "")[:200]}
+    finally:
+        _c2_preflight_state_unlock(_lfh)
+
+
 def c2_preflight_check(t_path, t_body=None, root=None):
     """현재 티켓 meta ↔ 승인 기준선 대조. 꺼짐이면 None, 아니면 {"ok","ticket","errors"}."""
     if not _c2_preflight_on():
@@ -1710,6 +2337,23 @@ def c2_preflight_check(t_path, t_body=None, root=None):
         _miss = _approved.get("missing_targets") or []
         if _miss:
             _res["missing_targets"] = list(_miss)
+        if "missing_verify_target" in _errs:
+            # 261231-795(제안1033): 왜 막혔는지 — 기준선 SHA 와 현재 SHA 를 함께 보여준다.
+            _det = {}
+            try:
+                for _rel, _h in (_approved.get("files_sha256") or {}).items():
+                    try:
+                        _cur = _c2_nas_sha(_p10, _root, _rel)
+                    except Exception:
+                        _cur = None
+                    _det[_rel] = {"approved": str(_h)[:12], "current": str(_cur)[:12],
+                                  "same": bool(_cur and _cur == _h)}
+            except Exception:
+                _det = {}
+            _res["detail"] = _det
+            _res["hint"] = ("승인 기준선 SHA 와 현재 파일 SHA 가 다릅니다 — 선점 뒤 파일을 고쳤으면 "
+                            "free_preflight.py --c2-refresh --ticket <ID> --reason \"사유\" 로 재기준선을 "
+                            "찍거나 반납 후 재선점하세요 (롤백 C2_PREFLIGHT_REFRESH_V1=0)")
         return _res
     except Exception as _exc:
         return {"ok": False, "hold": True, "ticket": _tid,

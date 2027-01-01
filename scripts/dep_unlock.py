@@ -671,7 +671,7 @@ def locked_ticket_reason(m):
         if not (_scope_v1 and _no_reclaim_name_list_only(nr)):
             return f"no_reclaim={nr}"
     nrr = str(m.get("not_ready_reason") or "").strip()
-    if nrr and not stale_reason(nrr):
+    if nrr and not stale_reason(nrr, m.get("status")):
         if (os.environ.get("NOT_READY_INTAKE_NOT_LOCK_V1", "1") != "0"
                 and nrr.startswith("입구검사 차단")):
             pass  # 2026-12-26 kr2: done 게이트 반송 문구는 선점 금지 잠금이 아니다
@@ -703,7 +703,7 @@ def _no_reclaim_name_list_only(v):
     return True
 
 
-def stale_reason(v):
+def stale_reason(v, cur_status=None):
     v = str(v or "").strip()
     # 261230 SURGERY1_RESUME_REEVAL_V1: '재개시각 대기: <시각>' 문구의 시각이 지났으면 낡은 표시로 본다.
     if _resume_reeval_on() and v.startswith("재개시각 대기"):
@@ -720,6 +720,15 @@ def stale_reason(v):
     if _scope_v1 and v.startswith("잠금/상태불일치"):
         _mm = re.search(r"no_reclaim=([^;]+)", v)
         if _mm and _no_reclaim_name_list_only(_mm.group(1)):
+            return True
+        # 270101 DEP_STALE_STATUS_MISMATCH_V1: 'status_mismatch=<그때 상태>' 는 지금 파일 status 와
+        #   다를 때만 낡은 표시다(261229-483: 대기로 돌아와 status=대기 인데 낡은 status_mismatch=보류
+        #   가 남아 영구 잠금). 지금 status 와 같으면 진짜 잠금이므로 절대 해제하지 않는다.
+        #   롤백: DEP_STALE_STATUS_MISMATCH_V1=0
+        _ms = re.search(r"status_mismatch=([^\s;\"']+)", v)
+        if (_ms and cur_status is not None
+                and os.environ.get("DEP_STALE_STATUS_MISMATCH_V1", "1").strip() != "0"
+                and str(cur_status).strip() != _ms.group(1).strip()):
             return True
     if (os.environ.get("REVIVE_ONCE_V1", "1") != "0"
             and (v.startswith("2회 반복 회수") or v.startswith("3회 반납"))):
@@ -754,18 +763,32 @@ def _derived_blocker_note_stale(m, v):
         if k not in _allowed:
             return False
         kv = str(m.get(k) or "").strip()
-        if kv and not stale_reason(kv):
+        if kv and not stale_reason(kv, m.get("status")):
             return False
     return True
 
 
 def set_fm(t, key, val):
+    # 261231-791: 머리말 깨짐 재발 방지 — 키가 --- 앞에 있으면 안으로 옮기고,
+    # 머리말이 없으면 --- 로 감싼다(옛 코드는 키만 맨 앞에 붙여 파싱을 깼다).
+    # 롤백: DEP_UNLOCK_SETFM_V2=0 이면 옛 동작.
+    import os as _os
     line = f'{key}: "{val}"'
-    if re.search(rf"(?m)^{key}:.*$", t):
-        return re.sub(rf"(?m)^{key}:.*$", line, t, count=1)
+    if _os.environ.get("DEP_UNLOCK_SETFM_V2", "1") == "0":
+        if re.search(rf"(?m)^{key}:.*$", t):
+            return re.sub(rf"(?m)^{key}:.*$", line, t, count=1)
+        if t.startswith("---\n"):
+            return t.replace("---\n", "---\n" + line + "\n", 1)
+        return line + "\n" + t
+    m = re.match(r"^([A-Za-z_]+:.*\n)---\n", t)
+    if m:
+        t = "---\n" + m.group(1) + t[m.end():]
     if t.startswith("---\n"):
+        head, sep, rest = t.partition("\n---\n")
+        if sep and re.search(rf"(?m)^{key}:.*$", head):
+            return re.sub(rf"(?m)^{key}:.*$", line, head, count=1) + sep + rest
         return t.replace("---\n", "---\n" + line + "\n", 1)
-    return line + "\n" + t
+    return "---\n" + line + "\n---\n" + t
 
 
 def backup(p, stamp):
@@ -852,7 +875,7 @@ def _hold_locked_reason(m):
         if not (_scope_v1 and _no_reclaim_name_list_only(nr)):
             return f"no_reclaim={nr}"
     nrr = str(m.get("not_ready_reason") or "").strip()
-    if nrr and not stale_reason(nrr):
+    if nrr and not stale_reason(nrr, m.get("status")):
         if (os.environ.get("NOT_READY_INTAKE_NOT_LOCK_V1", "1") != "0"
                 and nrr.startswith("입구검사 차단")):
             pass  # 2026-12-26 kr2: done 게이트 반송 문구는 선점 금지 잠금이 아니다
@@ -1294,10 +1317,10 @@ def three_bin_pass(now, dry, stamp):
             _other_block = any(
                 str(m.get(k) or "").strip()
                 and str(m.get(k) or "").strip().lower() not in ("0", "false", "no", "n", "none", "null")
-                and not stale_reason(m.get(k))
+                and not stale_reason(m.get(k), m.get("status"))
                 for k in ("hold_reason", "gate_reason", "hq_hold", "blocked_by")
             )
-            if (any(not stale_reason(x) and not _derived_blocker_note_stale(m, x) for x in parts)
+            if (any(not stale_reason(x, m.get("status")) and not _derived_blocker_note_stale(m, x) for x in parts)
                     or human_blocked(m)
                     or bool(_lk and not _lk.startswith("status_mismatch"))
                     or _other_block):
@@ -1370,14 +1393,51 @@ def three_bin_pass(now, dry, stamp):
                     with open(pathlib.Path.home() / ".hermes/inbox/coord_duty.jsonl", "a",
                               encoding="utf-8") as fh:
                         fh.write(line + "\n")
-                except Exception:
-                    pass
+                except Exception as _silent_e:
+                    print("[silent-io] scripts/dep_unlock.py:1387 %r" % (_silent_e,), file=sys.stderr)
                 rec["notified_24h"] = True
                 aging[tid] = rec
             out["decision_24h_notified"].append(tid)
     if not dry:
         _three_bin_aging_save(aging)
     return out
+
+
+# ───────── 270101 DEP_UNLOCK_EMIT_V1: 잠금 해제 직후 배정 즉시 깨우기 ─────────
+#  dep_unlock 이 ready=false 티켓을 해제(unlocked)한 뒤 30분 안전망 drain 을 기다리지 않고
+#  state_wake.emit("반납") → assign(ticket_wake --scan)·auto_assign 등을 바로 깨운다.
+#  · unlocked 가 비면 호출하지 않는다(이전과 동일). 호출은 회차당 1번.
+#  · 어떤 예외도 unlock 본선·JSON 출력을 깨지 않는다(조용히 로그만).
+#    stdout 신호 0(quiet=True) — auto_coord 가 dep_unlock stdout 마지막 줄을 JSON 으로 읽는다.
+#  · dry-run 이면 호출하지 않는다.
+#  · 롤백(1초): DEP_UNLOCK_EMIT_V1=0 → 이 함수가 즉시 False(이전과 100% 동일).
+def _emit_wake_after_unlock(unlocked, dry=False):
+    if os.environ.get("DEP_UNLOCK_EMIT_V1", "1").strip() == "0":
+        return False
+    if dry:
+        return False
+    _ids = [str(x).strip() for x in (unlocked or []) if str(x).strip()]
+    if not _ids:
+        return False
+    try:
+        _d = os.path.dirname(os.path.abspath(__file__))
+        if _d not in sys.path:
+            sys.path.insert(0, _d)
+        import state_wake as _sw
+        _sw.emit("반납", ticket=",".join(_ids[:3]), who="dep_unlock", quiet=True,
+                 extra={"unlocked_count": len(_ids), "unlocked": _ids[:20]})
+        return True
+    except Exception as _exc:  # noqa: BLE001
+        try:
+            _lg = pathlib.Path.home() / ".hermes/logs/dep_unlock_emit.log"
+            _lg.parent.mkdir(parents=True, exist_ok=True)
+            with open(_lg, "a", encoding="utf-8") as _f:
+                _f.write("%s dep_unlock emit 실패(unlock 은 정상): %s: %s\n"
+                         % (datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                            type(_exc).__name__, str(_exc)[:200]))
+        except Exception as _silent_e:
+            print("[silent-io] scripts/dep_unlock.py:1429 %r" % (_silent_e,), file=sys.stderr)
+        return False
 
 
 def main():
@@ -1495,7 +1555,7 @@ def main():
         blockers = []
         for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold", "blocked_by"):
             v = str(m.get(k) or "").strip()
-            if not v or stale_reason(v):
+            if not v or stale_reason(v, m.get("status")):
                 continue
             # 261230 SLOT1_UNLOCKFIX: dep_unlock 이 적은 파생 메모 "차단 사유 잔존: <칸,...>" 는 가리킨 칸이
             #   지금 비었거나 낡았으면 함께 낡는다(261230-223 의 '차단 사유 잔존: gate_reason').
@@ -1513,7 +1573,7 @@ def main():
             blockers.append(k)
         stale = [k for k in ("blocked_reason", "hold_reason", "gate_reason",
                              "hq_hold")
-                 if str(m.get(k) or "").strip() and (stale_reason(m.get(k))
+                 if str(m.get(k) or "").strip() and (stale_reason(m.get(k), m.get("status"))
                      or (k == "blocked_reason" and _derived_blocker_note_stale(m, m.get(k))))]
         if overlap_free:
             stale += [k for k in ("blocked_reason", "hold_reason", "gate_reason")
@@ -1643,7 +1703,7 @@ def main():
                           f"확인해 ready 해제 (deps={deps_of(m)})\n")
                     p.write_text(t, encoding="utf-8")
             elif not dry and (unmet or not passed or human_blocked(m) or blockers)                     and (not str(m.get("blocked_reason") or "").strip()
-                         or stale_reason(m.get("blocked_reason"))):
+                         or stale_reason(m.get("blocked_reason"), m.get("status"))):
                 # B(b) 확장: 이미 ready=false인데 사유 칸이 빈 차단(본문 선행 등)도
                 # blocked_reason에 기록해 사유없는 차단을 남기지 않는다.
                 _why = []
@@ -1687,7 +1747,7 @@ def main():
                     t = p.read_text(encoding="utf-8", errors="ignore")
                     t = set_fm(t, "ready", "false")
                     if (not str(m.get("blocked_reason") or "").strip()
-                            or stale_reason(m.get("blocked_reason"))):
+                            or stale_reason(m.get("blocked_reason"), m.get("status"))):
                         t = set_fm(t, "blocked_reason",
                                    _demote_reason.replace('"', "'"))
                     t += (f"\n- {now:%Y-%m-%d %H:%M} dep_unlock: 차단 사유 잔존이라 "
@@ -1752,7 +1812,7 @@ def main():
                 continue
             # 낡은 사유만 푼다: 재개시각이 지났거나, stale_reason 이 인정하는 표시.
             # 사람 지시·파일 순서 대기처럼 지금도 유효한 사유는 건드리지 않는다.
-            if not (_br.startswith("재개시각 대기") or stale_reason(_br)):
+            if not (_br.startswith("재개시각 대기") or stale_reason(_br, m.get("status"))):
                 continue
             has_deps, done, unmet = deps_done(m, index)
             passed = resume_passed(m, now)
@@ -1843,6 +1903,7 @@ def main():
         _stop_line_save_state(stop_line_state)
         stop_line_state.pop("_changed", None)
     resume_auto_unblock = _wish4_resume_auto_unblock(now, dry, stamp, index)
+    wake_after_unlock = _emit_wake_after_unlock(unlocked, dry)
     print(json.dumps({"intake_loop_held": intake_loop_held,
                       "stop_line_held": stop_line_held,
                       "stop_line_skipped": stop_line_skipped,
@@ -1851,6 +1912,7 @@ def main():
                       "doing_unblocked": doing_unblocked,
                       "residue_cleared": residue_cleared,
                       "unlocked": unlocked, "demoted_ready_false": demoted,
+                      "wake_after_unlock": wake_after_unlock,
                       "promoted_from_hold": promoted,
                       "recovered_from_hold": recovered,
                       "promotable_kept_cap": kept,

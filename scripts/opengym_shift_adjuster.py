@@ -117,11 +117,16 @@ class Paths:
 
     @classmethod
     def from_env(cls, dash: str | os.PathLike | None = None) -> "Paths":
-        home = Path(os.environ.get("OPENGYM_HOME", str(Path.home())))
+        env_home = os.environ.get("OPENGYM_HOME")
+        if env_home:
+            hermes = Path(env_home) / ".hermes"
+        else:
+            cand = Path(__file__).resolve().parent.parent
+            hermes = cand if (cand / "services/runtime/dashboard").is_dir() else (Path.home() / ".hermes")
         d = Path(dash) if dash else Path(
-            os.environ.get("OPENGYM_DASH", str(home / ".hermes/services/runtime/dashboard"))
+            os.environ.get("OPENGYM_DASH", str(hermes / "services/runtime/dashboard"))
         )
-        return cls(dash=d, state_dir=home / ".hermes/state/opengym_shift_adjuster")
+        return cls(dash=d, state_dir=hermes / "state/opengym_shift_adjuster")
 
 
 def normalize_shift_type(value: Any) -> str:
@@ -417,50 +422,116 @@ def _consecutive_work_days(get_type, day: dt.date, limit: int = 14) -> int:
     return n
 
 
-def load_canonical_day(date_key: str, paths: Paths | None = None, office: str = "gwangan") -> dict[str, Any]:
-    """실제 교번앱 정본에서 날짜 1일의 근무를 읽는다(shift_morning.json 우선 → shift_dia.db)."""
+OV_SSOT_FLAG = "OPENGYM_SHIFT_OV_SSOT_V1"
+NON_MEDICAL_FITNESS_NOTICE = (
+    "참고용 운동 일정 배치 안내이며 의학적 진단·재활 처방이나 승무 적합성 판단이 아니다."
+)
+
+
+def _ov_ssot_enabled() -> bool:
+    return str(os.environ.get(OV_SSOT_FLAG, "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _load_db_shift_state(db_path: Path, emp: str = "115740") -> dict[str, Any]:
+    """shift_dia.db(mode=ro)에서 user_ov · overrides · plan2027 · pat_offset · shift_rev 를 읽는다."""
+    out: dict[str, Any] = {"ov": {}, "plan2027": {}, "pat_offset": 0, "rev": 0}
+    p = Path(db_path)
+    if not p.is_file():
+        return out
+    try:
+        con = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=5)
+        try:
+            tbls = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "users" in tbls:
+                row = con.execute("SELECT pat_offset FROM users WHERE emp=?", (str(emp),)).fetchone()
+                if row and isinstance(row[0], int) and not isinstance(row[0], bool) and row[0] >= 0:
+                    out["pat_offset"] = row[0]
+            if "shift_rev" in tbls:
+                row = con.execute("SELECT rev FROM shift_rev WHERE emp=?", (str(emp),)).fetchone()
+                if row and row[0] is not None:
+                    out["rev"] = int(row[0])
+            if "overrides" in tbls:
+                for ds, js in con.execute("SELECT date, json FROM overrides").fetchall():
+                    try:
+                        v = json.loads(js) if isinstance(js, str) else js
+                        if isinstance(v, dict) and isinstance(v.get("t"), str) and v["t"]:
+                            out["ov"][str(ds)] = (v["t"], v.get("n"), "shift_dia.db:overrides")
+                    except Exception:  # noqa: BLE001
+                        pass
+            if "user_ov" in tbls:
+                cols = [r[1] for r in con.execute("PRAGMA table_info(user_ov)").fetchall()]
+                if "emp" in cols and "ymd" in cols and "val" in cols:
+                    for ymd, val in con.execute("SELECT ymd, val FROM user_ov WHERE emp=?", (str(emp),)).fetchall():
+                        try:
+                            v = json.loads(val) if isinstance(val, str) else val
+                            if isinstance(v, dict) and isinstance(v.get("t"), str) and v["t"]:
+                                out["ov"][str(ymd)] = (v["t"], v.get("n"), "shift_dia.db:user_ov")
+                        except Exception:  # noqa: BLE001
+                            pass
+            if "plan2027" in tbls:
+                for ds, t, n in con.execute("SELECT date, t, n FROM plan2027").fetchall():
+                    if isinstance(t, str) and t:
+                        out["plan2027"][str(ds)] = (t, n)
+        finally:
+            con.close()
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def load_canonical_day(date_key: str, paths: Paths | None = None, office: str = "gwangan",
+                       emp: str = "115740") -> dict[str, Any]:
+    """실제 교번앱 정본에서 날짜 1일의 근무를 읽는다(user_ov·overrides 우선 → shift_morning.json → plan2027 → pattern)."""
     paths = paths or Paths.from_env()
     morning = _load_json(paths.morning, {})
-    raw_type = None
-    num = None
-    source = ""
-    if isinstance(morning, dict):
-        off = (morning.get("offices") or {}).get(office) or {}
-        day = (off.get("days") or {}).get(date_key)
-        if isinstance(day, dict) and day.get("type"):
-            raw_type, num = day.get("type"), day.get("num")
-            source = "shift_morning.json:" + str(morning.get("generated_at") or "") + ":" + office
-            if str(day.get("badge") or "") in ("휴1", "휴2", "비번"):
-                source += ":" + str(day.get("badge"))
-    if not raw_type:
-        pat, anchor, psrc = load_pattern_from_db(paths.shift_db, office)
-        # 2027 확정 계획 우선
-        try:
-            p = Path(paths.shift_db)
-            if p.is_file() and date_key >= "2027-01-01":
-                con = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=5)
-                try:
-                    row = con.execute("SELECT t, n FROM plan2027 WHERE date=?", (date_key,)).fetchone()
-                finally:
-                    con.close()
-                if row:
-                    raw_type, num, source = str(row[0]), row[1], "shift_dia.db:plan2027"
-        except Exception:  # noqa: BLE001
-            pass
-        if not raw_type:
-            t, n = _pattern_type_for(pat, anchor, dt.date.fromisoformat(date_key))
-            raw_type, num, source = t, n, psrc
+    db_state = _load_db_shift_state(paths.shift_db, emp=emp) if _ov_ssot_enabled() else {"ov": {}, "plan2027": {}, "pat_offset": 0, "rev": 0}
+    pat_cache: list[Any] = []
 
-    # 연속 근무 일수 — 같은 정본에서 뒤로 거슬러 센다.
-    def get_type(d: dt.date) -> str:
-        ds = d.isoformat()
+    def _ensure_pat():
+        if not pat_cache:
+            pat_cache.extend(load_pattern_from_db(paths.shift_db, office))
+        return pat_cache[0], pat_cache[1], pat_cache[2]
+
+    def _resolve_one(ds: str) -> tuple[str, Any, str]:
+        if _ov_ssot_enabled() and ds in db_state["ov"]:
+            t, n, src = db_state["ov"][ds]
+            return str(t), n, src
         if isinstance(morning, dict):
             off = (morning.get("offices") or {}).get(office) or {}
             day = (off.get("days") or {}).get(ds)
             if isinstance(day, dict) and day.get("type"):
-                return str(day.get("type"))
-        pat, anchor, _ = load_pattern_from_db(paths.shift_db, office)
-        return str(_pattern_type_for(pat, anchor, d)[0])
+                src = "shift_morning.json:" + str(morning.get("generated_at") or "") + ":" + office
+                if str(day.get("badge") or "") in ("휴1", "휴2", "비번"):
+                    src += ":" + str(day.get("badge"))
+                return str(day.get("type")), day.get("num"), src
+        if ds >= "2027-01-01" and ds in db_state["plan2027"]:
+            t, n = db_state["plan2027"][ds]
+            return str(t), n, "shift_dia.db:plan2027"
+        pat, anchor, psrc = _ensure_pat()
+        if not _ov_ssot_enabled() and ds >= "2027-01-01":
+            try:
+                p = Path(paths.shift_db)
+                if p.is_file():
+                    con = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=5)
+                    try:
+                        row = con.execute("SELECT t, n FROM plan2027 WHERE date=?", (ds,)).fetchone()
+                    finally:
+                        con.close()
+                    if row:
+                        return str(row[0]), row[1], "shift_dia.db:plan2027"
+            except Exception:  # noqa: BLE001
+                pass
+        a_date = dt.date.fromisoformat(anchor)
+        d_date = dt.date.fromisoformat(ds)
+        po = int(db_state.get("pat_offset") or 0) if _ov_ssot_enabled() else 0
+        idx = ((d_date - a_date).days + po) % len(pat)
+        t, n = pat[idx]
+        return str(t), n, psrc
+
+    raw_type, num, source = _resolve_one(date_key)
+
+    def get_type(d: dt.date) -> str:
+        return _resolve_one(d.isoformat())[0]
 
     consec = _consecutive_work_days(get_type, dt.date.fromisoformat(date_key))
     st = normalize_shift_type(raw_type)
@@ -468,6 +539,172 @@ def load_canonical_day(date_key: str, paths: Paths | None = None, office: str = 
         "date": date_key, "type": st, "raw_type": str(raw_type), "num": num,
         "label": SHIFT_LABELS.get(st, st), "consecutive_work_days": consec,
         "is_post_night": st == "rest", "source": source,
+        "shift_rev": db_state.get("rev", 0),
+    }
+
+
+def _fmt_hhmm(mins: int) -> str:
+    m = int(mins) % 1440
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+def schedule_workout_in_slots(
+    shift_day: dict[str, Any],
+    available_slots: list[dict[str, Any]],
+    *,
+    sleep: Any = None,
+    program_id: str = "upper_lower_2split",
+    rotation_index: int = 0,
+    rest_days_before: int = 0,
+    night_sleep_after_night: bool | None = None,
+    user_pref: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """기존 adjust()와 PROGRAMS 회차 규칙을 사용해 교번 가용시간 슬롯에 운동을 배치한다(비의료·비승무판단)."""
+    if not is_enabled():
+        return {"ok": False, "disabled": True, "env": ENV_FLAG + "=0", "schema": SCHEMA}
+
+    pref = dict(user_pref or {})
+    pid = str(pref.get("program_id") or program_id or "upper_lower_2split")
+    if pid not in PROGRAMS:
+        pid = "upper_lower_2split"
+    tr = RotationTracker(pid, index=int(pref.get("rotation_index", rotation_index) or 0))
+    st = normalize_shift_type(shift_day.get("type") or "off")
+    consec = int(shift_day.get("consecutive_work_days") or 0)
+    date_key = str(shift_day.get("date") or "")
+
+    # 사용자 직접 수정/명시 선호 최우선: 오늘 강제 휴식
+    if pref.get("force_rest") is True:
+        return {
+            "ok": True,
+            "schema": "opengym_slot_plan/v1",
+            "date": date_key,
+            "program_id": pid,
+            "program_label": PROGRAMS[pid]["label"],
+            "session_name": tr.current_session,
+            "next_session_if_done": tr.current_session,
+            "rotation_index": tr.index,
+            "recommended": OPTION_REST,
+            "recommended_code": "rest",
+            "duration_min": 0,
+            "volume_pct": 0,
+            "allow_heavy_compound": False,
+            "auto_progression_hold": True,
+            "scheduled_slot": None,
+            "adjusted_for_window": False,
+            "user_override": True,
+            "override_reason": str(pref.get("override_reason") or "사용자 직접 휴식 지정"),
+            "rotation_kept_on_rest": True,
+            "carryover": 0,
+            "reason_line": "사용자 직접 지정으로 휴식한다. 기존 운동 회차는 그대로 유지한다.",
+            "notice": NON_MEDICAL_FITNESS_NOTICE,
+        }
+
+    dec = adjust(
+        st,
+        pref.get("sleep_hours", sleep),
+        consecutive_work_days=consec,
+        night_sleep_after_night=pref.get("night_sleep_after_night", night_sleep_after_night),
+        work_start=str(shift_day.get("start") or ""),
+        work_end=str(shift_day.get("end") or ""),
+        source=str(shift_day.get("source") or ""),
+        date_key=date_key,
+        rest_days_before=int(pref.get("rest_days_before", rest_days_before) or 0),
+    )
+
+    rec_label = dec["recommended"]
+    dur = int(dec["duration_min"])
+    vol = int(dec["volume_pct"])
+    allow_heavy = bool(dec["allow_heavy_compound"])
+    user_override = False
+    override_mode = pref.get("override_mode")
+    if isinstance(override_mode, str) and override_mode in OPTIONS:
+        rec_label = override_mode
+        dur = int(OPTIONS[override_mode]["duration_min"])
+        vol = int(OPTIONS[override_mode]["volume_pct"])
+        if st == "rest":
+            allow_heavy = False
+        else:
+            allow_heavy = bool(OPTIONS[override_mode]["allow_heavy_compound"])
+        user_override = True
+
+    pref_slot = str(pref.get("preferred_slot") or "").strip()
+    valid_slots = [
+        s for s in (available_slots or [])
+        if isinstance(s, dict) and int(s.get("end_min", 0)) > int(s.get("start_min", 0))
+    ]
+    # 선호 슬롯(예: before_work / after_work) 우선, 없으면 가장 넉넉한 슬롯
+    def _slot_key(s: dict[str, Any]) -> tuple[int, int, int]:
+        is_pref = 0 if (pref_slot and s.get("tag") == pref_slot) else 1
+        length = int(s["end_min"]) - int(s["start_min"])
+        return (is_pref, -length, int(s["start_min"]))
+
+    ordered = sorted(valid_slots, key=_slot_key)
+    scheduled = None
+    adjusted_for_window = False
+    reason_extra = ""
+
+    if dur > 0:
+        # 준비·정리 여유: 홈트 0분, 헬스장 10분
+        chosen_dur = dur
+        chosen_label = rec_label
+        chosen_vol = vol
+        for cand_label, cand_dur, cand_vol, buf in (
+            (rec_label, dur, vol, 0 if rec_label == OPTION_HOME else 10),
+            (OPTION_REDUCE, 30, 70, 5),
+            (OPTION_HOME, 20, 40, 0),
+        ):
+            if cand_dur > dur:
+                continue
+            need = cand_dur + buf
+            fit = next((s for s in ordered if (int(s["end_min"]) - int(s["start_min"])) >= need), None)
+            if fit is not None:
+                s_min = int(fit["start_min"]) + (5 if buf >= 10 and (int(fit["end_min"]) - int(fit["start_min"])) >= need + 5 else 0)
+                e_min = s_min + cand_dur
+                scheduled = {
+                    "start_min": s_min,
+                    "end_min": e_min,
+                    "start": _fmt_hhmm(s_min),
+                    "end": _fmt_hhmm(e_min),
+                    "duration_min": cand_dur,
+                    "slot_tag": str(fit.get("tag") or "free"),
+                    "slot_label": str(fit.get("label") or "가용시간"),
+                }
+                if cand_label != rec_label:
+                    adjusted_for_window = True
+                    reason_extra = f"가용시간({int(fit['end_min']) - int(fit['start_min'])}분)에 맞춰 {cand_label}({cand_dur}분)으로 배치했다."
+                chosen_label, chosen_dur, chosen_vol = cand_label, cand_dur, cand_vol
+                break
+        if scheduled is None:
+            adjusted_for_window = True
+            chosen_label, chosen_dur, chosen_vol = OPTION_REST, 0, 0
+            reason_extra = "오늘 가용시간이 부족해 휴식으로 조정하고 기존 회차를 유지했다."
+        rec_label, dur, vol = chosen_label, chosen_dur, chosen_vol
+
+    next_if_done = tr.sessions[(tr.index + 1) % len(tr.sessions)] if rec_label != OPTION_REST else tr.current_session
+    reason_line = (dec.get("reason_line") or "") + (" " + reason_extra if reason_extra else "")
+    return {
+        "ok": True,
+        "schema": "opengym_slot_plan/v1",
+        "date": date_key,
+        "program_id": pid,
+        "program_label": PROGRAMS[pid]["label"],
+        "session_name": tr.current_session,
+        "next_session_if_done": next_if_done,
+        "rotation_index": tr.index,
+        "recommended": rec_label,
+        "recommended_code": OPTIONS[rec_label]["code"],
+        "duration_min": dur,
+        "volume_pct": vol,
+        "allow_heavy_compound": allow_heavy if rec_label != OPTION_REST else False,
+        "auto_progression_hold": bool(dec["auto_progression_hold"]),
+        "scheduled_slot": scheduled,
+        "adjusted_for_window": adjusted_for_window,
+        "user_override": user_override,
+        "preferred_slot_applied": bool(pref_slot and scheduled and scheduled["slot_tag"] == pref_slot),
+        "rotation_kept_on_rest": True,
+        "carryover": 0,
+        "reason_line": reason_line.strip(),
+        "notice": NON_MEDICAL_FITNESS_NOTICE,
     }
 
 

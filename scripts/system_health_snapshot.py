@@ -277,7 +277,7 @@ def _ui_scan():
 
 def _scan_section(filename):
     d, age = _read_cached_json(filename)
-    if not d.get("ok") or "counts" not in d:
+    if "counts" not in d or (os.getenv("HEALTH_HONEST_SCAN_V1", "1") == "0" and not d.get("ok")):
         return {"ok": False, "age_hours": age, "error": d.get("error", "missing")}
     c = d["counts"]
     return {

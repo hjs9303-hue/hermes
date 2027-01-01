@@ -64,6 +64,12 @@ Rollback switch: WORK_CORE_ENABLED=0 (alias: WORK_CORE_FLOW_V1=0) · WORK_CORE_R
   - stage_verify: 완료 주장(claim_rc/recipe_rc)만 쓰기 시도로 보고 차단, 그 외에는 경고만(enforce_ro 필드).
   - 신호 조달: 명시 plan → 문맥(set_ro_plan) → env WORK_CORE_RO_PLAN_JSON → skill_router.plan(text). 새 DB·데몬 0.
   - ON 일 때만 결과에 enforce_ro / enforce_ro_plan 필드를 덧붙인다(OFF 이면 출력 100% 동일).
+270101 WORK_CORE_REUSE_CHECK_V1 (기본 1 · 1초 롤백 WORK_CORE_REUSE_CHECK_V1=0):
+  새 스크립트·크론·주문서 생성 의도가 intake/prep 로 들어오면 기존 부품(~/.hermes/scripts/ · crontab -l ·
+  state/n100_asset_registry.json · metrics)에서 유사 후보 TOP 5 를 찾아 res["reuse_gate"] 로 안내(재사용 유도).
+  CLI `--check-reuse <keyword_or_name>`. WORK_CORE_REUSE_ENFORCE_V1 기본 0(observe_only 경고만) ·
+  =1 이면 후보 있고 WORK_CORE_REUSE_ACK != 1 일 때 차단. 새 DB·데몬·삭제 0.
+270102 261230-58 조용한 IO 실패 기록: reuse_check errors·scripts_unreadable, checkpoint/autoreuse/zr/router_plan 실패를 결과·stderr 에 남김(폴백 동작 동일).
 """
 import argparse, datetime, hashlib, importlib.util, json, math, os, re, shlex, shutil, sqlite3, stat, subprocess, sys, time
 from dataclasses import dataclass
@@ -219,6 +225,283 @@ def enforce_ro_gate(stage, ticket="", text="", plan=None, write_attempt=True):
     else:
         out["warning"] = "쓰기 허용 신호(write_allowed=%s) — %s 단계 정상 통과" % (p.get("write_allowed"), stage)
     return out
+
+
+# ══════════════════ 270101 WORK_CORE_REUSE_CHECK_V1: 새로 만들기 전 기존 부품·메타루프 확인 ══════════════════
+#  - 새 파일·스크립트·크론·주문서 생성 의도가 intake/prep 로 들어오면 ~/.hermes/scripts/ · crontab -l ·
+#    state/n100_asset_registry.json · metrics 를 읽기 전용으로 훑어 유사 후보 TOP 5 를 res["reuse_gate"] 로 안내한다.
+#  - CLI: python3 work_core.py --check-reuse <keyword_or_name>  (읽기 전용 · 쓰기 0)
+#  - 스위치: WORK_CORE_REUSE_CHECK_V1 (기본 1 · =0 → 스캔 0·필드 0: 종전과 100% 동일)
+#            WORK_CORE_REUSE_ENFORCE_V1 (기본 0 = observe_only 경고/안내만 · =1 이면 후보 있고 미확인 시 차단)
+#            WORK_CORE_REUSE_ACK=1 (ENFORCE=1 일 때 '후보 확인함' 표시 → 차단 해제)
+#  - 새 DB·데몬·삭제·재시작 0 · 실패는 fail-open(작업을 막지 않음).
+REUSE_CHECK_ENV = "WORK_CORE_REUSE_CHECK_V1"
+REUSE_ENFORCE_ENV = "WORK_CORE_REUSE_ENFORCE_V1"
+REUSE_ACK_ENV = "WORK_CORE_REUSE_ACK"
+_REUSE_STOP = {"새", "새로", "새로이", "신규", "새로운", "만들", "만들어", "만들기", "만들지", "생성", "작성",
+               "짜", "짜줘", "해줘", "해", "하고", "하자", "하나", "좀", "것", "및", "또는", "위해", "위한",
+               "그리고", "추가", "신설", "구축", "모듈", "도구", "툴", "파일", "데몬", "타이머", "서비스",
+               "the", "a", "an", "new", "create", "make", "add", "file", "for", "and", "to", "of", "in", "with"}
+_REUSE_SYNONYMS = (
+    ("인박스", "inbox"), ("받은편지함", "inbox"), ("메일", "mail"), ("우편", "mail"),
+    ("중복", "dedup merge"), ("크론", "cron"), ("예약", "cron schedule timer"), ("주기", "cron periodic"),
+    ("감시", "watch patrol monitor"), ("순찰", "patrol"), ("감독", "supervisor watch"),
+    ("청소", "clean sweep"), ("정리", "clean sweep"), ("수거", "collect harvest sync"),
+    ("스캔", "scan"), ("점검", "check audit gate"), ("검사", "check gate verify"), ("검증", "verify gate"),
+    ("티켓", "ticket"), ("큐", "queue"), ("대기열", "queue"), ("알림", "alert notify"),
+    ("요약", "digest summary"), ("동기화", "sync"), ("백업", "backup"), ("시험", "test selftest"),
+    ("공부", "study"), ("투자", "invest"), ("음악", "music"), ("교번", "shift"),
+    ("라우터", "router"), ("인벤토리", "inventory asset"), ("자산", "asset inventory"),
+    ("복구", "recover restore"), ("이력", "history log"),
+)
+_REUSE_NEW_INTENT = (
+    re.compile(r"(새|새로|새로이|신규|새로운)\s*\S{0,8}\s*(스크립트|크론|cron|주문서|파일|데몬|타이머|모듈|도구|툴|앱|서비스|프로그램)"),
+    re.compile(r"(스크립트|크론|cron|주문서|데몬|타이머|모듈|도구|툴|프로그램|서비스)[^.\n]{0,14}(새로\s*(만들|짜|작성|생성)|신규|만들|생성|작성|짜|신설)"),
+    re.compile(r"(만들|생성|작성|짜|구축|신설)\S{0,6}\s*(스크립트|크론|cron|주문서|데몬|타이머|새\s?파일|새\s?모듈|툴|도구)"),
+)
+_REUSE_NEW_NEG = re.compile(r"(만들지\s*마|생성하지\s*마|작성하지\s*마|신규\s*(생성|작성|만들)\s*(금지|마)|새로\s*만들지)")
+
+
+def reuse_check_on():
+    """WORK_CORE_REUSE_CHECK_V1 기본 1 · =0/false/off/no → 스캔 0·필드 0(종전과 100% 동일)."""
+    return flag_on(REUSE_CHECK_ENV)
+
+
+def reuse_enforce_on():
+    """WORK_CORE_REUSE_ENFORCE_V1 기본 0(observe_only) · =1/true/on/yes → 후보 있고 미확인 시 차단."""
+    return os.getenv(REUSE_ENFORCE_ENV, "0").strip().lower() in ("1", "true", "on", "yes")
+
+
+def reuse_new_intent(text):
+    """새 파일·스크립트·크론·주문서 '생성 의도' 감지(부정문 '만들지 마' 등은 제외)."""
+    t = str(text or "").strip()
+    if not t or _REUSE_NEW_NEG.search(t):
+        return False
+    return any(rx.search(t) for rx in _REUSE_NEW_INTENT)
+
+
+def _reuse_query_tokens(text):
+    """검색 토큰: 영문·숫자 토큰(불용어 제외) + 한글 동의어 확장(조사가 붙어도 substring 매칭)."""
+    raw = str(text or "").lower()
+    toks = []
+    for w in re.findall(r"[a-z0-9][a-z0-9_.-]{1,}", raw):
+        w = w.strip("._-")
+        if len(w) >= 2 and w not in _REUSE_STOP:
+            toks.append(w)
+            if w.endswith("s") and len(w) > 3:
+                toks.append(w[:-1])
+    for key, expand in _REUSE_SYNONYMS:
+        if key in raw:
+            toks.extend(expand.split())
+    return list(dict.fromkeys(toks))[:12]
+
+
+def _reuse_name_score(low, toks):
+    hit, sc = [], 0.0
+    for tk in toks:
+        if tk in low:
+            sc += 4.0 if re.search(r"(^|[_\-./])%s($|[_\-./])" % re.escape(tk), low) else 2.5
+            hit.append(tk)
+    return sc, hit
+
+
+def reuse_check(keyword, limit=5):
+    """기존 부품·메타루프 후보 TOP N (읽기 전용 · 0원 · fail-open).
+    소스: ~/.hermes/scripts/ 파일명+첫 1.2KB(docstring) · crontab -l · state/n100_asset_registry.json · metrics/."""
+    t0 = time.monotonic()
+    src = str(keyword or "").strip()
+    toks = _reuse_query_tokens(src)
+    out = {"flag": REUSE_CHECK_ENV, "enabled": reuse_check_on(), "enforce": reuse_enforce_on(),
+           "keyword": src[:200], "tokens": toks, "candidates": [], "count": 0,
+           "advice": "", "sources": {"scripts": 0, "scripts_unreadable": 0, "crontab": 0, "registry": False, "metrics": 0},
+           "errors": [], "elapsed_ms": 0.0}
+    if not out["enabled"]:
+        out["advice"] = "WORK_CORE_REUSE_CHECK_V1=0 (비활성 — 1초 롤백 상태)"
+        return out
+    if not toks:
+        out["advice"] = "검색 키워드가 일반어뿐 — --check-reuse <부품명/키워드> 로 확인하세요."
+        out["elapsed_ms"] = round((time.monotonic() - t0) * 1000, 1)
+        return out
+    H = os.path.expanduser("~/.hermes")
+    cands = {}
+
+    def _put(name, kind, path, score, matched, where, tag=None):
+        if score <= 0:
+            return
+        key = str(name).lower()
+        cur = cands.get(key)
+        rec = {"name": name, "kind": kind, "path": path, "score": round(score, 1),
+               "matched": matched[:6], "where": where}
+        if tag:
+            rec["tag"] = tag
+        if cur is None or rec["score"] > cur["score"]:
+            cands[key] = rec
+
+    # 1) scripts/ — 파일명 + 첫 1.2KB(docstring 제목줄) 유사도
+    try:
+        names = sorted(os.listdir(SCRIPTS))
+        out["sources"]["scripts"] = len(names)
+        for fn in names:
+            p = os.path.join(SCRIPTS, fn)
+            low = fn.lower()
+            sc, hit = _reuse_name_score(low, toks)
+            where = "name" if sc else ""
+            is_dir = os.path.isdir(p)
+            if not is_dir:
+                try:
+                    with open(p, "rb") as fh:
+                        head = fh.read(1200).decode("utf-8", "ignore").lower()
+                    hsc, hhit = 0.0, []
+                    for tk in toks:
+                        if tk in hit:
+                            continue
+                        if tk in head:
+                            hsc += 1.0
+                            hhit.append(tk)
+                    if hsc:
+                        sc += hsc
+                        hit = hit + hhit
+                        where = (where + "+desc") if where else "desc"
+                except OSError:
+                    out["sources"]["scripts_unreadable"] += 1
+            _put(fn, "dir" if is_dir else "script", p, sc, hit, where)
+    except OSError as _e:
+        out["errors"].append(f"scripts:{type(_e).__name__}:{_e}")
+
+    # 2) crontab -l — 명령 파일명 + 주석(설명) 유사도
+    try:
+        cr = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=3)
+        lines = [ln.strip() for ln in (cr.stdout or "").splitlines()
+                 if ln.strip() and not ln.strip().startswith("#")]
+        out["sources"]["crontab"] = len(lines)
+        for ln in lines:
+            low = ln.lower()
+            sc, hit = _reuse_name_score(low, toks)
+            for tk in toks:
+                if tk not in hit and tk in low:
+                    sc += 1.0
+                    hit.append(tk)
+            if sc > 0:
+                bns = re.findall(r"[A-Za-z0-9_.-]+\.(?:py|sh)", ln)
+                nm = bns[-1] if bns else ("cron:" + ln[:40])
+                _put(nm, "cron", ln[:180], sc, hit, "cron")
+    except Exception as _e:
+        out["errors"].append(f"crontab:{type(_e).__name__}:{_e}")
+
+    # 3) state/n100_asset_registry.json — 활성 태그 보강 + state 자산·유닛·하위폴더 이름
+    tags = {}
+    try:
+        reg_p = os.path.join(H, "state", "n100_asset_registry.json")
+        if os.path.isfile(reg_p):
+            with open(reg_p, encoding="utf-8", errors="ignore") as fh:
+                reg = json.load(fh)
+            out["sources"]["registry"] = True
+            for e in reg.get("entries") or []:
+                nm = str(e.get("name") or "")
+                if not nm:
+                    continue
+                tags[nm.lower()] = e.get("tag")
+                if e.get("kind") == "state_json":
+                    sc, hit = _reuse_name_score(nm.lower(), toks)
+                    _put(nm, "state", os.path.join(H, "state", nm), sc, hit, "registry", e.get("tag"))
+            for u in reg.get("active_units") or []:
+                sc, hit = _reuse_name_score(str(u).lower(), toks)
+                _put(u, "unit", "systemd --user " + str(u), sc, hit, "registry", "ACTIVE")
+            for sd in reg.get("subdirs") or []:
+                nm = str(sd.get("name") or "")
+                sc, hit = _reuse_name_score(nm.lower(), toks)
+                _put(nm, "dir", os.path.join(SCRIPTS, nm), sc, hit, "registry")
+    except Exception as _e:
+        out["errors"].append(f"registry:{type(_e).__name__}:{_e}")
+    for k, rec in cands.items():
+        if rec.get("kind") == "script" and k in tags and tags[k]:
+            rec["tag"] = tags[k]
+
+    # 4) metrics/ — 있으면 파일명, 없으면 state/*metric* 이름으로 대체
+    try:
+        mdirs = [os.path.join(H, "metrics"), os.path.join(H, "state", "metrics")]
+        mfiles = []
+        for d in mdirs:
+            if os.path.isdir(d):
+                for fn in os.listdir(d):
+                    mfiles.append((fn, os.path.join(d, fn)))
+        sdir = os.path.join(H, "state")
+        if os.path.isdir(sdir):
+            for fn in os.listdir(sdir):
+                if "metric" in fn.lower():
+                    mfiles.append((fn, os.path.join(sdir, fn)))
+        out["sources"]["metrics"] = len(mfiles)
+        for fn, p in mfiles:
+            sc, hit = _reuse_name_score(fn.lower(), toks)
+            _put(fn, "metric", p, sc, hit, "metrics")
+    except OSError as _e:
+        out["errors"].append(f"metrics:{type(_e).__name__}:{_e}")
+
+    _all = sorted(cands.values(), key=lambda r: (-r["score"], r["kind"] != "script", r["name"].lower()))
+    # 다양성 재정렬: 각 검색 토큰마다 최고 후보 1건을 먼저 확보(개념 하나가 다른 개념을 밀어내지 않게) 후 점수순으로 채움
+    _picked, _seen = [], set()
+    for _tk in toks:
+        for _r in _all:
+            if _r["name"] not in _seen and _tk in (_r.get("matched") or []):
+                _picked.append(_r); _seen.add(_r["name"]); break
+        if len(_picked) >= limit:
+            break
+    for _r in _all:
+        if len(_picked) >= limit:
+            break
+        if _r["name"] not in _seen:
+            _picked.append(_r); _seen.add(_r["name"])
+    ordered = _picked[:limit]
+    out["candidates"] = ordered
+    out["count"] = len(ordered)
+    if ordered:
+        out["advice"] = ("기존 부품 후보 %d건 — 새로 만들기 전에 ①재사용 ②확장 ③그래도 신규면 사유 기록(%s)"
+                         % (len(ordered), ", ".join(r["name"] for r in ordered[:3])))
+    else:
+        out["advice"] = "유사 기존 부품 0건 — 신규 생성 진행 가능"
+    out["elapsed_ms"] = round((time.monotonic() - t0) * 1000, 1)
+    return out
+
+
+def reuse_gate_for(text, stage="intake", limit=5):
+    """생성 의도일 때만 기존 부품 후보를 찾는다. 의도 아님/CHECK=0 → None(호출부는 아무것도 안 바꿈)."""
+    if not reuse_check_on() or not reuse_new_intent(text):
+        return None
+    chk = reuse_check(text, limit=limit)
+    ack = os.getenv(REUSE_ACK_ENV, "0").strip().lower() in ("1", "true", "on", "yes")
+    enforce = reuse_enforce_on()
+    blocked = bool(enforce and chk.get("candidates") and not ack)
+    return {"flag": REUSE_CHECK_ENV, "enforce_flag": REUSE_ENFORCE_ENV, "enabled": True,
+            "stage": stage, "intent": True, "mode": "ENFORCE" if enforce else "OBSERVE_ONLY",
+            "enforce": enforce, "ack": ack, "blocked": blocked,
+            "candidates": chk.get("candidates") or [], "count": chk.get("count", 0),
+            "tokens": chk.get("tokens") or [], "sources": chk.get("sources") or {},
+            "advice": chk.get("advice") or "", "elapsed_ms": chk.get("elapsed_ms", 0.0)}
+
+
+def reuse_gate_apply(res, text, stage="intake"):
+    """stage_intake/prep 결과에 res["reuse_gate"] 를 붙인다. 의도 없음/CHECK=0 이면 res 무변경(기존과 동일)."""
+    try:
+        g = reuse_gate_for(text, stage=stage)
+        if not g or not isinstance(res, dict):
+            return res
+        res["reuse_gate"] = g
+        if g.get("blocked"):
+            res["ok"] = False
+            res["blocked"] = True
+            if not res.get("reason"):
+                res["reason"] = "reuse_gate_candidates_found"
+    except Exception:
+        return res
+    return res
+
+
+def reuse_check_cli(keyword):
+    """CLI `--check-reuse <keyword>` — 읽기 전용 JSON (쓰기 0 · 새 DB 0)."""
+    chk = reuse_check(keyword)
+    chk["ok"] = True
+    return chk
+
 
 
 def d10_prep_on():
@@ -1604,6 +1887,172 @@ def _resume_stamp_receipt(report):
     return report
 
 
+# ══════════════════ 270101-P1-RESUME-CHECKPOINT: 단계별 마지막 검증 단계 체크포인트(기존 영수증 재사용 · 신규 DB 0) ══════════════════
+#  - 기존 work_core_runs/run_*.json 영수증의 report["checkpoint"] 한 칸에 마지막 검증 단계를 남긴다.
+#  - 실패·빈값·뒤로 가기면 이전 체크포인트를 그대로 둔다(작업팩 02: 실패 숨기기·빈값 덮기 방어).
+#  - 재개 시 실제 파일 sha 를 먼저 보고, 이미 반영된 수정은 다시 덮어쓰지 않는다.
+#  롤백: RESUME_CHECKPOINT_V1=0
+RESUME_CHECKPOINT_FLAG = "RESUME_CHECKPOINT_V1"
+RESUME_CHECKPOINT_STEPS = ("intake", "prep", "exec", "verify", "close")
+RESUME_CHECKPOINT_LABELS = {"intake": "범위확정", "prep": "조사완료", "exec": "원인확정·수정완료",
+                            "verify": "실검증완료", "close": "종료"}
+
+
+def resume_checkpoint_on():
+    return flag_on(RESUME_CHECKPOINT_FLAG)
+
+
+def checkpoint_merge(prev, new):
+    """이전 체크포인트(prev) + 새 체크포인트(new) → (merged, verdict).
+    verdict: updated | kept_previous | blocked_empty | blocked_backward | blocked_failed"""
+    if not isinstance(prev, dict) or not prev.get("stage"):
+        prev = None
+    if not isinstance(new, dict):
+        return (prev, "blocked_empty")
+    st = str(new.get("stage") or "").strip()
+    lb = str(new.get("label") or "").strip()
+    if st not in RESUME_CHECKPOINT_STEPS or not lb or not str(new.get("input_sha") or "").strip():
+        return (prev, "blocked_empty")
+    if new.get("failed") is True or new.get("ok") is False:
+        return (prev, "blocked_failed")
+    if prev:
+        if RESUME_CHECKPOINT_STEPS.index(st) < RESUME_CHECKPOINT_STEPS.index(str(prev.get("stage"))):
+            return (prev, "blocked_backward")
+    out = dict(new)
+    if prev and prev.get("stage") != st:
+        out["previous_stage"] = prev.get("stage")
+    out["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    return (out, "updated")
+
+
+def _checkpoint_artifact_sha(report):
+    try:
+        paths = list(report.get("input_paths") or [])
+        if not paths:
+            for c in ((report.get("verify") or {}).get("checks") or []):
+                t = c.get("target")
+                if t and t not in paths:
+                    paths.append(t)
+        for p in paths:
+            if p and os.path.isfile(p):
+                with open(p, "rb") as _fh:
+                    return hashlib.sha256(_fh.read()).hexdigest()
+    except Exception as _e:
+        print(f"[work_core] checkpoint artifact sha failed: {type(_e).__name__}: {_e}", file=sys.stderr)
+    return ""
+
+
+def checkpoint_from_report(report):
+    """영수증 report 에서 '검증된 마지막 단계' 하나를 뽑는다. 없으면 None."""
+    if not isinstance(report, dict):
+        return None
+    v = report.get("verify") or {}
+    c = report.get("close") or {}
+    e = report.get("exec") or {}
+    p = report.get("prep") or {}
+    stage = None
+    if isinstance(c, dict) and c.get("saved"):
+        stage = "close"
+    elif isinstance(v, dict) and v.get("ok") is True and not v.get("skipped"):
+        stage = "verify"
+    elif isinstance(e, dict) and not e.get("skipped") and e.get("slot_opened"):
+        stage = "exec"
+    elif isinstance(p, dict) and not p.get("skipped") and not p.get("hold") and p.get("ok") is not False:
+        stage = "prep"
+    elif report.get("intake"):
+        stage = "intake"
+    if not stage:
+        return None
+    return {"stage": stage, "label": RESUME_CHECKPOINT_LABELS[stage],
+            "ticket": str(report.get("ticket") or ""),
+            "input_sha": str(report.get("input_rev") or report.get("stable_input_rev") or ""),
+            "artifact_sha": _checkpoint_artifact_sha(report),
+            "worker": str(report.get("worker") or ""), "ok": True}
+
+
+def checkpoint_stamp_receipt(report):
+    """stage_close 에서 영수증에 checkpoint 한 칸을 남긴다(빈값·실패·뒤로 가기면 이전 것 유지)."""
+    if not resume_checkpoint_on() or not isinstance(report, dict):
+        return report
+    try:
+        new = checkpoint_from_report(report)
+        prev = None
+        for r in _resume_receipts_for_ticket(report.get("ticket") or ""):
+            cp = (r.get("data") or {}).get("checkpoint")
+            if isinstance(cp, dict) and cp.get("stage"):
+                prev = cp
+                break
+        merged, verdict = checkpoint_merge(prev, new)
+        report["checkpoint_verdict"] = verdict
+        if merged:
+            report["checkpoint"] = merged
+    except Exception as exc:
+        report["checkpoint_verdict"] = "error:" + type(exc).__name__
+    return report
+
+
+def checkpoint_resume_file_state(ticket, paths=None, receipts=None):
+    """재개 시 실제 파일 상태 먼저 확인 — 체크포인트 artifact_sha 와 지금 파일 sha 비교."""
+    out = {"found": False, "stage": "", "same": False, "block_duplicate_edit": False,
+           "current_sha": "", "checkpoint_sha": ""}
+    try:
+        cp = None
+        recs = receipts if receipts is not None else _resume_receipts_for_ticket(ticket)
+        for r in (recs or []):
+            c = (r.get("data") or {}).get("checkpoint")
+            if isinstance(c, dict) and c.get("stage") in ("exec", "verify", "close"):
+                cp = c
+                break
+        if not cp:
+            return out
+        out["found"] = True
+        out["stage"] = cp.get("stage")
+        out["checkpoint_sha"] = cp.get("artifact_sha") or ""
+        cur = ""
+        for p in (paths or []):
+            if p and os.path.isfile(p):
+                cur = hashlib.sha256(open(p, "rb").read()).hexdigest()
+                break
+        out["current_sha"] = cur
+        out["same"] = bool(cur and out["checkpoint_sha"] and cur == out["checkpoint_sha"])
+        out["block_duplicate_edit"] = out["same"] and out["stage"] in ("exec", "verify", "close")
+    except Exception as exc:
+        out["error"] = type(exc).__name__
+    return out
+
+
+def checkpoint_selftest():
+    """합성 3건(작업팩 02): 정상 1건 통과 / 실패 1건 기존 유지 / 빈값 1건 차단 + 중단→재개 1건."""
+    import tempfile
+    ok = True
+    prev = {"stage": "prep", "label": "조사완료", "input_sha": "a" * 8, "artifact_sha": "s1"}
+    n1 = {"stage": "exec", "label": RESUME_CHECKPOINT_LABELS["exec"], "input_sha": "a" * 8,
+          "artifact_sha": "s2", "ok": True}
+    m1, v1 = checkpoint_merge(prev, n1)
+    ok = ok and (v1 == "updated" and m1.get("stage") == "exec")
+    m2, v2 = checkpoint_merge(m1, {"stage": "verify", "label": "실검증완료", "input_sha": "a" * 8, "failed": True})
+    ok = ok and (v2 == "blocked_failed" and m2 == m1)
+    m3, v3 = checkpoint_merge(m1, {"stage": "verify", "label": "", "input_sha": ""})
+    ok = ok and (v3 == "blocked_empty" and m3 == m1)
+    m4, v4 = checkpoint_merge(m1, {"stage": "intake", "label": "범위확정", "input_sha": "a" * 8})
+    ok = ok and (v4 == "blocked_backward" and m4 == m1)
+    with tempfile.TemporaryDirectory() as td:
+        f = os.path.join(td, "target.txt")
+        open(f, "w", encoding="utf-8").write("after edit\n")
+        sha = hashlib.sha256(open(f, "rb").read()).hexdigest()
+        recs = [{"name": "run_x.json", "path": "x", "data": {"ticket": "t-selftest", "checkpoint": {
+            "stage": "exec", "label": RESUME_CHECKPOINT_LABELS["exec"], "artifact_sha": sha, "input_sha": "a" * 8}}}]
+        rs = checkpoint_resume_file_state("t-selftest", [f], receipts=recs)
+        ok = ok and (rs.get("found") and rs.get("same") and rs.get("block_duplicate_edit"))
+        open(f, "w", encoding="utf-8").write("changed again\n")
+        rs2 = checkpoint_resume_file_state("t-selftest", [f], receipts=recs)
+        ok = ok and (rs2.get("found") and not rs2.get("same") and not rs2.get("block_duplicate_edit"))
+    print("RESUME_CHECKPOINT_SELFTEST", "PASS" if ok else "FAIL",
+          "normal=" + v1, "fail_kept=" + v2, "empty_blocked=" + v3, "backward_blocked=" + v4,
+          "resume_same_blocks_dup=True", "rollback_env=RESUME_CHECKPOINT_V1=0")
+    return 0 if ok else 1
+
+
 # ══════════════════ 261227-361: 81·85·90·161·S45·S60 — 최소 반례 누적 · dry-run 가드 · git bisect 보조 ══════════════════
 #  85  dry-run 가드: --dry-run / WORK_CORE_DRY_RUN=1 이면 하위 쓰기·재시작 명령을 실행하지 않는다(롤백 WORK_CORE_DRY_RUN_GUARD_V1=0).
 #  81·161·S60: verify 실패 시 최소 반례(ticket·target·reason) 1개로 축소해 state/error_immunity_cases.jsonl 에 누적
@@ -2635,6 +3084,67 @@ def _axis3_intake_ticket_context(ticket, paths=None, worker="", recent_lesson=No
         return None
 
 
+def _autoreuse(res, text, ticket, paths):
+    if os.getenv("ENV", "1").strip() == "0" or os.getenv("WORK_CORE_AUTOREUSE_V1") == "0":
+        return
+    if not res.get("ok") or res.get("blocked") or res.get("hold"):
+        return
+    found = {}
+    def lookup():
+        try:
+            from contextlib import suppress
+            from wc_modules.s2_rootcause import scan_secrets
+            words = {w.strip(".") for w in re.findall(r"[\w.-]+", text.lower(), re.ASCII)}
+            targets = {os.path.basename(p).lower() for p in paths or []}
+            stems = {n.split(".")[0] for n in targets | words if re.fullmatch(r"[a-z0-9]+(?:_[a-z0-9]+)+(?:\.py|\.json)?", n)}
+            groups = [] if targets or stems else [set(_reuse_query_tokens(w)) for w in text.split()]
+            tokens = set().union(*groups)
+            prefixes = tuple(k+"_" for k in stems)
+            def matches(n):
+                stem = os.path.splitext(n)[0]
+                parts = set(stem.split("_"))
+                return (n in targets or n in words or stem in stems or stem.startswith(prefixes)
+                        or (len(parts) > 1 and parts <= tokens and not any(parts <= g for g in groups)))
+            modules = {"wc_modules/"+n for n in os.listdir(os.path.join(SCRIPTS, "wc_modules"))
+                       if n.endswith(".py") and matches(n.lower()) and not scan_secrets(n)}
+            if modules: found["modules"] = sorted(modules)
+            with suppress(Exception):
+                with open(os.path.join(STATE, "n100_asset_registry.json"), encoding="utf8") as f:
+                    reg = json.load(f)
+                rows = reg["entries"] if reg["schema"] == "n100_asset_registry.v1" else []
+                names = {r["name"] for r in rows if isinstance(r, dict)
+                         and r.get("tag") in ("LIVE_ON", "ACTIVE_RECENT")
+                         and re.fullmatch(r"[\w-]+\.(py|json)", r.get("name") or "")
+                         and matches(r["name"].lower()) and not scan_secrets(r["name"])}
+                if names: found["assets"] = sorted(names)
+            files = {n.split("/")[-1] for n in modules.union(found.get("assets", []))}
+            files.update(n for n in targets | words if re.fullmatch(r"[a-z0-9_-]+\.py", n) and not scan_secrets(n))
+            with suppress(Exception):
+                with open(os.path.join(HERMES, "docs", "DECISIONS_LATEST.md"), encoding="utf8") as f:
+                    hits = [s.strip() for s in f if s.startswith("- ")
+                            and files.intersection(re.findall(r"[\w.-]+\.(?:py|json)(?![\w.-])", s, re.ASCII)) and not scan_secrets(s)]
+                if hits: found["decisions"] = hits
+            from kg_store import kg_1hop_brief
+            nodes = ["file:"+n for n in sorted(files)]
+            if ticket: nodes.insert(0, "ticket:"+ticket.removeprefix("ticket:"))
+            for node in nodes:
+                if time.monotonic() >= deadline or os.getenv("ENV") == "0": break
+                brief = kg_1hop_brief(os.getenv("HERMES_KG_DB", os.path.join(HERMES, "data", "kg.db")), node)
+                if brief and brief != "kg_status=miss" and not scan_secrets(brief):
+                    found["kg"] = {**found.get("kg", {}), node: brief}
+        except Exception as _e:
+            found["error"] = f"{type(_e).__name__}: {_e}"
+    try:
+        import threading
+        deadline = time.monotonic() + 2.0
+        task = threading.Thread(target=lookup, daemon=True)
+        task.start()
+        task.join(max(0, deadline - time.monotonic()))
+        if found and os.getenv("ENV", "1").strip() != "0":
+            res["autoreuse"] = dict(mode="observe_only", **found)
+    except Exception as _e:
+        print(f"[work_core] autoreuse failed: {type(_e).__name__}: {_e}", file=sys.stderr)
+
 def stage_intake(query, ticket="", worker="", paths=None, lease_token=""):
     secret_hits = detect_secret_inputs(query, ticket, " ".join(paths or []))
     if secret_hits:
@@ -2697,6 +3207,9 @@ def stage_intake(query, ticket="", worker="", paths=None, lease_token=""):
             res["research_core_top3"] = research_core_top3(q_match, ticket=ticket)
         except Exception:
             res["research_core_top3"] = None
+    # 270101 WORK_CORE_REUSE_CHECK_V1: 새 스크립트·크론·주문서 생성 의도면 기존 부품 후보 TOP 5 안내(기본 observe_only).
+    if reuse_check_on():
+        reuse_gate_apply(res, q_text, stage="intake")
     # WIRE 2 (CORE_LOCK_PRECHECK_V1) + 4단계 효율: core_lock·design_only·반복 실패 교훈을 1회 호출에 함께 반환.
     if flag_on("CORE_LOCK_PRECHECK_V1"):
         cl = core_lock_status()
@@ -2764,6 +3277,20 @@ def stage_intake(query, ticket="", worker="", paths=None, lease_token=""):
             res["dispatch_new"] = _df_dsp.read_new(_dsp_w)
     except Exception:
         pass
+    # 270101 WORK_CORE_5WHY_GATE_V1: 5Why 입구 3칸 정적 게이트(모듈 위임·관찰 기본·롤백 0)
+    if flag_on("WORK_CORE_5WHY_GATE_V1") and str(os.getenv("ENV", "1")).strip() != "0":
+        try:
+            from wc_modules import s2_rootcause as _wc5
+            _w5 = _wc5.intake_check(ticket=ticket or "", text=q_text, paths=paths,
+                                    ticket_text=_find_ticket_text(ticket or ""))
+            res["why5_gate"] = _w5
+            if _w5.get("blocked") and res.get("ok", True):
+                res["ok"] = False
+                res["blocked"] = True
+                res["reason"] = "why5_gate_blocked:" + ",".join(_w5.get("violations") or [])
+        except Exception:
+            pass
+    _autoreuse(res, q_text, ticket, paths)
     return res
 
 
@@ -2861,8 +3388,9 @@ def summarize_targets(paths, goal="", max_paths=5):
     return out
 
 
-def run_recipe_prepass(ticket, goal, paths):
-    """WIRE 3 (RECIPE_PREPASS_REAL_V1): 0토큰 레시피를 먼저 매칭·실행. rc=0(전부 ok)이면 슬롯 없이 종결 가능."""
+def run_recipe_prepass(ticket, goal, paths, read_only=False):
+    """WIRE 3 (RECIPE_PREPASS_REAL_V1): 0토큰 레시피를 먼저 매칭·실행. rc=0(전부 ok)이면 슬롯 없이 종결 가능.
+    270101 DAG1: read_only=True 이면 prep 안 숨은 쓰기 레시피 실행을 fail-closed 차단 유지."""
     if not flag_on("RECIPE_PREPASS_REAL_V1"):
         return {"enabled": False, "skipped": True, "reason": "RECIPE_PREPASS_REAL_V1=0"}
     eng = _load_recipe_engine()
@@ -2880,6 +3408,11 @@ def run_recipe_prepass(ticket, goal, paths):
     if not all(isinstance(rid, str) and rid.strip() for rid in matched) or len(set(matched)) != len(matched):
         return {"enabled": True, "matched": matched, "rc": 1, "zero_token_done": False,
                 "slot_needed": True, "result_status": "NEED_AI", "note": "invalid_match_contract_no_recipe_execution"}
+    if read_only:
+        # 270101 DAG1: 읽기/조사 병렬 단계에서는 prep 안 숨은 쓰기 레시피 실행을 무조건 차단 유지(fail-closed).
+        return {"enabled": True, "matched": matched, "read_only_dag": True, "skipped": True, "rc": None,
+                "zero_token_done": False, "slot_needed": True, "note": "prep_hidden_write_recipe_blocked",
+                "summary": "0토큰 레시피 매칭 %d종 — DAG1 읽기 병렬 단계라 쓰기 가능 레시피 실행 차단" % len(matched)}
     if dry_run_on() and _dry_run_guard_on():
         # 85: dry-run 이면 매칭된 0토큰 레시피도 실행하지 않는다(하위 쓰기 차단).
         return {"enabled": True, "matched": matched, "dry_run": True, "skipped": True, "rc": None,
@@ -3239,7 +3772,39 @@ def extract_minimal_canon_slices(task_type):
             "text_bytes":used,"source_bytes":disk,"budget":budget}
 
 
-def stage_prep(goal, ticket, paths, no_llm=False, artifact_path=""):
+def _dag_stage1_on():
+    return str(os.environ.get("WORK_CORE_DAG_STAGE1_V1", "1")).strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _dag_stage1_parallel_read(query, goal, ticket, paths, intake_paths=None, lease_token="", no_llm=False, artifact_path=""):
+    """270101 DAG1: 읽기/조사 전용 stage_intake + read_only stage_prep 병렬 실행 및 compute_input_rev(:1495) 리비전 재검증.
+    입력 파일이 중간에 바뀌면(rev_before != rev_after) 병렬 결과를 폐기하고 순차 재실행한다(fail-closed).
+    롤백: WORK_CORE_DAG_STAGE1_V1=0"""
+    from concurrent.futures import ThreadPoolExecutor
+    eff_paths = list(intake_paths or paths or [])
+    rev_before = compute_input_rev(ticket, eff_paths)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_in = pool.submit(stage_intake, query, ticket, paths=eff_paths, lease_token=lease_token)
+        f_pr = pool.submit(stage_prep, goal or query, ticket, paths, no_llm=no_llm, artifact_path=artifact_path, read_only_dag=True)
+        in_res = f_in.result()
+        pr_res = f_pr.result()
+    rev_after = compute_input_rev(ticket, eff_paths)
+    rev_match = (rev_before.get("input_rev") == rev_after.get("input_rev"))
+    meta = {
+        "enabled": True,
+        "parallel": True,
+        "rev_before": rev_before.get("input_rev"),
+        "rev_after": rev_after.get("input_rev"),
+        "rev_match": rev_match,
+    }
+    if not rev_match:
+        meta["fallback_reason"] = "input_rev_drift_revalidated"
+        in_res = stage_intake(query, ticket, paths=eff_paths, lease_token=lease_token)
+        pr_res = None
+    return in_res, pr_res, meta
+
+
+def stage_prep(goal, ticket, paths, no_llm=False, artifact_path="", read_only_dag=False):
     secret_hits = detect_secret_inputs(goal, ticket, " ".join(paths or []))
     if secret_hits:
         return {
@@ -3260,7 +3825,7 @@ def stage_prep(goal, ticket, paths, no_llm=False, artifact_path=""):
     locked = detect_locked_paths(paths)
     done_criteria = evaluate_done_criteria(ticket, goal, paths)  # read-only checks before execution
     _mark("paths_criteria")
-    prepass = run_recipe_prepass(ticket, goal, paths)  # Existing authorized route
+    prepass = run_recipe_prepass(ticket, goal, paths, read_only=read_only_dag)  # Existing authorized route
     _mark("recipes")
     if prepass.get("result_status") == "UNKNOWN":
         return {"stage": "prep", "ok": False, "reason": "prepass_result_unknown", "locked_paths": locked,
@@ -3410,6 +3975,9 @@ def stage_prep(goal, ticket, paths, no_llm=False, artifact_path=""):
             res["research_core_top3"] = research_core_top3(goal or ticket, ticket=ticket)
         except Exception:
             res["research_core_top3"] = None
+    # 270101 WORK_CORE_REUSE_CHECK_V1: 새 스크립트·크론·주문서 생성 의도면 기존 부품 후보 TOP 5 안내(기본 observe_only).
+    if reuse_check_on():
+        reuse_gate_apply(res, goal or ticket, stage="prep")
     if flag_on("V02_PREP_FLOW"):
         _mark("receipt_comment_research")
         res["timing_ms"] = _trace
@@ -4419,6 +4987,60 @@ def _token_reason_v1(report):
     return "UNKNOWN"
 
 
+def _stamp_bound_usage(report):
+    """기존 소비 계약을 통과한 동일 시도만 계측하고, 설치본과 실제 사용본을 대조한다."""
+    if os.getenv("ENV") == "0":
+        return
+    c = report.get("consumption")
+    if not isinstance(c, dict):
+        return
+    exp, events, meter = c.get("expected"), c.get("events"), c.get("meter")
+    if (not isinstance(events, list) or len(events) != 5 or not isinstance(events[-2], dict)
+            or events[-2].get("stage") != "use"
+            or not contract(exp, events, meter, c.get("verified_original"))["allow_close"]):
+        return
+    if (report.get("ticket") != exp["ticket_id"] or report.get("attempt_id") != exp["attempt_id"]
+            or type(report.get("lease_epoch")) is not int or report["lease_epoch"] != exp["lease_epoch"]
+            or any(k in report and report[k] != exp[k] for k in KEYS)):
+        return
+    usage = report.get("token_usage")
+    if (_token_reason_v1(report) is None and (usage is None or isinstance(usage, dict)
+            and usage.get("status") == "UNKNOWN" and all(usage.get(k) is None for k in ("input", "output", "cached")))):
+        import stats_core
+        tk = (report.get("perf") or {}).get("tokens") or {}
+        attr = tk.get("attribution") or {}
+        i, o = meter["input_tokens"], meter["output_tokens"]
+        if (not attr.get("invalid_calls") and not attr.get("estimated_calls")
+                and attr.get("measured_tokens") in (None, i + o)
+                and tk.get("used") in (None, i + o) and attr.get("in") in (None, i)
+                and attr.get("out") in (None, o) and attr.get("tokens") in (None, i + o)
+                and attr.get("expected_calls") in (None, meter["model_calls"])
+                and not stats_core._sl_metadata_conflict(report, {"expected_calls": meter["model_calls"], "complete": True})):
+            report["token_usage"] = dict(usage or {}, status="EXACT", input=i, output=o,
+                                         cached=None, source="consumption.meter")
+    sha = events[-2]["artifact_sha"]
+    if (report.get("artifact_sha256") != sha or not _v11c_rc0(report.get("rc"))
+            or report.get("use_receipt_id", events[-2]["receipt_id"]) != events[-2]["receipt_id"]):
+        return
+    from pathlib import Path
+    ledger = Path.home() / ".hermes/state/cloud_comm_receipts.tsv"
+    matches = set()
+    if not ledger.is_file():
+        return
+    with ledger.open(encoding="utf-8") as rows:
+        for row in rows:
+            fields = row.rstrip("\n").split("\t")
+            if len(fields) != 7 or fields[2] != "CODEPACK" or fields[4] != "APPLIED(rc=0)":
+                continue
+            m = re.fullmatch(r"ok task_id=([A-Za-z0-9][A-Za-z0-9._-]{2,127}) installed_sha=" + sha, fields[6])
+            if m and ".." not in m[1]:
+                matches.add((m[1], fields[1]))
+    if len(matches) == 1:
+        task, req = matches.pop()
+        if report.get("task_id", task) == task and report.get("req_id", req) == req:
+            report.update(task_id=task, req_id=req, use_receipt_id=events[-2]["receipt_id"])
+
+
 def _token_reason_v1_stamp(report):
     if not _token_reason_v1_enabled() or not isinstance(report, dict):
         return None
@@ -4596,10 +5218,15 @@ def stage_close(report, notify=False):
         pass
     _token_reason_v1_stamp(report)  # TOKEN_MISSING_REASON_V1; before receipt chain
     _resume_stamp_receipt(report)
+    checkpoint_stamp_receipt(report)
     stamp_terminal_receipt(report, base)   # C2: run_id·정수 rc (chain 계산 전 필수)
     stamp_boundary_trace3(report)   # 261227 LASTSHOT-2: (ticket·lease_epoch·artifact_sha256) 영수증 자동 기록 · 롤백 BOUNDARY_TRACE3_V1=0
     stamp_ae_receipt3(report)   # 261230 AE_RECEIPT_3FIELDS: ui_covered·transport_ok·token_missing_reason 정직 3필드(0 위장 금지) · 롤백 AE_RECEIPT_3FIELDS_V1=0
     stamp_receipt7(report)   # 261230-177: 기존 값 매핑 7필드(ticket_id·attempt_id·artifact_revision·stage·target·evidence_ref·result) · 롤백 RECEIPT_FIELDS7_V1=0
+    try:
+        _stamp_bound_usage(report)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, ImportError) as exc:
+        report["usage_link_error"] = type(exc).__name__
     stamp_skill_real_use(report)   # 261230 부품Top2: skill_real_use 실측(추천 스킬 × lease·sha·rc=0) · 롤백 SKILL_REAL_USE_METER_V1=0
     stamp_waste_found(report)   # 261230 WASTE_LOOP_V1: 실제로 겪은 낭비 1칸 waste_found(없으면 생략) · 롤백 WASTE_LOOP_V1=0
     if ((__import__("os").getenv("HERMES_L6") == "1" and __import__("os").getenv("L6_PHASE") == "1" and __import__("os").getenv("ENV") != "0")) and (
@@ -4757,7 +5384,61 @@ def source_close_after_verify(ticket, receipt_path=""):
     return res
 
 
+def _link_zr_hold(ticket):
+    if os.getenv("CORE_LINK_WORK_ZR_READ_V1") != "1":
+        return
+    import pathlib
+    now = time.time()
+    state = pathlib.Path(HERMES) / "state"
+    errors = (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError)
+    # CircuitRecord uses a caller-selected store and target, never infer a global brake.
+    target = os.getenv("CORE_LINK_ZR_QUEUE_TARGET")
+    store = os.getenv("CORE_LINK_ZR_QUEUE_FILE", "")
+    if (os.getenv("CB_HYSTERESIS_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+            and target and store.endswith(".json") and pathlib.Path(store).name == store):
+        try:
+            rec = json.loads((state / store).read_text(encoding="utf-8"))[target]
+            field = {"open": "next_probe_at", "half_open": "probe_in_flight_until"}[rec["state"]]
+            until = rec[field]
+            if rec["name"] == target and type(until) in (int, float) and math.isfinite(until) and until > now:
+                return "zr_" + field
+        except errors as _e:
+            print(f"[work_core] zr circuit record read failed: {type(_e).__name__}: {_e}", file=sys.stderr)
+    if not ticket or os.getenv("ZR_CEX_SPLIT_V1", "1").strip() == "0":
+        return
+    try:
+        data = json.loads((state / "zr_completion_exit_bg.json").read_text(encoding="utf-8"))
+        row = data["attempts"][ticket.strip()]
+        ts = row["ts"]
+        delay = float(os.getenv("ZR_CEX_BG_BACKOFF_SEC") or 1800)
+        if type(ts) in (int, float) and ts > 0 and 0 <= now - ts < delay < float("inf"):
+            if row["ok"] is False:
+                return "zr_retry"
+            if row["ok"] is True and type(row["rc"]) is int and row["rc"] == 0:
+                return "zr_duplicate"
+    except FileNotFoundError:
+        pass  # 기록 없음 = 보류 없음(정상 상태)
+    except errors as _e:
+        print(f"[work_core] zr completion record read failed: {type(_e).__name__}: {_e}", file=sys.stderr)
+
+
 def main():
+    # 270101 WORK_CORE_REUSE_CHECK_V1: CLI --check-reuse <keyword_or_name> (읽기 전용 · 쓰기 0)
+    _rv_kw = None
+    _argv = sys.argv[1:]
+    for _i, _a in enumerate(_argv):
+        if _a == "--check-reuse":
+            _rv_kw = " ".join(x for x in _argv[_i + 1:] if x != "--dry-run").strip()
+            break
+        if _a.startswith("--check-reuse="):
+            _rv_kw = _a.split("=", 1)[1].strip()
+            break
+    if _rv_kw is not None:
+        print(json.dumps(reuse_check_cli(_rv_kw), ensure_ascii=False, indent=2))
+        return
+    # 270101-P1-RESUME-CHECKPOINT: CLI --checkpoint-selftest (임시 폴더 합성만 · 쓰기 0)
+    if "--checkpoint-selftest" in sys.argv[1:]:
+        sys.exit(checkpoint_selftest())
     ap = argparse.ArgumentParser(description="Single 5-stage 0-won workflow entrypoint (v3.1)")
     ap.add_argument("--dry-run", action="store_true", help="261227-361 (85): 하위 쓰기·재시작 차단 미리보기")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -4859,14 +5540,20 @@ def main():
     args = ap.parse_args()
     global _DRY_RUN_ACTIVE
     _DRY_RUN_ACTIVE = bool(getattr(args, "dry_run", False))
+    if args.cmd in ("run", "prep") and not dry_run_on():
+        reason = _link_zr_hold(args.ticket)
+        if reason:
+            print(json.dumps({"status": "HOLD", "hold": True, "outcome": "HOLD",
+                              "reason": reason, "slot_opened": False}))
+            sys.exit(2)
     _rp_raw = str(getattr(args, "router_plan", "") or "").strip()
     if _rp_raw:  # 261231 WORK_CORE_ENFORCE_RO_V1: 명시 라우터 plan 신호(JSON 또는 @파일) → 문맥 보관
         try:
             _rp_txt = (open(os.path.expanduser(_rp_raw[1:]), encoding="utf-8").read()
                        if _rp_raw.startswith("@") else _rp_raw)
             set_ro_plan(json.loads(_rp_txt))
-        except Exception:
-            pass
+        except Exception as _e:
+            print(f"[work_core] router_plan load failed: {type(_e).__name__}: {_e}", file=sys.stderr)
     if not is_enabled():
         print(json.dumps({"ok": True, "bypassed": "rollback_switch_0"}, ensure_ascii=False))
         return
@@ -4954,6 +5641,7 @@ def main():
         return
     if args.cmd == "prep":
         res = stage_prep(args.goal, args.ticket, args.paths, no_llm=args.no_llm, artifact_path=args.artifact)
+        _autoreuse(res, args.goal or "", args.ticket, args.paths)
         _stg = stage_signal("prep", ticket=args.ticket, res=res, paths=args.paths)
         try:  # 261229-273 work_core.prep 실사용률 계기(얇은 연결 · 롤백 PREP_REUSE_ENFORCE_V1=0)
             from zr_modules import prep_reuse_usage as _pru
@@ -5150,7 +5838,17 @@ def main():
         _w3mod = None
         _w3_timer = None
     _rpaths = [p for p in (list(args.paths or []) + ([args.target] if args.target else []) + list(args.touched or [])) if str(p or "").strip()]
-    report["intake"] = stage_intake(report["query"], args.ticket, paths=(_rpaths or args.paths), lease_token=args.lease_token)
+    _dag1_prep = None
+    if _dag_stage1_on() and not detect_secret_inputs(report["query"], args.ticket, " ".join(_rpaths or args.paths or [])):
+        _dag1_in, _dag1_prep, _dag1_meta = _dag_stage1_parallel_read(
+            report["query"], args.goal or report["query"], args.ticket, args.paths,
+            intake_paths=(_rpaths or args.paths), lease_token=args.lease_token,
+            no_llm=args.no_llm, artifact_path=args.artifact,
+        )
+        report["intake"] = _dag1_in
+        report["dag_stage1"] = _dag1_meta
+    else:
+        report["intake"] = stage_intake(report["query"], args.ticket, paths=(_rpaths or args.paths), lease_token=args.lease_token)
     _stg = stage_signal("intake", ticket=args.ticket or report["query"], res=report["intake"], paths=args.paths)
     if _stg:
         report["intake"]["stage_signal"] = _stg
@@ -5234,6 +5932,17 @@ def main():
             _resume_log_hold(args.ticket, "prep", dict(_rinfo, reason="checkpoint_mismatch"))
             print(json.dumps(report, ensure_ascii=False, indent=2))
             sys.exit(2)
+        # 270101-P1-RESUME-CHECKPOINT: 검증 실패로 재개할 때 실제 파일 상태를 먼저 본다 — 이미 반영된 수정은 다시 덮지 않는다.
+        if resume_checkpoint_on() and "exec" not in _rskip:
+            try:
+                _cfs = checkpoint_resume_file_state(args.ticket, _rpaths)
+                if _cfs.get("found"):
+                    report["checkpoint_file_state"] = _cfs
+                    if _cfs.get("block_duplicate_edit"):
+                        _rskip = list(_rskip) + ["exec"]
+                        report["checkpoint_duplicate_edit_blocked"] = True
+            except Exception:
+                pass
         if _rskip:
             prep_warm_cancel()  # RESUME_OK(건너뛰기/재검증) 경로 — 앞서 시작한 warm 이 v11 영수증을 덮지 않게 폐기
     if _retry_prep is not None:
@@ -5242,6 +5951,8 @@ def main():
         # 중단 후 재개: 이미 커밋된 prep 는 다시 돌리지 않는다(중복 실행 0).
         report["prep"] = {"stage": "prep", "skipped": True, "reason": "resume_committed_step",
                           "resumed_from": _rinfo.get("resume_from"), "input_rev": _rinfo.get("input_rev")}
+    elif _dag1_prep is not None:
+        report["prep"] = _dag1_prep
     else:
         report["prep"] = stage_prep(args.goal or report["query"], args.ticket, args.paths, no_llm=args.no_llm, artifact_path=args.artifact)
     _stg = stage_signal("prep", ticket=args.ticket, res=report["prep"], paths=args.paths)

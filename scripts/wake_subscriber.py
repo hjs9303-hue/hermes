@@ -24,6 +24,9 @@ COOLDOWN = 300
 PICKLE1_COOLDOWN = 1800  # 261217-59: 피클1 협업 감시 30분 주기
 SKIP_WHO = {"nvidia_team", "openrouter_team", "any", "all", "전체", "모두",
             "총괄팀", "실행팀", "지원팀", "미정", "unknown"}
+# 270101 P0-A: codex_auto 1~3은 전용 타이머로만 기동(wake_subscriber 경유 빈손 선점 차단). 롤백: WAKE_SKIP_CODEX_AUTO_V1=0
+if os.environ.get("WAKE_SKIP_CODEX_AUTO_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+    SKIP_WHO = SKIP_WHO | {"codex_auto", "codex_auto_2", "codex_auto_3"}
 last = {}
 
 # ---------- 261226-141: workers_registry 정본 보장 + 별칭→정본 ID + 2단 필터 (WAKE_REGISTRY_V1=0 / HIVE_FILTER_V1=0 즉시 롤백) ----------
