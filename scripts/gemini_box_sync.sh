@@ -5,7 +5,7 @@
 # - 마운트 실패도 성공(exit 0)으로 숨기지 않는다.
 # - 상위 폴더 .md.md 복제 정리: .md와 동일하면 아카이브, 짝이 없으면 .md로 정본화.
 set -uo pipefail
-DST=/mnt/nas_10tb/hermes/04_에이전트_협업/공유/제미나이_함
+DST=/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함
 LOG=/home/fred9303/.hermes/logs/gemini_box_sync.log
 STATE=/home/fred9303/.hermes/state/gemini_box_sync_alert.json
 BUS=/home/fred9303/.hermes/scripts/team_bus.py

@@ -40,6 +40,16 @@ def _now_dt() -> datetime:
     return datetime.now(KST)
 
 
+def kv_guard_enabled(env=None) -> bool:
+    """270102 SEC⑤ 스위치. KV_STATE_GUARD_V1=0 이면 write-if-changed·충돌 검사 비활성(1초 롤백)."""
+    _env = env if env is not None else os.environ
+    return str(_env.get("KV_STATE_GUARD_V1", "1")).strip() != "0"
+
+
+def _db_file_path(db_path: str | Path | None = None) -> Path:
+    return Path(db_path) if db_path else DEFAULT_DB_PATH
+
+
 def _now_iso() -> str:
     return _now_dt().isoformat()
 
@@ -124,12 +134,23 @@ def kv_set(
     ttl_sec: int | None = None,
     db_path: str | Path | None = None,
 ) -> bool:
-    """Write key -> JSON value into kv_state."""
+    """Write key -> JSON value into kv_state.
+
+    270102 SEC⑤(KV_STATE_GUARD_V1): 이미 저장된 값·TTL 이 그대로면 UPSERT 를 건너뛴다(write if changed).
+    단, 양수 TTL 은 호출할 때마다 만료시각을 갱신하는 계약이므로 같은 값이라도 쓴다.
+    반환값(bool)과 시그니처는 예전 그대로다. KV_STATE_GUARD_V1=0 이면 항상 쓴다(롤백).
+    """
     payload = json.dumps(value, ensure_ascii=False)
     now_iso = _now_iso()
     ttl_val = int(ttl_sec) if ttl_sec is not None else None
     conn = _connect(db_path)
     try:
+        if kv_guard_enabled() and (ttl_val is None or ttl_val <= 0):
+            row = conn.execute(
+                "SELECT value_json, ttl_sec FROM kv_state WHERE key = ?", (key,)
+            ).fetchone()
+            if row is not None and row[0] == payload and (row[1] is None or int(row[1]) <= 0):
+                return True  # 동일 값 · 비TTL → 불필요 저장 생략
         conn.execute(
             """
             INSERT INTO kv_state (key, value_json, updated_at, ttl_sec)
@@ -143,6 +164,132 @@ def kv_set(
         )
         conn.commit()
         return True
+    finally:
+        conn.close()
+
+
+def kv_get_meta(key: str, db_path: str | Path | None = None) -> dict | None:
+    """키의 버전(updated_at)·TTL·DB 파일 mtime 메타만 읽는다(읽기 전용 · 값은 안 돌려줌)."""
+    conn = _connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT value_json, updated_at, ttl_sec FROM kv_state WHERE key = ?", (key,)
+        ).fetchone()
+    finally:
+        conn.close()
+    p = _db_file_path(db_path)
+    try:
+        mtime = p.stat().st_mtime
+    except OSError:
+        mtime = None
+    if row is None:
+        return None
+    value_json, updated_at, ttl_sec = row
+    dt = _parse_iso(updated_at)
+    age = None if dt is None else max(0.0, (_now_dt() - dt).total_seconds())
+    expired = bool(ttl_sec is not None and int(ttl_sec) > 0 and age is not None and age > int(ttl_sec))
+    return {
+        "key": key, "updated_at": updated_at, "ttl_sec": ttl_sec,
+        "age_sec": None if age is None else round(age, 1),
+        "ttl_expired": expired, "db_mtime": mtime,
+    }
+
+
+def kv_check_state(
+    key: str,
+    *,
+    seen_updated_at: str | None = None,
+    max_age_sec: float | None = None,
+    expected_db_mtime: float | None = None,
+    db_path: str | Path | None = None,
+) -> dict:
+    """동시 기록 충돌(버전 불일치)·오래된 상태(updated_at 경과/mtime 변화) 검사 헬퍼(읽기 전용).
+
+    - seen_updated_at: 호출자가 마지막으로 본 updated_at(버전). 다르거나 행이 사라졌으면 conflict=True.
+    - max_age_sec: updated_at 이후 이 시간을 넘었거나 행이 없으면 stale=True.
+    - expected_db_mtime: 그때 본 DB 파일 mtime. 지금 mtime 과 다르면 db_changed=True(다른 기록자 있었음).
+    - 강제 차단하지 않는다 — 판정만 돌려준다. KV_STATE_GUARD_V1=0 이면 enabled=False.
+    """
+    if not kv_guard_enabled():
+        return {"enabled": False, "ok": False, "read_only": True,
+                "reason": "KV_STATE_GUARD_V1=0 (롤백)", "key": key}
+    meta = kv_get_meta(key, db_path=db_path)
+    exists = meta is not None
+    cur_ver = meta["updated_at"] if exists else None
+    conflict = bool(seen_updated_at is not None and (not exists or str(cur_ver) != str(seen_updated_at)))
+    age = meta["age_sec"] if exists else None
+    if max_age_sec is None:
+        stale = False
+    else:
+        stale = bool(not exists or age is None or float(age) > float(max_age_sec))
+    db_mtime = meta["db_mtime"] if exists else None
+    if db_mtime is None:
+        try:
+            db_mtime = _db_file_path(db_path).stat().st_mtime
+        except OSError:
+            db_mtime = None
+    db_changed = None
+    if expected_db_mtime is not None and db_mtime is not None:
+        db_changed = abs(float(db_mtime) - float(expected_db_mtime)) > 1e-6
+    return {
+        "enabled": True, "ok": True, "read_only": True, "key": key,
+        "exists": exists, "conflict": conflict, "stale": stale,
+        "current_updated_at": cur_ver, "seen_updated_at": seen_updated_at,
+        "age_sec": age, "db_mtime": db_mtime, "db_changed": db_changed,
+        "ttl_expired": bool(meta["ttl_expired"]) if exists else None,
+    }
+
+
+def kv_compare_and_set(
+    key: str,
+    value,
+    expected_updated_at: str | None = None,
+    ttl_sec: int | None = None,
+    db_path: str | Path | None = None,
+) -> dict:
+    """버전이 일치할 때만 쓰는 조건부 저장(CAS) — 동시 기록 충돌을 호출자가 안전하게 감지한다.
+
+    expected_updated_at=None 이면 '키가 아직 없어야 함(신규 생성)' 을 뜻한다.
+    반환: {enabled, ok, conflict, written, current_updated_at, expected_updated_at, updated_at}.
+    KV_STATE_GUARD_V1=0 이면 조건 없이 kv_set 으로 폴백한다(롤백).
+    """
+    if not kv_guard_enabled():
+        return {"enabled": False, "ok": bool(kv_set(key, value, ttl_sec=ttl_sec, db_path=db_path)),
+                "conflict": False, "written": True,
+                "current_updated_at": None, "expected_updated_at": expected_updated_at,
+                "updated_at": None}
+    payload = json.dumps(value, ensure_ascii=False)
+    now_iso = _now_iso()
+    ttl_val = int(ttl_sec) if ttl_sec is not None else None
+    conn = _connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT updated_at FROM kv_state WHERE key = ?", (key,)
+        ).fetchone()
+        cur = row[0] if row is not None else None
+        mismatch = (expected_updated_at is None and cur is not None) or \
+                   (expected_updated_at is not None and (cur is None or str(cur) != str(expected_updated_at)))
+        if mismatch:
+            conn.rollback()
+            return {"enabled": True, "ok": False, "conflict": True, "written": False,
+                    "current_updated_at": cur, "expected_updated_at": expected_updated_at,
+                    "updated_at": cur}
+        conn.execute(
+            """
+            INSERT INTO kv_state (key, value_json, updated_at, ttl_sec)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value_json = excluded.value_json,
+                updated_at = excluded.updated_at,
+                ttl_sec = excluded.ttl_sec
+            """,
+            (key, payload, now_iso, ttl_val),
+        )
+        conn.commit()
+        return {"enabled": True, "ok": True, "conflict": False, "written": True,
+                "current_updated_at": cur, "expected_updated_at": expected_updated_at,
+                "updated_at": now_iso}
     finally:
         conn.close()
 
@@ -247,6 +394,23 @@ def selftest() -> int:
         assert hb2["consecutive_zero_count"] == 2
         hb3 = record_collector_heartbeat("naver_cafe", 5, db_path=db)
         assert hb3["consecutive_zero_count"] == 0 and hb3["last_ok_ts"] != ""
+        # 270102 SEC⑤: write if changed — 같은 값 재저장은 updated_at 을 안 바꿈
+        assert kv_set("test:same", {"v": 1}, db_path=db) is True
+        _m1 = kv_get_meta("test:same", db_path=db)
+        time.sleep(0.01)
+        assert kv_set("test:same", {"v": 1}, db_path=db) is True
+        _m2 = kv_get_meta("test:same", db_path=db)
+        assert _m1["updated_at"] == _m2["updated_at"], "same value must skip write"
+        # 버전 충돌·오래된 상태 검사
+        _chk = kv_check_state("test:same", seen_updated_at="1999-01-01T00:00:00+09:00", max_age_sec=-1.0, db_path=db)
+        assert _chk["enabled"] and _chk["conflict"] is True and _chk["stale"] is True
+        # CAS: 맞는 버전이면 쓰고, 다른 버전이면 충돌
+        _cas1 = kv_compare_and_set("test:cas", {"n": 1}, expected_updated_at=None, db_path=db)
+        assert _cas1["ok"] and _cas1["written"]
+        _cas2 = kv_compare_and_set("test:cas", {"n": 2}, expected_updated_at="1999-01-01T00:00:00+09:00", db_path=db)
+        assert _cas2["conflict"] is True and not _cas2["written"]
+        _cas3 = kv_compare_and_set("test:cas", {"n": 3}, expected_updated_at=_cas1["updated_at"], db_path=db)
+        assert not _cas3["conflict"] and kv_get("test:cas", db_path=db) == {"n": 3}
     print("KV_STATE_SELFTEST_OK")
     return 0
 

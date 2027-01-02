@@ -24,6 +24,8 @@
   skill_router.py --mcp [--load1 N] [--d N] [--lock]  필요한 MCP 한 종 선택 로드 힌트
   skill_router.py --expand "/회고 ..."     8대 단축 명령 확장
   skill_router.py --plan "<text>"          다중 조합 계획 JSON(레시피 우선·next 연쇄·의도 가드)
+  270102-132 작업 입구 환류: --json/--plan/--match 결과에 entry_parts(기존 부품 강제검색·영수증) ·
+  entry_lessons(kg.db 교훈 자동조회·reuse 누적)를 붙인다. SKILL_ROUTER_ENTRY_FEEDBACK_V1=0 → 1초 롤백.
 
 규칙: 어떤 입력이든 1~3개. 스킬 목록·SKILL.md 전체를 통째로 읽지 않고, 라우터가 고른
 것만 읽는다. 이 밖의 스킬은 필요할 때만 다시 묻는다.
@@ -144,6 +146,228 @@ CMD_MAP = {
 # 261220-SKL1: 0원 매칭 입구 차단 규칙
 _MATCH_BLOCK = ('ready: false', 'ready:false', 'superseded_by', 'dup_of', 'completed_at')
 _BLOCK_PATHS = ('인우/', '/인우', 'flag')
+
+
+# ══════════════ 2027-01-02 270102-132: 작업 입구 환류 03·07 ══════════════
+#  작업 입구(claim→skill_router --json/--plan/--match)에서
+#   03) 기존 부품(auto_asset_index.tsv) 강제검색 결과(entry_parts)와 활용 영수증 1줄 자동 기록
+#   07) kg.db hive_lessons 교훈 자동조회(entry_lessons) → 매칭 교훈 reuse_count 1회 누적(결과 축적)
+#  을 라우팅 결과에 붙인다. 모든 실패는 삼켜 라우팅을 막지 않는다(fail-open).
+#  1초 롤백: SKILL_ROUTER_ENTRY_FEEDBACK_V1=0 → 반환 100% 종전과 동일.
+ENTRY_FEEDBACK_V1 = os.environ.get('SKILL_ROUTER_ENTRY_FEEDBACK_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no', '')
+ENTRY_PARTS_TOP = 3
+ENTRY_LESSONS_TOP = 2
+ENTRY_RECEIPT_PATH = os.environ.get('SKILL_ROUTER_ENTRY_RECEIPT') or os.path.expanduser('~/.hermes/state/skill_router_entry_receipts.jsonl')
+ENTRY_ASSET_TSV = os.environ.get('MAP_AUTO_INDEX_TSV') or os.path.expanduser('~/.hermes/data/auto_asset_index.tsv')
+ENTRY_KG_DB = os.environ.get('SKILL_ROUTER_ENTRY_KG_DB') or os.path.expanduser('~/.hermes/data/kg.db')
+_ENTRY_STOP = frozenset(('the', 'and', 'for', 'with', 'python3', 'home', 'fred9303', 'hermes', 'scripts', 'script',
+                         'ticket', 'python', 'json', 'http', 'https', 'com', 'true', 'false', 'none',
+                         '2027', '2026', '20270102', '012', '02', '01', '03', '07'))
+_ENTRY_CACHE = {}
+
+
+def _entry_module(name):
+    """기존 부품 모듈을 경로에서 지연 로드(새 코어·새 DB 0)."""
+    import importlib.util
+    p = os.path.join(HERE, name + '.py')
+    if not os.path.isfile(p):
+        return None
+    try:
+        mtime = os.stat(p).st_mtime_ns
+    except OSError:
+        return None
+    key = 'mod:' + name
+    c = _ENTRY_CACHE.get(key)
+    if c and c[0] == mtime:
+        return c[1]
+    try:
+        spec = importlib.util.spec_from_file_location('_sr_entry_' + name, p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception:
+        return None
+    _ENTRY_CACHE[key] = (mtime, mod)
+    return mod
+
+
+def _entry_keywords(text, limit=12):
+    """부품 검색 토큰: 파일명·식별자(영문·._-)를 우선하고 한글 낱말을 보탠다."""
+    ascii_toks, ko_toks = [], []
+    for w in re.findall(r'[0-9A-Za-z가-힣][0-9A-Za-z가-힣_.-]{1,}', str(text or '')):
+        w = w.strip('._-').lower()
+        if len(w) < 2 or w in _ENTRY_STOP:
+            continue
+        if w.isdigit() and len(w) < 4:
+            continue
+        if re.fullmatch(r'[0-9a-z_.-]+', w):
+            if '.' in w or '_' in w or len(w) >= 5:
+                ascii_toks.append(w)
+            else:
+                ko_toks.append(w)
+        else:
+            ko_toks.append(w)
+    out = []
+    for w in ascii_toks + ko_toks:
+        if w not in out:
+            out.append(w)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _entry_parts(text):
+    """03: 기존 부품(auto_asset_index.tsv) 강제검색 — 상위 후보·색인 해시."""
+    out = {'hits': 0, 'top': [], 'source': 'auto_asset_index', 'keywords': [], 'index_sha8': '', 'rows': 0}
+    ml = _entry_module('map_lookup')
+    rows = None
+    if ml is not None:
+        try:
+            rows = ml.load_rows(ENTRY_ASSET_TSV)
+        except Exception:
+            rows = None
+    if not rows:
+        return out
+    import hashlib as _hl
+    try:
+        out['index_sha8'] = _hl.sha256(open(ENTRY_ASSET_TSV, 'rb').read()).hexdigest()[:8]
+    except OSError:
+        pass
+    kws = _entry_keywords(text)
+    out['keywords'] = kws
+    out['rows'] = len(rows)
+    if not kws:
+        return out
+    top, seen = [], set()
+    for r in rows:
+        nm = str(r.get('name') or '')
+        hay = ' '.join(str(r.get(c) or '') for c in ('status', 'kind', 'name', 'path', 'note')).lower()
+        sc = 0
+        for k in kws:
+            if k in hay:
+                if k in nm.lower():
+                    sc += 5 if ('.' in k or '_' in k) else 3
+                else:
+                    sc += 1
+        if sc and str(r.get('status') or '') == 'WIRED':
+            sc += 2
+        if sc <= 0:
+            continue
+        key = nm + '|' + str(r.get('path') or '')
+        if key in seen:
+            continue
+        seen.add(key)
+        top.append({'name': nm, 'path': str(r.get('path') or ''), 'status': str(r.get('status') or ''),
+                    'kind': str(r.get('kind') or ''), 'score': sc})
+    top.sort(key=lambda x: (-x['score'], x['name']))
+    out['top'] = top[:ENTRY_PARTS_TOP]
+    out['hits'] = len(out['top'])
+    return out
+
+
+def _entry_lessons(text):
+    """07: kg.db hive_lessons 교훈 자동조회 → 매칭 교훈 reuse_count 1회 누적."""
+    out = {'hits': 0, 'top': [], 'source': 'kg.db:hive_lessons', 'reuse_counted': []}
+    lr = _entry_module('lesson_reuse_0tok')
+    if lr is None or not os.path.isfile(ENTRY_KG_DB):
+        return out
+    try:
+        if not lr.flag_enabled():
+            out['skipped'] = 'LESSON_REUSE_0TOK=0'
+            return out
+        got = lr.match_lessons(ENTRY_KG_DB, query_text=str(text or '')[:800], limit=ENTRY_LESSONS_TOP)
+    except Exception:
+        return out
+    import hashlib as _hl
+    qh = _hl.sha1(re.sub(r'\s+', ' ', str(text or '')[:800]).strip().encode('utf-8', 'ignore')).hexdigest()[:16]
+    top = []
+    for m in (got or []):
+        try:
+            lid = int(m.get('id') or 0)
+        except Exception:
+            continue
+        top.append({'id': lid, 'scope': str(m.get('scope') or ''),
+                    'symptom': str(m.get('symptom') or '')[:160], 'fix': str(m.get('fix') or '')[:200],
+                    'score': m.get('score')})
+        try:
+            r = lr.apply_reuse(ENTRY_KG_DB, lid, 'entry:%s:%s' % (qh, lid))
+            if isinstance(r, dict) and r.get('ok') and not r.get('duplicate'):
+                out['reuse_counted'].append(lid)
+        except Exception:
+            pass
+    out['hits'] = len(top)
+    out['top'] = top
+    return out
+
+
+def _entry_receipt_dup(rec, path=None):
+    """직전 영수증과 같은 사건(q·부품·교훈)이면 중복으로 본다(동일 작업 2회 호출 시 중복 기록 0)."""
+    path = path or ENTRY_RECEIPT_PATH
+    try:
+        with open(path, 'rb') as fh:
+            fh.seek(0, 2)
+            size = fh.tell()
+            fh.seek(max(0, size - 4000))
+            tail = fh.read().decode('utf-8', 'ignore').splitlines()
+        if not tail:
+            return False
+        last = json.loads(tail[-1])
+        return (last.get('q_sha1') == rec.get('q_sha1') and last.get('parts_top') == rec.get('parts_top')
+                and last.get('lesson_ids') == rec.get('lesson_ids'))
+    except Exception:
+        return False
+
+
+def _entry_feedback(text, result, mode='route'):
+    """작업 입구 환류: 기존 부품 강제검색(03) + kg.db 교훈 자동조회(07) 결과를 붙이고 영수증 1줄 기록."""
+    if not ENTRY_FEEDBACK_V1 or not isinstance(result, dict):
+        return result
+    if result.get('blocked') or result.get('error'):
+        return result
+    try:
+        import time as _t
+        import hashlib as _hl
+        t0 = _t.monotonic()
+        parts = _entry_parts(text)
+        lessons = _entry_lessons(text)
+        rec = {'ts': _t.strftime('%Y-%m-%dT%H:%M:%S+09:00'), 'mode': mode,
+               'q_sha1': _hl.sha1(str(text or '')[:800].encode('utf-8', 'ignore')).hexdigest()[:16],
+               'keywords': parts.get('keywords', []), 'parts_hits': parts.get('hits', 0),
+               'parts_top': [x.get('name') for x in (parts.get('top') or [])][:3],
+               'top_path': (parts.get('top') or [{}])[0].get('path', '') if parts.get('top') else '',
+               'index_sha8': parts.get('index_sha8', ''), 'rows': parts.get('rows', 0),
+               'lessons_hits': lessons.get('hits', 0),
+               'lesson_ids': [x.get('id') for x in (lessons.get('top') or [])],
+               'reuse_counted': lessons.get('reuse_counted', []),
+               'ms': round((_t.monotonic() - t0) * 1000, 1)}
+        dup = _entry_receipt_dup(rec)
+        rec['duplicate'] = bool(dup)
+        written = False
+        if not dup:
+            try:
+                d = os.path.dirname(ENTRY_RECEIPT_PATH)
+                if d:
+                    os.makedirs(d, exist_ok=True)
+                with open(ENTRY_RECEIPT_PATH, 'a', encoding='utf-8') as fh:
+                    fh.write(json.dumps(rec, ensure_ascii=False) + '\n')
+                written = True
+            except OSError:
+                pass
+        result['entry_parts'] = {'hits': parts.get('hits', 0), 'top': parts.get('top', []),
+                                 'source': parts.get('source'), 'index_sha8': parts.get('index_sha8', '')}
+        result['entry_lessons'] = {'hits': lessons.get('hits', 0), 'top': lessons.get('top', []),
+                                   'source': lessons.get('source')}
+        extra = []
+        if rec['parts_hits']:
+            extra.append('기존 부품 후보 %d(%s)' % (rec['parts_hits'], os.path.basename(str(rec['top_path'] or ''))))
+        if rec['lessons_hits']:
+            extra.append('kg.db 교훈 %d건' % rec['lessons_hits'])
+        if extra:
+            line = '입구 환류: ' + ' · '.join(extra) + ' — entry_parts/entry_lessons 참고'
+            note = str(result.get('note') or '').rstrip()
+            result['note'] = (note + '\n' + line) if note else line
+        return result
+    except Exception:
+        return result
 
 
 def expand_slash_cmd(text):
@@ -1440,11 +1664,12 @@ def main(argv=None):
         return 0
     if args and args[0] == '--plan':
         _rest = [a for a in args[1:] if a != '--json']
-        print(json.dumps(plan(expand_slash_cmd(' '.join(_rest))), ensure_ascii=False))
+        _q = expand_slash_cmd(' '.join(_rest))
+        print(json.dumps(_entry_feedback(_q, plan(_q), mode='plan'), ensure_ascii=False))
         return 0
     if args and args[0] == '--match':
         _rest = [a for a in args[1:] if a != '--json']
-        res = match(' '.join(_rest))
+        res = _entry_feedback(' '.join(_rest), match(' '.join(_rest)), mode='match')
         if '--json' in args[1:]:
             print(json.dumps(res, ensure_ascii=False))
             if res.get('blocked'):
@@ -1489,7 +1714,7 @@ def main(argv=None):
         args = args[1:]
     text = expand_slash_cmd(' '.join(args))
     if as_json:
-        print(json.dumps(route(text), ensure_ascii=False))
+        print(json.dumps(_entry_feedback(text, route(text), mode='route'), ensure_ascii=False))
         return 0
     show(text)
     return 0

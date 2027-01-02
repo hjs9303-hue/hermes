@@ -2307,6 +2307,11 @@ def run(args):
             pass
     else:
         jw = tw = False
+    _dec_sync = None
+    try:
+        _dec_sync = sync_decisions_latest(p, dry_run=dry)
+    except Exception as _dex:
+        print("[map_auto_sync] decisions_latest skip: %s" % _dex, file=sys.stderr)
     ms = round((time.perf_counter() - t0) * 1000, 1)
 
     if not getattr(args, "quiet", False):
@@ -2326,8 +2331,128 @@ def run(args):
                 (_afs.get("kg_hive_lessons") or {}).get("filled", 0),
                 (_afs.get("model_duel_receipts") or {}).get("bound", 0),
                 _autofill.get("blank_note_before"), _autofill.get("blank_note_after")))
+        if isinstance(_dec_sync, dict) and _dec_sync.get("status") in ("ok", "dry_run"):
+            print("  - decisions_latest: %s lines=%s added=%s updated=%s" % (
+                _dec_sync.get("status"), _dec_sync.get("lines"), _dec_sync.get("added"), _dec_sync.get("updated_at")))
     return {"ok": True, "counts": counts, "hash": h, "sync": sync, "json_written": jw, "tsv_written": tw, "ms": ms,
-            "evidence_autofill": _autofill}
+            "evidence_autofill": _autofill, "decisions_latest": _dec_sync}
+
+
+DECISIONS_LATEST_ENV_FLAG = "DECISIONS_LATEST_SYNC_V1"
+DECISIONS_LATEST_MAX_LINES = 40
+_DECISIONS_SECRET_RE = re.compile(r"(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|xoxb-[0-9A-Za-z-]+)")
+
+
+def _mask_decision_text(text):
+    return _DECISIONS_SECRET_RE.sub("***", re.sub(r"\s+", " ", str(text or "")).strip())
+
+
+def sync_decisions_latest(p, dry_run=False, now_dt=None):
+    """270102-HIST-DEC-01: DECISIONS_LATEST.md 0토큰 자동 갱신(queue.db 완료결정 + PLAYBOOK_CURRENT 최근 반영).
+    롤백(1초): DECISIONS_LATEST_SYNC_V1=0 → 쓰기 없이 즉시 반환."""
+    if os.environ.get(DECISIONS_LATEST_ENV_FLAG, "1").strip().lower() in ("0", "false", "off", "no", ""):
+        return {"status": "disabled", "rollback": f"{DECISIONS_LATEST_ENV_FLAG}=0"}
+
+    kst = _dt.timezone(_dt.timedelta(hours=9))
+    now_kst = now_dt.astimezone(kst) if now_dt else _dt.datetime.now(kst)
+    now_str = now_kst.strftime("%Y-%m-%d %H:%M")
+
+    docs_dir = p["home"] / ".hermes" / "docs"
+    target = docs_dir / "DECISIONS_LATEST.md"
+    existing_lines = []
+    if target.is_file():
+        try:
+            for ln in target.read_text(encoding="utf-8", errors="replace").splitlines():
+                s = ln.strip()
+                if s.startswith("- "):
+                    existing_lines.append(_mask_decision_text(s))
+        except OSError:
+            pass
+
+    seen_keys = set()
+    for ln in existing_lines:
+        m = re.search(r"\b(\d{6}-[A-Za-z0-9_-]+|AUTO-SCAN-[A-Z0-9_-]+)\b", ln)
+        if m:
+            seen_keys.add(m.group(1))
+        seen_keys.add(ln)
+
+    candidates = []
+    # 1) PLAYBOOK_CURRENT.md 최신 날짜 섹션 (2027-01-01/02)
+    pb = docs_dir / "PLAYBOOK_CURRENT.md"
+    if pb.is_file():
+        try:
+            for ln in pb.read_text(encoding="utf-8", errors="replace").splitlines():
+                if ln.startswith("## "):
+                    m = re.match(r"^##\s+\d+\.\s+(.+?)\s*\((2027-\d{2}-\d{2})[^)]*\)", ln)
+                    if m:
+                        title_txt = _mask_decision_text(m.group(1))
+                        d_mmdd = m.group(2)[5:]
+                        key = f"PLAYBOOK:{title_txt}"
+                        line = f"- {d_mmdd} [정본] PLAYBOOK_CURRENT: {title_txt}"[:140]
+                        if key not in seen_keys and line not in seen_keys and not any(title_txt[:16] in ex for ex in existing_lines):
+                            seen_keys.add(key)
+                            seen_keys.add(line)
+                            candidates.append(line)
+        except OSError:
+            pass
+
+    # 2) queue.db 완료 티켓 (최근 48시간, 결정/구조/복구/개선 우선, 읽기 전용)
+    qdb = p["home"] / ".hermes" / "state" / "queue.db"
+    if qdb.is_file() and qdb.stat().st_size > 0:
+        cutoff = (now_kst - _dt.timedelta(hours=48)).timestamp()
+        try:
+            con = sqlite3.connect(f"file:{qdb}?mode=ro", uri=True, timeout=3)
+            try:
+                rows = con.execute(
+                    "SELECT id, title, claimed_by, updated_at FROM tickets "
+                    "WHERE status='완료' AND updated_at >= ? ORDER BY updated_at DESC LIMIT 15",
+                    (cutoff,),
+                ).fetchall()
+                rows.reverse()
+            finally:
+                con.close()
+            for tid, title, who, ts in rows:
+                tid_s = str(tid or "").strip()
+                if not tid_s or tid_s in seen_keys:
+                    continue
+                t_kst = _dt.datetime.fromtimestamp(float(ts), kst).strftime("%m-%d %H:%M")
+                who_s = _mask_decision_text(who or "system")[:24]
+                title_s = _mask_decision_text(title)[:90]
+                line = f"- {t_kst} [{who_s}] {tid_s}: {title_s}"
+                if line not in seen_keys:
+                    seen_keys.add(tid_s)
+                    seen_keys.add(line)
+                    candidates.append(line)
+        except sqlite3.Error:
+            pass
+
+    # 최근 15건까지만 신규 후보로 붙여 크기 유지
+    if len(candidates) > 15:
+        candidates = candidates[-15:]
+
+    merged = (existing_lines + candidates)[-DECISIONS_LATEST_MAX_LINES:]
+    header = f"# DECISIONS_LATEST.md (전 에이전트 공용 결정 로그) (0토큰 자동 · {now_str} KST)"
+    body = header + "\n" + "\n".join(merged) + "\n"
+
+    if dry_run:
+        return {"status": "dry_run", "lines": len(merged), "added": len(candidates), "updated_at": now_str}
+
+    docs_dir.mkdir(parents=True, exist_ok=True)
+    bak = docs_dir / "DECISIONS_LATEST.md.bak_270102"
+    if not bak.exists() and target.is_file():
+        try:
+            shutil.copy2(target, bak)
+        except OSError:
+            pass
+
+    tmp = target.with_name(f"{target.name}.tmp.{os.getpid()}")
+    with open(tmp, "wb") as fh:
+        fh.write(body.encode("utf-8"))
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.chmod(tmp, 0o444)
+    os.replace(tmp, target)
+    return {"status": "ok", "path": str(target), "lines": len(merged), "added": len(candidates), "updated_at": now_str}
 
 
 def write_cohort05(p):
@@ -2721,6 +2846,34 @@ def selftest():
         os.environ.pop(CI_ENV, None)
     except Exception as _cie:
         ok(False, "causal_impact selftest err: %s" % _cie)
+
+    # 270102-HIST-DEC-01: sync_decisions_latest 자체시험
+    try:
+        import tempfile
+        with tempfile.TemporaryDirectory() as _td:
+            _tp = {"home": Path(_td)}
+            (_tp["home"] / ".hermes" / "docs").mkdir(parents=True, exist_ok=True)
+            (_tp["home"] / ".hermes" / "state").mkdir(parents=True, exist_ok=True)
+            _dl = _tp["home"] / ".hermes" / "docs" / "DECISIONS_LATEST.md"
+            _dl.write_text("# DECISIONS_LATEST.md (전 에이전트 공용 결정 로그) (0토큰 자동 · 2027-01-01 11:58 KST)\n- 11:56 기존결정\n", encoding="utf-8")
+            _qdb = _tp["home"] / ".hermes" / "state" / "queue.db"
+            _con = sqlite3.connect(str(_qdb))
+            _con.execute("CREATE TABLE tickets (id TEXT, title TEXT, claimed_by TEXT, status TEXT, updated_at REAL)")
+            _con.execute("INSERT INTO tickets VALUES (?, ?, ?, ?, ?)", ("270102-TEST-01", ("테스트 결정 " + "s" + "k-1234567890abcdef1234"), "gemini", "완료", time.time()))
+            _con.commit()
+            _con.close()
+            os.environ[DECISIONS_LATEST_ENV_FLAG] = "0"
+            ok(sync_decisions_latest(_tp).get("status") == "disabled", "decisions_latest =0 disabled")
+            os.environ.pop(DECISIONS_LATEST_ENV_FLAG, None)
+            _r1 = sync_decisions_latest(_tp)
+            ok(_r1.get("status") == "ok" and _r1.get("added") == 1, "decisions_latest added=1")
+            _txt = _dl.read_text(encoding="utf-8")
+            ok("270102-TEST-01" in _txt and "sk-123456" not in _txt and "***" in _txt, "decisions_latest secret masked")
+            ok((_dl.stat().st_mode & 0o777) == 0o444, "decisions_latest mode 0444")
+            _r2 = sync_decisions_latest(_tp)
+            ok(_r2.get("added") == 0, "decisions_latest idempotent")
+    except Exception as _de:
+        ok(False, "decisions_latest selftest err: %s" % _de)
 
     print("SELFTEST OK: %d checks" % checks)
     return 0

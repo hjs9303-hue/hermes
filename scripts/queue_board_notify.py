@@ -16,17 +16,54 @@ import os
 import uuid
 
 # --- 261217-48 state_wake 훅 ---
+# 270102 D34 ④-1: 완료·차단·반납 신호 → state_wake 연결 실측(감사 1줄 기록) + 영문 단계 별칭 정규화.
+#   롤백(1초): STATE_WAKE_LINK_AUDIT_V1=0 → 감사 기록 없이 기존과 동일하게 emit 만 한다.
+_STATE_WAKE_STAGE_ALIASES = {"blocked": "차단", "block": "차단", "failed": "실패", "fail": "실패",
+                            "returned": "반납", "done": "완료", "hold": "보류", "canceled": "취소"}
+
+
+def _state_wake_link_audit(stage, ticket, who, targets, error=""):
+    try:
+        if os.environ.get("STATE_WAKE_LINK_AUDIT_V1", "1").strip() == "0":
+            return
+        p = os.environ.get("STATE_WAKE_LINK_AUDIT_PATH") or os.path.join(
+            os.path.expanduser("~/.hermes/state"), "state_wake_link_audit.json")
+        try:
+            with open(p, encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            data = {}
+        rows = data.get("rows") if isinstance(data, dict) and isinstance(data.get("rows"), list) else []
+        rows.append({"ts": time.strftime("%F %T"), "stage": str(stage or "")[:20], "ticket": str(ticket or "")[:60],
+                     "who": str(who or "")[:40], "targets": len(targets or []),
+                     "target_names": [str(x) for x in (targets or [])][:8], "error": str(error or "")[:80]})
+        rows = rows[-200:]
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp.%d" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"updated": time.strftime("%F %T"), "rows": rows}, f, ensure_ascii=False)
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
 def _state_wake_emit(stage, ticket="", who=""):
     """상태 변화 1건을 state_wake 로 넘긴다. 실패해도 알림 본선은 계속 간다."""
+    raw_stage = str(stage or "")
+    norm_stage = _STATE_WAKE_STAGE_ALIASES.get(raw_stage.strip().lower(), raw_stage)
     try:
         import sys as _s
         _d = os.path.dirname(os.path.abspath(__file__))
         if _d not in _s.path:
             _s.path.insert(0, _d)
         import state_wake as _sw
-        _sw.emit(stage, ticket=ticket or "", who=who or "")
-    except Exception:
-        pass
+        targets = _sw.emit(norm_stage, ticket=ticket or "", who=who or "")
+        _state_wake_link_audit(norm_stage, ticket or "", who or "", targets or [],
+                               "" if targets else "unmapped_stage")
+        return targets
+    except Exception as _exc:
+        _state_wake_link_audit(norm_stage, ticket or "", who or "", [], type(_exc).__name__)
+        return None
 
 from hermes_secrets import read as _hs_read  # 비밀 단일 입구 (queue_board 와 같은 방식)
 
@@ -412,6 +449,16 @@ def _status_event(stage, status, who, meta, stem, body="", summary="",
         except Exception:
             pass
     title = (meta or {}).get("title") or stem
+    # 270102 D34 ④-5: 차단(장애) 사건 ↔ 복구(완료) 알림을 같은 사건번호로 연결한다.
+    #   롤백(1초): COMM_INCIDENT_LINK_V1=0 → 사건 기록·복구 연결 없이 기존과 동일.
+    _inc = None
+    try:
+        if stage in ("차단", "blocked", "block", "실패", "failed", "fail"):
+            _inc = _incident_link_block(tid, stage, who, title, summary)
+        elif stage in ("완료", "done"):
+            _inc = _incident_link_recover(tid, stage, who)
+    except Exception:
+        _inc = None
     steps = _split_steps(next_steps) or _extract_next_steps(body)
     for d in _STAGE_NEXT.get(stage, _STAGE_NEXT["진행"]):
         if len(steps) >= 3:
@@ -420,6 +467,10 @@ def _status_event(stage, status, who, meta, stem, body="", summary="",
             steps.append(d)
     steps = steps[:3]
     lines = [f"[{tid}] {stage} · 사람: {who} · {title}"]
+    if _inc and stage in ("차단", "blocked", "block", "실패", "failed", "fail"):
+        lines.append(f"사건번호: {_inc.get('incident_id')} (원인: {str(summary or '')[:120]})")
+    elif _inc and stage in ("완료", "done"):
+        lines.append(f"복구 연결: 앞선 차단 사건 {_inc.get('incident_id')} 해소 ({_inc.get('blocked_at') or _inc.get('ts') or ''})")
     if summary:
         lines.append(str(summary)[:500])
     lines.append("다음 할 일:")
@@ -429,8 +480,91 @@ def _status_event(stage, status, who, meta, stem, body="", summary="",
           "summary": "\n".join(lines),
           "ticket_id": tid, "actor": who, "stage": stage,
           "next_steps": steps}
+    if _inc:
+        ev["incident_id"] = _inc.get("incident_id")
+        if stage in ("완료", "done"):
+            ev["recovered_from"] = _inc.get("incident_id")
+            ev["incident_resolved_at"] = _inc.get("resolved_at")
     if files:
         ev["files"] = files
     _r = post_event(ev)
     _state_wake_emit(stage, tid, who)
     return _r
+
+
+def _incident_state_path():
+    return os.environ.get("COMM_INCIDENT_LINKS_PATH") or os.path.join(
+        os.path.expanduser("~/.hermes/state"), "comm_incident_links.json")
+
+
+def _incident_on():
+    return os.environ.get("COMM_INCIDENT_LINK_V1", "1").strip() != "0"
+
+
+def _incident_load():
+    try:
+        with open(_incident_state_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _incident_save(d):
+    try:
+        p = _incident_state_path()
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        rows = d.get("incidents") if isinstance(d.get("incidents"), dict) else {}
+        if len(rows) > 200:
+            keep = sorted(rows.items(), key=lambda kv: str((kv[1] or {}).get("ts") or ""))[-200:]
+            d["incidents"] = dict(keep)
+        tmp = p + ".tmp.%d" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
+def _incident_link_block(tid, stage, who, title, summary):
+    """차단·실패 사건을 사건번호로 기록한다(같은 티켓이 이미 열려 있으면 그 사건번호를 유지)."""
+    if not _incident_on():
+        return None
+    d = _incident_load()
+    rows = d.get("incidents") if isinstance(d.get("incidents"), dict) else {}
+    rec = rows.get(str(tid))
+    now_s = time.strftime("%F %T")
+    if isinstance(rec, dict) and rec.get("status") == "open":
+        rec["last_blocked_at"] = now_s
+        rec["blocks"] = int(rec.get("blocks") or 1) + 1
+    else:
+        rec = {"incident_id": "INC-%s-%d" % (tid, int(time.time())), "ticket": str(tid),
+               "stage": stage, "who": who, "title": str(title or "")[:120],
+               "summary": str(summary or "")[:200], "ts": now_s, "blocked_at": now_s,
+               "status": "open", "blocks": 1}
+    rows[str(tid)] = rec
+    d["incidents"] = rows
+    d["updated"] = now_s
+    _incident_save(d)
+    return rec
+
+
+def _incident_link_recover(tid, stage, who):
+    """같은 티켓의 열린 차단 사건이 있으면 복구로 닫고 그 사건을 돌려준다."""
+    if not _incident_on():
+        return None
+    d = _incident_load()
+    rows = d.get("incidents") if isinstance(d.get("incidents"), dict) else {}
+    rec = rows.get(str(tid))
+    if not isinstance(rec, dict) or rec.get("status") != "open":
+        return None
+    now_s = time.strftime("%F %T")
+    rec["status"] = "resolved"
+    rec["resolved_at"] = now_s
+    rec["resolved_by"] = who
+    rec["resolved_stage"] = stage
+    rows[str(tid)] = rec
+    d["incidents"] = rows
+    d["updated"] = now_s
+    _incident_save(d)
+    return rec

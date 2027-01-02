@@ -1596,7 +1596,8 @@ FORCE_WIRE_RULES = (
      "pattern": rb"\bplaywright\.sync_api\b|sync_playwright\s*\("},
     {"id": "FW-002", "kind": "text_count", "severity": "fail",
      "why": "직접 nvidia/openai HTTP — core_kit.ask_llm(free_llm_helper)을 쓴다",
-     "pattern": rb"integrate\.api\.nvidia\.com|api\.openai\.com"},
+     # 270101-377: api.openai.com/auth 는 JWT 클레임 키(호출 아님)라 제외, /v1 등 실제 엔드포인트는 계속 차단
+     "pattern": rb"integrate\.api\.nvidia\.com|api\.openai\.com(?!/auth\b)"},
     {"id": "FW-003", "kind": "text_count", "severity": "fail",
      "why": "직접 sqlite3.connect(queue.db) — core_kit.queue_counts(queue_ssot_view)를 쓴다",
      "pattern": rb"sqlite3\.connect\([^\n]{0,240}queue[^\n]{0,100}\.db"},
@@ -1868,6 +1869,14 @@ def force_wire_selftest():
         finally:
             os.environ.pop("FORCE_WIRE_TEST_FIXTURE_V1", None)
         tf.unlink()
+        # 270101-377 카나리아: JWT 클레임 키는 통과, 실제 엔드포인트는 차단
+        (sdir / "jwt_claim.py").write_text("K='https://api.openai" + ".com/auth'\n", encoding="utf-8")
+        rep = force_wire_report(sdir, baseline=base)
+        assert rep["status"] == "ok" and not rep["violations"], rep
+        (sdir / "jwt_claim.py").write_text("U='https://api.openai" + ".com/v1/chat'\n", encoding="utf-8")
+        rep = force_wire_report(sdir, baseline=base)
+        assert rep["status"] == "fail" and any(v["rule"] == "FW-002" for v in rep["violations"]), rep
+        (sdir / "jwt_claim.py").unlink()
         # 레거시 파일에 횟수 추가하면 FAIL(동결 래칫)
         (sdir / "legacy_qa.py").write_text(
             "import os\na=os.getload" + "avg()[0]\nb=os.getload" + "avg()[0]\n", encoding="utf-8")
@@ -3226,14 +3235,32 @@ def _stg_load_state(path=None):
 
 
 def _stg_save_state(d, path=None):
+    import fcntl
     p = pathlib.Path(path) if path else STG_STATE_PATH
+    lock_fh = None
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_name(p.name + ".tmp")
-        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+        lock_fh = open(str(p) + ".lock", "a", encoding="utf-8")
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        merged = d
+        if isinstance(d, dict) and p.exists():
+            try:
+                cur = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(cur, dict):
+                    merged = {**cur, **d}
+            except (OSError, ValueError):
+                pass
+        tmp = p.with_name("%s.tmp.%d" % (p.name, os.getpid()))
+        tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(tmp, p)
     except OSError:
         pass
+    finally:
+        if lock_fh is not None:
+            try:
+                lock_fh.close()
+            except OSError:
+                pass
 
 
 def _stg_http_ok(url, timeout=1.5):
@@ -3523,9 +3550,15 @@ def _stg_archive_refcheck(gone_files, scripts_dir=None, now_ep=None, receipt_sta
     receipts = _rtc_load_json(RTC_IMPACT_RECEIPTS, {})
     receipts = receipts if isinstance(receipts, dict) else {}
     t_end = time.monotonic() + STG_REFCHECK_DEADLINE
+    _active_names = {ap.name for _arel, ap in active}
     for rel in list(gone_files)[:10]:
         name = pathlib.Path(rel).name
         if not name:
+            continue
+        # 261231-361: 같은 이름 파일이 활성 트리에 남아 있으면 아카이브가 아니라
+        # 모듈 폴더로 옮긴 것(zr_modules/load_swap_triage.py) — 참조는 새 위치를
+        # 가리키므로 STG-02 오탐. 롤백 STG_RELOCATED_ACTIVE_V1=0.
+        if _pg_flag_on("STG_RELOCATED_ACTIVE_V1") and name in _active_names:
             continue
         if _rtc_find_archived(name, archive_dirs=archive_dirs) is None:
             continue  # 아카이브에 없으면 RTC-04(delete=0)가 판정한다
@@ -4150,6 +4183,15 @@ def rule_to_code_selftest():
                                        archive_dirs=[adir], live_http=False, now=_t_now)
             assert not any(v["rule"] == "STG-02" for v in s2b["violations"]), s2b
             assert not any(w.startswith("STG-02:") for w in s2b["warnings"]), s2b
+            # 261231-361: 활성 트리에 같은 이름이 남아 있으면(모듈 폴더로 이동) 오탐 금지,
+            # 진짜 아카이브+참조(위 s2)는 계속 잡힌다.
+            (sdir / "moved").mkdir(exist_ok=True)
+            (sdir / "moved" / "old.py").write_text("v = 2\n", encoding="utf-8")
+            (sdir / "newpart.py").write_text("run('moved/old.py')\n", encoding="utf-8")
+            s2c = skill_to_gate_report(scripts_dir=sdir, baseline=base, state_path=state,
+                                       gone_files=["old.py"], stg_state_path=_stg_state4,
+                                       archive_dirs=[adir], live_http=False, now=_t_now)
+            assert not any(v["rule"] == "STG-02" for v in s2c["violations"]), s2c
         finally:
             globals()["RTC_IMPACT_RECEIPTS"] = _old_rcpt
         # 7c) STG-03: 변경 코드에 런타임 rc=0 영수증 없으면 경고, receipt 넣으면 사라짐

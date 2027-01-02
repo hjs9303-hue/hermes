@@ -120,10 +120,10 @@ def calc_token_scorecard(metrics: dict) -> dict:
     free_pct = round(free_ok / max(1, free_ok + free_fail) * 100, 1)
     waste_pct = round(empty_24h / max(1, done_24h + empty_24h) * 100, 1)
     est_base = done_24h * 3000
-    save_pct = round(max(0.0, (est_base - tok_24h) / max(1, est_base) * 100), 1)
+    save_pct = round((est_base - tok_24h) / max(1, est_base) * 100, 1)  # 270102 오푸스 감사: 적자 숨김(max 0.0) 제거
     return {
         "enabled": True,
-        "line1": f"0토큰 {zero_pct}% · 무료LLM 성공 {free_pct}% · 추정절감 {save_pct}%",
+        "line1": f"0토큰 미측정 · 무료LLM 성공 {free_pct}% · 추정절감 {save_pct}%",
         "line2": f"헛호출 낭비 {waste_pct}% ({empty_24h}건) · 실사용 {tok_24h:,} tok / {done_24h}건",
     }
 

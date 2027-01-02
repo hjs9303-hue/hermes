@@ -15,6 +15,7 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -25,6 +26,20 @@ LOCK_PATH = "/dev/shm/account_health.lock"
 TEAM_BUS_PY = "/home/fred9303/.hermes/scripts/team_bus.py"
 # 261227-156: 8088 직접 게시는 queue_board_notify.post_event 정본으로 교체 (실패 시 Redis 폴백)
 NOTIFY_COOLDOWN_SEC = int(os.getenv("ACCOUNT_HEALTH_NOTIFY_COOLDOWN", "3600"))
+# 270102 TOP③: 장애 계정 반복 호출 감사(읽기 전용) — logs/llm-usage.jsonl + 상태 파일
+LLM_USAGE_LOG = "/home/fred9303/.hermes/logs/llm-usage.jsonl"
+AUDIT_WINDOW_HOURS = float(os.getenv("ACCOUNT_HEALTH_AUDIT_WINDOW_H", "24"))
+AUDIT_MIN_FAILURES = int(os.getenv("ACCOUNT_HEALTH_AUDIT_MIN_FAIL", "3"))
+AUDIT_COOLDOWN_SEC = float(os.getenv("ACCOUNT_HEALTH_AUDIT_COOLDOWN_SEC", "300"))
+# 270102 SEC④: 실패 원인별 회복시간 기준(읽기 전용 추천 쿨다운 · 강제 차단 아님)
+RECOVERY_COOLDOWN_POLICY = {
+    "timeout": {"sec": 900.0, "basis": "600초 타임아웃(예: gemini_cli 9건) — 15분 회복 유예"},
+    "rate_limit": {"sec": 300.0, "basis": "429/분당 한도 — 5분"},
+    "quota_exhausted": {"sec": 3600.0, "basis": "일일 한도 소진 — 60분"},
+    "auth": {"sec": 1800.0, "basis": "401/403 인증 실패 — 30분(재로그인 전 억제 권고)"},
+    "error": {"sec": 300.0, "basis": "기타 오류 — 5분"},
+}
+RECOVERY_COOLDOWN_DEFAULT_SEC = 300.0
 
 _KST = _dt.timezone(_dt.timedelta(hours=9))
 
@@ -343,11 +358,289 @@ def check_oauth_tokens(refresh_within_sec: int = 1800, apply: bool = False, dry_
     }
 
 
+def account_health_audit_enabled(env=None) -> bool:
+    """270102 TOP③ 스위치. ACCOUNT_HEALTH_AUDIT_V1=0 이면 감사 비활성(1초 롤백)."""
+    _env = env if env is not None else os.environ
+    return str(_env.get("ACCOUNT_HEALTH_AUDIT_V1", "1")).strip() != "0"
+
+
+def recommended_cooldown(failure_kinds=None, last_failure_ts=None, now=None) -> dict:
+    """실패 원인별 추천 쿨다운을 계산한다(읽기 전용 · 배정 참고용 · 강제 차단 아님).
+
+    - failure_kinds: {"timeout": 9, ...} 또는 원인 문자열 하나.
+    - 여러 원인이 있으면 가장 긴 회복시간을 추천한다.
+    - 반환 키: recommended_cooldown_sec, recommended_cooldown_basis, recommended_cooldown_until,
+      recommended_cooldown_remaining_sec, recommended_basis_text, assignment_hint(ok|recommend_wait).
+    """
+    kinds = []
+    if isinstance(failure_kinds, dict):
+        kinds = [k for k, v in failure_kinds.items() if v and int(v) > 0]
+    elif isinstance(failure_kinds, str) and failure_kinds:
+        kinds = [failure_kinds]
+    sel = None
+    for k in kinds:
+        ent = RECOVERY_COOLDOWN_POLICY.get(k)
+        if ent and (sel is None or float(ent["sec"]) > float(sel[1]["sec"])):
+            sel = (k, ent)
+    if not kinds:
+        sec, basis, basis_text = 0.0, "no_failure", "실패 없음"
+    elif sel is None:
+        sec, basis, basis_text = RECOVERY_COOLDOWN_DEFAULT_SEC, "unknown_" + ",".join(kinds), "원인 미분류 — 기본 5분"
+    else:
+        sec, basis, basis_text = float(sel[1]["sec"]), sel[0], str(sel[1]["basis"])
+    now_ts = time.time() if now is None else float(now)
+    lf = _parse_ts(last_failure_ts)
+    remaining = 0.0
+    until = None
+    if kinds and lf is not None:
+        until_ts = lf + sec
+        remaining = max(0.0, until_ts - now_ts)
+        until = _now_iso(until_ts)
+    return {
+        "recommended_cooldown_sec": sec,
+        "recommended_cooldown_basis": basis,
+        "recommended_cooldown_until": until,
+        "recommended_cooldown_remaining_sec": round(remaining, 1),
+        "recommended_basis_text": basis_text,
+        "assignment_hint": "recommend_wait" if remaining > 0 else "ok",
+    }
+
+
+def _classify_llm_failure(d: dict) -> str:
+    """llm-usage.jsonl 실패 한 줄을 유형으로 나눈다(읽기 전용)."""
+    err = str(d.get("error") or "").lower()
+    if d.get("skipped") or "rpd_exhausted" in err or "quota" in err or "한도" in err:
+        return "quota_exhausted"
+    if "429" in err or "rate limit" in err or "too many requests" in err or "rpm" in err:
+        return "rate_limit"
+    if "401" in err or "403" in err or "auth" in err or "unauthorized" in err:
+        return "auth"
+    if "timeout" in err or "timed out" in err:
+        return "timeout"
+    try:
+        if d.get("ms") is not None and float(d["ms"]) >= 590000:
+            return "timeout"
+    except (TypeError, ValueError):
+        pass
+    return "error"
+
+
+def audit_retry_candidates(window_hours: float | None = None, *, usage_log: str = LLM_USAGE_LOG,
+                           health_path: str = HEALTH_PATH, now: float | None = None,
+                           min_failures: int | None = None, cooldown_sec: float | None = None) -> dict:
+    """장애/오류/한도도달 계정의 반복 시도 후보를 읽기 전용으로 집계하고 회복 여부를 판정한다.
+
+    - 입력: logs/llm-usage.jsonl 최근 window_hours + /dev/shm/account_health.json 상태.
+    - 반복 시도: 성공 없이 연속 실패한 횟수(repeat_failures), 쿨다운 안에 또 시도한 횟수
+      (attempts_during_cooldown). failures >= min_failures 이면서 반복이 있으면 candidate.
+    - 회복 판정: 성공 이력(success_after_failure) 또는 쿨다운 경과(cooldown_elapsed /
+      상태 파일 reset_at 경과). 상태 파일이 expired 이고 성공 이력이 없으면 미회복.
+    - 로그·상태 파일을 쓰지 않는다(읽기 전용).
+    - 롤백: ACCOUNT_HEALTH_AUDIT_V1=0 → enabled=False 반환.
+    """
+    if not account_health_audit_enabled():
+        return {"enabled": False, "ok": False, "read_only": True,
+                "reason": "ACCOUNT_HEALTH_AUDIT_V1=0 (롤백)",
+                "candidates": [], "accounts": [], "state_accounts": []}
+    now_ts = time.time() if now is None else float(now)
+    win_h = float(AUDIT_WINDOW_HOURS if window_hours is None else window_hours)
+    since_ts = now_ts - max(0.0, win_h) * 3600.0
+    min_fail = int(AUDIT_MIN_FAILURES if min_failures is None else min_failures)
+    cd_sec = float(AUDIT_COOLDOWN_SEC if cooldown_sec is None else cooldown_sec)
+
+    per = {}
+    lines_in_window = 0
+    log_missing = False
+    try:
+        with open(usage_log, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except Exception:
+                    continue
+                if not isinstance(d, dict):
+                    continue
+                ts = _parse_ts(d.get("ts") or d.get("started_at"))
+                if ts is None or ts < since_ts or ts > now_ts + 60:
+                    continue
+                lines_in_window += 1
+                acct = str(d.get("provider") or d.get("source") or "unknown")
+                s = per.get(acct)
+                if s is None:
+                    s = per[acct] = {
+                        "attempts": 0, "failures": 0, "successes": 0, "skipped": 0,
+                        "kinds": {}, "last_failure_ts": 0.0, "last_success_ts": 0.0,
+                        "repeat_failures": 0, "attempts_during_cooldown": 0,
+                        "_streak": 0, "_last_fail_ts": 0.0, "models": set(),
+                    }
+                s["attempts"] += 1
+                mdl = d.get("model_used") or d.get("model")
+                if mdl:
+                    s["models"].add(str(mdl))
+                ok = d.get("ok")
+                err = d.get("error")
+                is_skipped = bool(d.get("skipped"))
+                if ok is False or (err not in (None, "")):
+                    if is_skipped:
+                        s["skipped"] += 1
+                    kind = _classify_llm_failure(d)
+                    s["failures"] += 1
+                    s["kinds"][kind] = s["kinds"].get(kind, 0) + 1
+                    if ts > s["last_failure_ts"]:
+                        s["last_failure_ts"] = ts
+                    if s["_streak"] > 0:  # 직전에도 성공 없이 실패 → 반복 시도
+                        s["repeat_failures"] += 1
+                        if (ts - s["_last_fail_ts"]) <= cd_sec:
+                            s["attempts_during_cooldown"] += 1
+                    s["_streak"] += 1
+                    s["_last_fail_ts"] = ts
+                elif is_skipped:
+                    s["skipped"] += 1
+                else:
+                    s["successes"] += 1
+                    s["last_success_ts"] = max(s["last_success_ts"], ts)
+                    s["_streak"] = 0
+    except Exception:
+        log_missing = True
+
+    try:
+        health = _load_unlocked(health_path)
+    except Exception:
+        health = {"accounts": {}}
+    h_accounts = health.get("accounts") or {}
+
+    rows = []
+    for acct, s in per.items():
+        h_state = None
+        h_reason = ""
+        reset_ts = None
+        h_occ = 0.0
+        for k, v in h_accounts.items():
+            if not isinstance(v, dict):
+                continue
+            if not (k == acct or k.startswith(acct + ":")):
+                continue
+            occ = _parse_ts(v.get("occurred_at")) or 0.0
+            if occ >= h_occ:
+                h_occ = occ
+                h_state = v.get("status")
+                h_reason = str(v.get("reason") or "")
+                reset_ts = _parse_ts(v.get("reset_at"))
+        recovered = None
+        basis = "no_failure"
+        if s["failures"] > 0:
+            if s["last_success_ts"] > s["last_failure_ts"]:
+                recovered, basis = True, "success_after_failure"
+            elif h_state == "cooldown" and reset_ts is not None and s["last_failure_ts"] <= reset_ts:
+                if now_ts >= reset_ts:
+                    recovered, basis = True, "cooldown_elapsed"
+                else:
+                    recovered, basis = False, "in_cooldown"
+            elif h_state == "expired":
+                recovered, basis = False, "expired_no_success"
+            elif h_state == "active" and h_occ >= s["last_failure_ts"]:
+                recovered, basis = True, "health_state_active"
+            elif (now_ts - s["last_failure_ts"]) >= cd_sec:
+                recovered, basis = True, "cooldown_elapsed"
+            else:
+                recovered, basis = False, "cooldown_active"
+        is_candidate = bool(s["failures"] >= min_fail and
+                            (s["repeat_failures"] > 0 or s["attempts_during_cooldown"] > 0))
+        row = {
+            "account": acct,
+            "attempts": s["attempts"],
+            "failures": s["failures"],
+            "successes": s["successes"],
+            "skipped": s["skipped"],
+            "failure_kinds": s["kinds"],
+            "repeat_failures": s["repeat_failures"],
+            "attempts_during_cooldown": s["attempts_during_cooldown"],
+            "last_failure_at": _now_iso(s["last_failure_ts"]) if s["last_failure_ts"] else None,
+            "last_success_at": _now_iso(s["last_success_ts"]) if s["last_success_ts"] else None,
+            "models": sorted(s["models"])[:5],
+            "health_status": h_state,
+            "health_reason": h_reason,
+            "recovered": recovered,
+            "recovery_basis": basis,
+            "candidate": is_candidate,
+        }
+        # 270102 SEC④: 배정이 읽는 읽기 전용 추천 쿨다운 필드(강제 차단 아님 · 기존 키 불변)
+        row.update(recommended_cooldown(s["kinds"], s["last_failure_ts"], now=now_ts))
+        rows.append(row)
+    rows.sort(key=lambda r: (not r["candidate"], -r["failures"], -r["attempts"], r["account"]))
+
+    state_accounts = []
+    for k, v in sorted(h_accounts.items()):
+        if not isinstance(v, dict):
+            continue
+        st = v.get("status")
+        if st not in ("cooldown", "expired"):
+            continue
+        occ = _parse_ts(v.get("occurred_at")) or 0.0
+        rst = _parse_ts(v.get("reset_at"))
+        if st == "cooldown":
+            prefix = k.split(":", 1)[0]
+            last_fail = max((s["last_failure_ts"] for a, s in per.items()
+                             if a == prefix or a.startswith(prefix + ":")), default=0.0)
+            rec = rst is not None and now_ts >= rst
+            basis = "cooldown_elapsed" if rec else "in_cooldown"
+            if rec and rst is not None and last_fail > rst:
+                rec, basis = False, "cooldown_active"
+        else:
+            prefix = k.split(":", 1)[0]
+            succ = max((s["last_success_ts"] for a, s in per.items()
+                        if a == prefix or a.startswith(prefix + ":")), default=0.0)
+            rec = bool(succ > occ)
+            basis = "success_after_failure" if rec else "expired_no_success"
+        if st == "cooldown" and rst is not None:
+            rec_cd = max(0.0, rst - now_ts)
+            rec_basis = "state_cooldown_reset_at"
+            rec_until = v.get("reset_at")
+        else:
+            auth_sec = float(RECOVERY_COOLDOWN_POLICY["auth"]["sec"])
+            rec_cd = max(0.0, (occ + auth_sec) - now_ts)
+            rec_basis = "state_expired"
+            rec_until = _now_iso(occ + auth_sec) if occ else None
+        state_accounts.append({
+            "account": k, "status": st, "reason": str(v.get("reason") or ""),
+            "occurred_at": v.get("occurred_at"), "reset_at": v.get("reset_at"),
+            "recovered": rec, "recovery_basis": basis,
+            "recommended_cooldown_sec": round(rec_cd, 1),
+            "recommended_cooldown_basis": rec_basis,
+            "recommended_cooldown_until": rec_until,
+            "assignment_hint": "recommend_wait" if rec_cd > 0 else "ok",
+        })
+
+    return {
+        "enabled": True, "ok": True, "read_only": True,
+        "window_hours": win_h, "now": _now_iso(now_ts),
+        "usage_log": usage_log, "usage_log_missing": log_missing,
+        "usage_log_lines_in_window": lines_in_window,
+        "min_failures": min_fail, "cooldown_sec": cd_sec,
+        "candidates": [r["account"] for r in rows if r["candidate"]],
+        "accounts": rows,
+        "state_accounts": state_accounts,
+        "recovery_cooldown_policy": RECOVERY_COOLDOWN_POLICY,
+        "recommended_cooldown_note": "읽기 전용 추천값(강제 차단 아님) — 배정은 recommended_cooldown_sec/assignment_hint 를 참고만 한다",
+    }
+
+
 if __name__ == "__main__":
     import sys
     if "--summary" in sys.argv:
         print(json.dumps(get_health_summary(), ensure_ascii=False))
     elif "--check-oauth" in sys.argv:
         print(json.dumps(check_oauth_tokens(apply=("--apply" in sys.argv), dry_run=("--dry-run" in sys.argv)), ensure_ascii=False))
+    elif "--audit" in sys.argv:
+        _win = None
+        if "--window-hours" in sys.argv:
+            try:
+                _win = float(sys.argv[sys.argv.index("--window-hours") + 1])
+            except (IndexError, ValueError):
+                _win = None
+        print(json.dumps(audit_retry_candidates(window_hours=_win), ensure_ascii=False))
     else:
         print(json.dumps(get_health_summary(), ensure_ascii=False))

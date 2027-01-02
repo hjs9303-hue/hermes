@@ -107,13 +107,18 @@ def proposal_titles():
 
 
 def existing_auto_ticket_titles():
-    """대기·진행중에 이미 있는 티켓 제목(중복 생성 방지).
+    """대기·진행중·완료에 이미 있는 티켓 제목(중복 생성 방지).
+
+    270102-DISCOVERY-01: 완료 티켓 제목도 검사 대상에 넣는다(롤백 AUTO_DISCOVERY_DEDUP_DONE_V1=0).
 
     270101: 파일명(잘려 쓴 이름) 대신 머리말 `title:` 을 먼저 읽는다 — 같은 제목의
     대기/ 티켓이 이미 있는데 파일명만 달라 중복으로 쌓이던 구멍을 막는다.
     """
     out = []
-    for sub in ("대기", "진행중"):
+    _subs = ("대기", "진행중")
+    if os.getenv("AUTO_DISCOVERY_DEDUP_DONE_V1", "1").strip() != "0":
+        _subs = ("대기", "진행중", "완료")
+    for sub in _subs:
         base = os.path.join(QUEUE, sub)
         for root, _dirs, files in os.walk(base):
             for n in files:
@@ -268,6 +273,9 @@ def write_proposal(cand, review):
 
 
 def make_ticket(cand):
+    # 270102-KR1: 자동티켓 입구 동결(SCAN_AUTO_TICKET_V1=0) 중에는 티켓을 만들지 않고 제안함에만 남긴다.
+    if os.environ.get("SCAN_AUTO_TICKET_V1", "1").strip() == "0":
+        return "ticket_frozen(SCAN_AUTO_TICKET_V1=0) — 제안함에만 기록"
     r = subprocess.run([sys.executable, QBOARD, "add", "--title", cand["title"][:90],
                         "--priority", "2", "--size", "작음", "--owner", "any",
                         "--source", "auto_discovery", "--approved",
@@ -586,8 +594,8 @@ def collect_value_signals(db_path=None, receipt_dir=None, snap_path=None, state_
                 snap = json.loads(_sf.read())
             if isinstance(snap.get("stats_layer"), dict):
                 stats_layer = snap["stats_layer"]
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
     if not stats_layer:
         try:
             import stats_core
@@ -606,8 +614,8 @@ def collect_value_signals(db_path=None, receipt_dir=None, snap_path=None, state_
                 vp_errors = st_doc["value_portfolio_errors"]
             if isinstance(st_doc.get("value_portfolio_ledger"), dict):
                 vp_ledger = st_doc["value_portfolio_ledger"]
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
     _p95_raw = stats_layer.get("phase_ms_p95")
     if isinstance(_p95_raw, dict):
@@ -900,8 +908,8 @@ def _proposal_count():
                 return row[0]
         finally:
             db.close()
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     try:
         return sum(1 for n in os.listdir(PROPOSALS) if n.endswith(".md"))
     except OSError:
@@ -1168,7 +1176,9 @@ def _evolve(dry):
         record["discovery_drafts"]=drafts
         save()
         _issued_now = 0
-        if not dry and os.getenv("SELF_EVOLVE_ENABLE")=="1":
+        if (not dry and os.getenv("SELF_EVOLVE_ENABLE")=="1"
+                and os.environ.get("SCAN_AUTO_TICKET_V1","1").strip()!="0"):
+            # 270102-KR1: 자동티켓 입구 동결 중에는 _evolve 경로도 티켓을 발행하지 않는다(초안만 기록).
             for item in drafts[:available]:
                 if os.getenv("ENV")=="0" or item["score"]<=0:
                     break
@@ -1229,9 +1239,54 @@ def main():
     lessons = recent_lessons()
     cands = build_candidates(scan, lessons)
 
+    # LOOP_WIRE_270102: 조기 종료 전 기존 운영 신호(queue.db·ui_bug_scan·stats_core·kg.db) 읽기 전용 첨부
+    _sig_snap = None
+    if os.getenv("AUTO_DISCOVERY_SIGNAL_BRIDGE_V1", "1").strip() != "0":
+        from pathlib import Path as _Path
+        _sig_snap = {}
+        try:
+            import sqlite3 as _sq
+            _qdb = _Path.home() / ".hermes" / "state" / "queue.db"
+            if _qdb.exists():
+                _c = _sq.connect(f"file:{_qdb}?mode=ro", uri=True)
+                _db_w = _c.execute("SELECT COUNT(*) FROM tickets WHERE status='대기'").fetchone()[0]
+                _c.close()
+                _sig_snap["queue_db_waiting"] = int(_db_w)
+                _sig_snap["db_vs_folder_delta"] = int(_db_w) - int(scan.get("대기") or 0)
+        except Exception as _e:
+            _sig_snap["queue_db_error"] = str(_e)[:80]
+        try:
+            _uip = _Path.home() / ".hermes" / "state" / "ui_bug_scan_latest.json"
+            if _uip.exists():
+                _uid = json.loads(_uip.read_text(encoding="utf-8", errors="ignore"))
+                _sig_snap["ui_failed_apps"] = list(_uid.get("failed_apps") or [])
+        except Exception as _e:
+            _sig_snap["ui_bug_error"] = str(_e)[:80]
+        try:
+            _scp = _Path.home() / ".hermes" / "state" / "stats_core_snapshot.json"
+            if _scp.exists():
+                _scd = json.loads(_scp.read_text(encoding="utf-8", errors="ignore"))
+                _cats = _scd.get("categories") or {}
+                _sig_snap["unwired_summary"] = str((_cats.get("unwired") or {}).get("summary") or "")[:120]
+                _sig_snap["retries_summary"] = str((_cats.get("retries") or {}).get("summary") or "")[:120]
+        except Exception as _e:
+            _sig_snap["stats_core_error"] = str(_e)[:80]
+        try:
+            import sqlite3 as _sq
+            _kgp = _Path.home() / ".hermes" / "data" / "kg.db"
+            if _kgp.exists() and _kgp.stat().st_size > 0:
+                _c = _sq.connect(f"file:{_kgp}?mode=ro", uri=True)
+                _tot = _c.execute("SELECT COUNT(*) FROM hive_lessons WHERE state='active'").fetchone()[0]
+                _ac = _c.execute("SELECT COUNT(*) FROM hive_lessons WHERE state='active' AND length(trim(COALESCE(apply_condition,'')))>0").fetchone()[0]
+                _c.close()
+                _sig_snap["kg_apply_condition"] = f"{_ac}/{_tot}"
+        except Exception as _e:
+            _sig_snap["kg_error"] = str(_e)[:80]
     if not cands:
         out = {"ok": True, "ts": now_str(), "candidates": 0, "note": "신호 임계값 미달 — 할 일 없음",
                "scan": scan}
+        if _sig_snap is not None:
+            out["signals_snapshot"] = _sig_snap
         print(json.dumps(out, ensure_ascii=False))
         if not a.dry_run:
             out["line"] = "자율 발굴 %s · 후보 0 (신호 임계값 미달)" % datetime.now(KST).strftime("%m-%d %H:%M")

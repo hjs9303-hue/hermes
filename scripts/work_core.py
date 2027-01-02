@@ -3145,7 +3145,7 @@ def _autoreuse(res, text, ticket, paths):
     except Exception as _e:
         print(f"[work_core] autoreuse failed: {type(_e).__name__}: {_e}", file=sys.stderr)
 
-def stage_intake(query, ticket="", worker="", paths=None, lease_token=""):
+def stage_intake(query, ticket="", worker="", paths=None, lease_token="", *, artifact_path=""):
     secret_hits = detect_secret_inputs(query, ticket, " ".join(paths or []))
     if secret_hits:
         return {
@@ -3290,6 +3290,26 @@ def stage_intake(query, ticket="", worker="", paths=None, lease_token=""):
                 res["reason"] = "why5_gate_blocked:" + ",".join(_w5.get("violations") or [])
         except Exception:
             pass
+    # 270102-181: 증거 파일 누락 사전 안내(기본 warn)·차단(block) — 기존 종료 검사 재사용, 예외 안전.
+    absorb_mode = os.getenv("WORK_CORE_CONTENT_ABSORB_INTAKE", "warn").strip().lower()
+    if absorb_mode in ("warn", "block") and res.get("ok") and not (res.get("hold") or res.get("blocked")):
+        try:
+            from zr_modules import work_core_3stage_v1 as wc3
+
+            if wc3.enabled("verify"):
+                title, _, _ = wc3._ticket_meta(ticket)
+                absorb = wc3.check_content_absorb(ticket=ticket, title=title,
+                                                  query="" if title else q_text, artifact=artifact_path)
+                if absorb.get("applies"):
+                    res["content_absorb"] = absorb
+                    if (absorb_mode == "block" and title and not absorb["ok"]
+                            and (res.get("resume") or {}).get("verdict") in (None, "FRESH")):
+                        res.update(ok=False, blocked=True, reason=absorb["reason"])
+                    elif not absorb["ok"]:
+                        absorb["message"] = ("내용이 보존된 위치를 확인한 뒤 티켓·증거·산출물에 "
+                                             "`content_absorb_checked: true`를 남기세요.")
+        except Exception as _ab_e:
+            print("[work_core] content_absorb intake skip: %s: %s" % (type(_ab_e).__name__, _ab_e), file=sys.stderr)
     _autoreuse(res, q_text, ticket, paths)
     return res
 
@@ -3784,7 +3804,8 @@ def _dag_stage1_parallel_read(query, goal, ticket, paths, intake_paths=None, lea
     eff_paths = list(intake_paths or paths or [])
     rev_before = compute_input_rev(ticket, eff_paths)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        f_in = pool.submit(stage_intake, query, ticket, paths=eff_paths, lease_token=lease_token)
+        f_in = pool.submit(stage_intake, query, ticket, paths=eff_paths, lease_token=lease_token,
+                           artifact_path=artifact_path)
         f_pr = pool.submit(stage_prep, goal or query, ticket, paths, no_llm=no_llm, artifact_path=artifact_path, read_only_dag=True)
         in_res = f_in.result()
         pr_res = f_pr.result()
@@ -3799,7 +3820,8 @@ def _dag_stage1_parallel_read(query, goal, ticket, paths, intake_paths=None, lea
     }
     if not rev_match:
         meta["fallback_reason"] = "input_rev_drift_revalidated"
-        in_res = stage_intake(query, ticket, paths=eff_paths, lease_token=lease_token)
+        in_res = stage_intake(query, ticket, paths=eff_paths, lease_token=lease_token,
+                              artifact_path=artifact_path)
         pr_res = None
     return in_res, pr_res, meta
 
@@ -4242,6 +4264,20 @@ def _missing_arg_hint(target=None, touched=None, artifact_path="", claim_rc=None
     return ""
 
 
+
+def _cli_verify_precheck(args):
+    """270102 거인 Top3 통합: verify/run CLI 입력 검사·누락 힌트 단일 계산."""
+    skip = bool(getattr(args, "skip_verify", False))
+    sd = input_selfdiag(
+        args.target, args.touched, args.artifact,
+        args.rc, None, None, skip, args.ticket,
+    )
+    if sd.get("ok") is not True:
+        return sd, ""
+    return sd, _missing_arg_hint(
+        args.target, args.touched, args.artifact,
+        args.rc, skip, ticket=args.ticket,
+    )
 def _cov_norm_target(t):
     s = str(t or "").strip()
     if not s:
@@ -5447,6 +5483,7 @@ def main():
     p_in.add_argument("--query", default="")
     p_in.add_argument("--ticket", default="")
     p_in.add_argument("--lease-token", default="")
+    p_in.add_argument("--artifact", default="")
     p_in.add_argument("--worker", default="", help="호출 일꾼 이름(없으면 진행중 티켓 claimed_by 사용)")
     p_in.add_argument("--paths", nargs="*", default=[], help="대상 파일(있으면 core_lock 충돌·파일 교훈 확인)")
     p_in.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS, help="261227-361 (85) dry-run 가드")
@@ -5631,7 +5668,8 @@ def main():
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return
     if args.cmd == "intake":
-        res = stage_intake(args.query, args.ticket, worker=args.worker, paths=args.paths, lease_token=args.lease_token)
+        res = stage_intake(args.query, args.ticket, worker=args.worker, paths=args.paths,
+                           lease_token=args.lease_token, artifact_path=args.artifact)
         _stg = stage_signal("intake", ticket=args.ticket or args.query, worker=args.worker, res=res, paths=args.paths)
         if _stg:
             res["stage_signal"] = _stg
@@ -5673,8 +5711,7 @@ def main():
                 _hres["stage_signal"] = _stg
             print(json.dumps(_hres, ensure_ascii=False, indent=2))
             sys.exit(2)
-        _sd_v = input_selfdiag(args.target, args.touched, args.artifact, args.rc, None, None,
-                               bool(getattr(args, "skip_verify", False)), args.ticket)
+        _sd_v, _ahint = _cli_verify_precheck(args)
         if _sd_v.get("ok") is not True:
             _sdv_res = {"stage": "verify", "ok": False, "mode": get_mode(), "reason": "input_selfdiag_blocked",
                         "INPUT_SELFDIAG": _sd_v, "missing": _sd_v.get("missing") or [],
@@ -5684,7 +5721,6 @@ def main():
             print(json.dumps(_sdv_res, ensure_ascii=False, indent=2))
             print(_sd_v.get("hint") or "", file=sys.stderr)
             sys.exit(2)
-        _ahint = _missing_arg_hint(args.target, args.touched, args.artifact, args.rc, bool(getattr(args, "skip_verify", False)), ticket=args.ticket)
         if _ahint:
             _ahres = {"stage": "verify", "ok": False, "mode": get_mode(), "reason": "missing_arg_hint",
                       "MISSING_ARG_HINT": _ahint, "hint": _ahint, "checks": [], "ticket": args.ticket,
@@ -5775,8 +5811,7 @@ def main():
     _waste_r = _waste_from_cli(args)   # 261230 WASTE_LOOP_V1: 있을 때만 1칸
     if _waste_r:
         report["waste_found"] = _waste_r
-    _sd_r = input_selfdiag(args.target, args.touched, args.artifact, args.rc, None, None,
-                           bool(getattr(args, "skip_verify", False)), args.ticket)
+    _sd_r, _ahint = _cli_verify_precheck(args)
     if _sd_r.get("ok") is not True:
         report["status"] = "BLOCKED_VERIFY"
         report["reason"] = "input_selfdiag_blocked"
@@ -5792,7 +5827,6 @@ def main():
         print(json.dumps(report, ensure_ascii=False, indent=2))
         print(_sd_r.get("hint") or "", file=sys.stderr)
         sys.exit(2)
-    _ahint = _missing_arg_hint(args.target, args.touched, args.artifact, args.rc, bool(getattr(args, "skip_verify", False)), ticket=args.ticket)
     if _ahint:
         report["status"] = "BLOCKED_VERIFY"
         report["reason"] = "missing_arg_hint"
@@ -5848,7 +5882,8 @@ def main():
         report["intake"] = _dag1_in
         report["dag_stage1"] = _dag1_meta
     else:
-        report["intake"] = stage_intake(report["query"], args.ticket, paths=(_rpaths or args.paths), lease_token=args.lease_token)
+        report["intake"] = stage_intake(report["query"], args.ticket, paths=(_rpaths or args.paths),
+                                        lease_token=args.lease_token, artifact_path=args.artifact)
     _stg = stage_signal("intake", ticket=args.ticket or report["query"], res=report["intake"], paths=args.paths)
     if _stg:
         report["intake"]["stage_signal"] = _stg

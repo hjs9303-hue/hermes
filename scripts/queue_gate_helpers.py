@@ -33,6 +33,9 @@ _ASK_GRACE = int(os.environ.get("QUEUE_RECLAIM_ASK_GRACE_SEC", "600"))
 # 2026-12-26 RECLAIM_TIMEOUT_1800_V1: 조기 회수 15~20분(900/1200s) → 정본 30분(1800s). =0 이면 이전 값 롤백.
 _RECLAIM_TIMEOUT_1800_V1 = os.environ.get("RECLAIM_TIMEOUT_1800_V1", "1").strip() != "0"
 _RECLAIM_MIN_QUIET_FLOOR = 1800 if _RECLAIM_TIMEOUT_1800_V1 else 1200
+# 270102-185: 312·721행이 참조하던 MIN_QUIET_RECLAIM_SEC 미정의(NameError) 수정 —
+#   zr_modules/qb_split_base.py 와 같은 규칙(같은 env·같은 기본값)으로 정의한다.
+MIN_QUIET_RECLAIM_SEC = int(os.environ.get("QUEUE_MIN_QUIET_RECLAIM_SEC", str(_RECLAIM_MIN_QUIET_FLOOR)))
 _RECLAIM_LEGACY_FLOOR = 1800 if _RECLAIM_TIMEOUT_1800_V1 else 900
 
 
@@ -594,7 +597,7 @@ def _reap_backoff_cfg():
 def _reap_quota_evidence(meta, body):
     """QUOTA_RESET_WAIT(한도 초기화 대기) 흔적: 머리말 cause 또는 본문 로그."""
     m = meta or {}
-    for k in ("retry_cause", "cause_code", "return_reason", "reclaim_reason"):
+    for k in ("retry_cause", "cause_code", "return_reason", "reclaim_reason", "reclaim_evidence_kind"):
         v = str(m.get(k) or "").strip()
         if v and _REAP_QUOTA_RE.search(v):
             return True

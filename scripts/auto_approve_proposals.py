@@ -40,11 +40,21 @@ QUEUE_DEFAULT = "/home/fred9303/.hermes/local_queue/백로그_큐"
 STATE_DEFAULT = pathlib.Path(__file__).with_name("auto_approve_proposals.state.json")
 
 # 자동 승인 금지 낱말 — 하나라도 있으면 사장님 결재로 남긴다 (2026-12-14 지우님 확정 목록)
-RISK_WORDS = [
+# 270102 AUTONOMY_DEFAULT_V1: 기본값 자율 실행. 고위험 경계는 좁히지 않고 빠진 열쇠·새 기능·디자인·비가역·핵심 설정·재시작·외부 전송을 채우며,
+# 돈·토큰·전화·주문 같은 언급만으로 저위험(토큰 절감 등)이 막히지 않게 행동 맥락 낱말로 바꾼다. 롤백 AUTONOMY_DEFAULT_V1=0
+_RISK_WORDS_LEGACY = [
     "돈", "결제", "환불", "계약", "삭제", "지우기", "rm", "보안", "비밀번호", "비밀값",
     "토큰", "인증서", "외부 발송", "메일 발송", "문자 발송", "전화", "텔레그램 발송",
     "구조 개편", "요금", "구매", "주문", "방화벽", "포트 개방",
 ]
+_RISK_WORDS_V2 = [
+    "결제", "환불", "계약", "삭제", "지우기", "rm", "보안", "비밀번호", "비밀값", "비밀정보",
+    "인증서", "열쇠", "외부 발송", "외부 전송", "메일 발송", "문자 발송", "전화 발송", "텔레그램 발송",
+    "구조 개편", "요금", "구매", "유료 주문", "방화벽", "포트 개방",
+    "새 기능", "신규 기능", "디자인", "비가역", "핵심 설정", "서비스 재시작",
+    "토큰 발급", "토큰 교체", "토큰 노출", "토큰 유출", "돈 지출",
+]
+RISK_WORDS = _RISK_WORDS_LEGACY if os.environ.get("AUTONOMY_DEFAULT_V1", "1").strip() == "0" else _RISK_WORDS_V2
 SCREEN_FILES = ("music.html", "study.html")
 # 2026-12-14 보강: 파일 이름만 보면 '음악앱'·'/music-app/' 처럼 부르는 이름으로 쓴 제안서가
 # 화면 주인 잠금을 그냥 통과했다. 같은 화면을 가리키는 말을 함께 잡는다.
@@ -398,6 +408,7 @@ def main() -> int:
         ratio = done24 / float(inflow24)
         if normal_actionable >= 60 or ratio < 0.7:
             remaining = 0
+            out["flow_blocked"] = True  # 270102: 한도 소진이 아니라 실행가능 대기 과다·소화율 게이트
         else:
             # 261219-289 (keyring_2 2026-12-19): 하루 5건 제한을 없앴다.
             # 소화율(0.7)과 실행가능 대기(60) 두 가지 안전선만 남고, 통과하면 한도에 묶이지 않는다.
@@ -505,6 +516,8 @@ def main() -> int:
     stop = ""
     if out["cap_reached"]:
         stop = f"상한 도달: 대기 {wait_n}건 ≥ 상한 {a.cap}건"
+    elif remaining <= 0 and out.get("flow_blocked"):
+        stop = f"흐름 게이트: 실행가능 대기 {normal_actionable}건·소화율 {out.get('flow', {}).get('ratio')} — 새 티켓 투입만 멈추고 독립 작업은 계속"
     elif remaining <= 0:
         stop = f"오늘 한도 소진: {state.get('date')} 자동 승인 {used}건 / 한도 {a.daily_limit}건"
     if stop and not a.dry_run:

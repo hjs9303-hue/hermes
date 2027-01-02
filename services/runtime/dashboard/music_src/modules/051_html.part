@@ -217,7 +217,7 @@
 
 <script src="/static/shared/music-app-core_state.js?v=ef3bd846"></script>
 <script src="/static/shared/music-app-ai_video.js?v=52454169"></script>
-<script src="/static/shared/music-app-browse_play.js?v=da5d2e8d"></script>
-<script src="/static/shared/music-app-player_extras.js?v=c709e326"></script>
+<script src="/static/shared/music-app-browse_play.js?v=ff24bea4"></script>
+<script src="/static/shared/music-app-player_extras.js?v=6fbd4ce3"></script>
 <script src="/static/shared/music-app-explore_tail.js?v=6ecffa7b"></script>
 <script src="/static/shared/music-app-main.js?v=e7504c6c"></script>

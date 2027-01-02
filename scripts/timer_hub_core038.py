@@ -148,6 +148,18 @@ ITEMS = {
         "throttle": 0,
         "timeout": 180,
     },
+    "unified-health-quota": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "unified_health_quota_0tok.py"), "--auto-repair", "--apply"],
+        "throttle": 0,
+        "timeout": 120,
+        "ok_rcs": [0, 2],
+    },
+    "auto-gap-proposer": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "auto_gap_ticket_proposer_0tok.py")],
+        "throttle": 0,
+        "timeout": 120,
+        "ok_rcs": [0, 1],
+    },
     "newspipe-tick": {
         "cmd": [str(HOME / "news-pipe/tick.sh")],
         "throttle": 540,
@@ -441,6 +453,13 @@ ITEMS = {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "news_summary_daily.py"), "--today", "--force"],
         "throttle": 0,
         "timeout": 300,
+    },
+    # 270102-INV-NEWS-04: 투자서재 '오늘 뉴스 관련 단원 사례' 데이터 재생성(0토큰, 매시간)
+    "invest-library-news-cases": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "investment/invest_library_news_cases.py"), "--write"],
+        "throttle": 0,
+        "timeout": 90,
+        "log_file": "invest_library_news_cases.log",
     },
     # 261224-HUBREG: 도커 브리지 실측(매시간) · 도커 관제(스크립트 존재 시 실행)
     "docker-bridge-sync": {
@@ -1118,6 +1137,7 @@ GROUPS = {
         "hermes-compound-learning", "zero-token-hub-1h", "music-auto-meta-zero",
         "google-news-collector", "rss-knowledge-harvester", "gemini-design-to-tickets",
         "metrics-hourly", "news-summary-daily-hourly",
+        "invest-library-news-cases",
         "docker-bridge-sync", "docker-ops-bridge",
         "gemini-reply-triage",
         "immunity-journal-digest",
@@ -1128,6 +1148,7 @@ GROUPS = {
         "session-symlink-verify",
         # 261225 TIMER-CRON-UNIFY 흡수
         "hot-sync", "policy-gate",
+        "unified-health-quota", "auto-gap-proposer",
     ],
     "daily": [
         "hermes-dr-backup", "nas-indexer", "autorun-zombie-cleanup", "cron-and-config-linter",
@@ -1960,6 +1981,111 @@ from split_drafts_261229.hub_selftests import bind_core as _sp_bind; globals().u
 
 
 
+# ── 상시 컨테이너 3종 자동 복구 가드 (270101-476) ─────────────────────────────
+# 2027-01-01 19:52 uptime-kuma·dockge·hermes-n8n 이 명시적 stop 뒤 자동 재시작되지 않아
+# (RestartPolicy unless-stopped) kuma_team_alert 가 연속 실패했다. 3분 버킷 훅에서 세 컨테이너의
+# State.Status 를 보고 running 이 아니면 docker start(unpause) 로 되살린다. 신규 타이머·데몬 0.
+# 롤백: HUB_CONTAINER_RECOVER_V1=0 (또는 ENABLE_HUB_CONTAINER_RECOVER=0) → 이 점검만 즉시 꺼짐.
+# 정비 중 잠시 멈추려면 ~/.hermes/state/container_recover_hold.txt 에 컨테이너 이름(또는 all) 한 줄.
+CONTAINER_RECOVER_NAMES = ("uptime-kuma", "dockge", "hermes-n8n")
+CONTAINER_RECOVER_ENV = "HUB_CONTAINER_RECOVER_V1"
+CONTAINER_RECOVER_BACKOFF_SEC = 600
+CONTAINER_RECOVER_STATE = STAMP_DIR / "container_recover_state.json"
+CONTAINER_RECOVER_HOLD = STAMP_DIR / "container_recover_hold.txt"
+CONTAINER_RECOVER_DOCKER = "/usr/bin/docker"
+
+
+def _container_recover_on() -> bool:
+    if os.getenv(CONTAINER_RECOVER_ENV, "1").strip().lower() in ("0", "false", "off", "no"):
+        return False
+    return _selfheal_on("CONTAINER_RECOVER")
+
+
+def _container_recover_hold() -> set:
+    try:
+        raw = CONTAINER_RECOVER_HOLD.read_text(encoding="utf-8")
+    except Exception:
+        return set()
+    return {x.strip() for x in raw.replace(",", "\n").splitlines() if x.strip()}
+
+
+def _docker_container_states(names) -> dict:
+    states = {n: "missing" for n in names}
+    exe = CONTAINER_RECOVER_DOCKER if os.path.exists(CONTAINER_RECOVER_DOCKER) else "docker"
+    try:
+        r = subprocess.run([exe, "inspect", "-f", "{{.Name}} {{.State.Status}}"] + list(names),
+                           capture_output=True, text=True, timeout=15)
+        for line in (r.stdout or "").splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 2:
+                nm = parts[0].lstrip("/")
+                if nm in states:
+                    states[nm] = parts[1]
+    except Exception as exc:
+        states = {n: "error:" + type(exc).__name__ for n in names}
+    return states
+
+
+def _docker_container_revive(name: str, state: str):
+    exe = CONTAINER_RECOVER_DOCKER if os.path.exists(CONTAINER_RECOVER_DOCKER) else "docker"
+    verb = "unpause" if state == "paused" else "start"
+    try:
+        r = subprocess.run([exe, verb, name], capture_output=True, text=True, timeout=30)
+        ok = r.returncode == 0
+        tail = ((r.stdout or "") + " " + (r.stderr or "")).strip().replace("\n", " ")[:120]
+        return ok, tail
+    except Exception as exc:
+        return False, type(exc).__name__
+
+
+def _hook_container_recover(now: float | None = None) -> list:
+    if not _container_recover_on():
+        return []
+    now = time.time() if now is None else now
+    names = list(CONTAINER_RECOVER_NAMES)
+    hold = _container_recover_hold()
+    states = _docker_container_states(names)
+    state = _read_json(CONTAINER_RECOVER_STATE, {})
+    attempts = state.get("attempts") if isinstance(state.get("attempts"), dict) else {}
+    started, failed, skipped = [], [], []
+    for name in names:
+        st = states.get(name, "unknown")
+        if st == "running":
+            continue
+        if name in hold or "all" in hold:
+            skipped.append(name + ":hold")
+            continue
+        if st == "missing":
+            failed.append(name + ":missing")
+            continue
+        prev = attempts.get(name) if isinstance(attempts.get(name), dict) else {}
+        if prev and not prev.get("ok") and (now - float(prev.get("ts", 0) or 0)) < CONTAINER_RECOVER_BACKOFF_SEC:
+            skipped.append(name + ":backoff")
+            continue
+        ok, tail = _docker_container_revive(name, st)
+        attempts[name] = {"ts": now, "ok": ok, "from": st, "tail": tail[:120]}
+        if ok:
+            started.append(name)
+        else:
+            failed.append(name + ":" + tail[:60])
+    if not started and not failed and not skipped:
+        return []
+    _sh_log(f"CONTAINER_RECOVER started={started} failed={failed} skipped={skipped} states={states}")
+    if started:
+        _alert_once("container_recover", "상시 컨테이너 자동 복구",
+                    "꺼져 있던 컨테이너를 다시 켰습니다: " + ", ".join(started), now=now)
+    if failed:
+        _alert_once("container_recover_fail", "상시 컨테이너 복구 실패",
+                    "; ".join(failed), now=now)
+    state["attempts"] = attempts
+    state["last_run"] = now
+    state["last_states"] = states
+    _write_json(CONTAINER_RECOVER_STATE, state)
+    return [{"name": "selfheal:container-recover", "rc": 0 if not failed else 1,
+             "tail": json.dumps({"states": states, "started": started, "failed": failed},
+                                ensure_ascii=False)[:200]}]
+
+
 def _run_selfheal_hooks(group: str) -> list:
     if not _selfheal_on("MASTER"):
         return []
@@ -1969,6 +2095,7 @@ def _run_selfheal_hooks(group: str) -> list:
         out += _hook_boot_check()
         out += _hook_hive_watchdog()
         out += _hook_prebrief_tts()
+        out += _hook_container_recover()
     elif group == "15m":
         out += _hook_anomaly_15m()
         out += _hook_zero_guards_15m()
@@ -2270,18 +2397,55 @@ def _hub_ingest_lowprio_cmd(cmd):
     return prefix + cmd
 
 
-# ══════════════════════ 270101-P0-CPU-DIET-TOP3: cpu_psi_brake → 무거운 ingest 항목 PSI 양보 ══════════════════════
-#   실측(2027-01-01 16:54): external_ingest_pipeline.py 79.7% CPU 가 포화 주범. nice -n 19/ionice -c 3(TIMER_HUB_INGEST_LOWPRIO)는
-#   이미 적용됨. CPU PSI avg300 ≥ 45(브레이크)면 external-ingest-15m 같은 무거운 항목을 이번 틱은 건너뛰고 다음 틱으로 미룬다.
-#   kill 0·읽기 전용 판정(cpu_psi_brake.should_defer). 롤백(1초): HUB_PSI_YIELD_V1=0 → 예전처럼 그대로 실행.
-HUB_PSI_YIELD_ITEMS = frozenset({"external-ingest-15m"})
+# ══════════════════════ 270101-P0-CPU-DIET-TOP3: cpu_psi_brake → 무거운 항목 PSI 양보 + 15m 내부 시차 분산 ══════════════════════
+#   실측(2027-01-01 16:54 / 2027-01-02): external_ingest·build-hub-board 등 무거운 15m 배치와 30분 주기(throttle>=1700)
+#   11개 항목의 같은 틱 동시 폭주(:28/:58 ~135s+)를 완화한다.
+#   ① PSI 양보: avg300≥45(cpu_psi_brake) 또는 급성 avg10≥65%(HUB_PSI_YIELD_AVG10)면 무거운 12종을 다음 틱으로 양보.
+#   ② 15m 시차 분산: 30분 주기 11개 항목을 짝/홀 위상(Phase A/B)으로 반반 분리 + 2초↑ 항목 뒤 짧은 숨고르기(최대 12초).
+#   kill 0·기아 방지(40분+ 미실행 시 즉시 허용 · Phase A/B 스로틀 지터 여유 1500초). 1초 롤백: HUB_PSI_YIELD_V1=0 / HUB_15M_STAGGER_V1=0.
+HUB_PSI_YIELD_ITEMS = frozenset({
+    "external-ingest-15m",
+    "gemini-reply-triage",
+    "build-hub-board",
+    "export-core-map-data",
+    "zero-token-hub-15m",
+    "sync-ocr-cache",
+    "hermes-zero-token-runner",
+    "workpack-attach",
+    "idea-collect",
+    "duckdb-polars-hub",
+    "opportunity-radar",
+    "radar112-payload",
+})
+HUB_15M_PHASE_A = frozenset({
+    "model-health-watch", "workpack-attach", "app-health-api",
+    "skill-usage-recorder", "opportunity-radar",
+})
+HUB_15M_PHASE_B = frozenset({
+    "sync-ocr-cache", "queue-doc-journal", "idea-collect",
+    "hermes-zero-token-runner", "error-sentinel", "radar112-payload",
+})
+HUB_15M_OVERDUE_SEC = 2400.0
+HUB_15M_STAGGER_THROTTLE_CAP = 1500
 
 
 def _hub_psi_yield_on() -> bool:
     return os.getenv("HUB_PSI_YIELD_V1", "1").strip().lower() not in ("0", "false", "off", "no", "")
 
 
-def _hub_psi_yield_check(name: str):
+def _hub_read_cpu_psi_avg10(psi_path: str = "/proc/pressure/cpu"):
+    try:
+        for line in Path(psi_path).read_text(encoding="utf-8").splitlines():
+            if line.startswith("some "):
+                for tok in line.split():
+                    if tok.startswith("avg10="):
+                        return float(tok.split("=", 1)[1])
+    except Exception:
+        return None
+    return None
+
+
+def _hub_psi_yield_check(name: str, *, psi_path: str = "/proc/pressure/cpu"):
     """(defer, why). 실패는 양보 없음(원래대로 실행) — fail-open."""
     if not _hub_psi_yield_on() or name not in HUB_PSI_YIELD_ITEMS:
         return False, ""
@@ -2297,9 +2461,191 @@ def _hub_psi_yield_check(name: str):
         finally:
             if _prev is None:
                 os.environ.pop("CPU_PSI_BRAKE_V1", None)
-        return bool(defer), str(why)[:180]
+        if defer:
+            return True, str(why)[:180]
+    except Exception:
+        pass
+    try:
+        avg10_thr = float(os.getenv("HUB_PSI_YIELD_AVG10", "65.0") or 0.0)
+        if avg10_thr > 0:
+            avg10 = _hub_read_cpu_psi_avg10(psi_path)
+            if avg10 is not None and avg10 >= avg10_thr:
+                return True, f"cpu_psi_avg10={avg10:.1f}>={avg10_thr:.1f}"
     except Exception:
         return False, ""
+    return False, ""
+
+
+def _hub_15m_stagger_on() -> bool:
+    return os.getenv("HUB_15M_STAGGER_V1", "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _hub_15m_phase_slot(ts: float) -> int:
+    """15분 경계(:05/:20/:35/:50 기준)로 :13/:43→0(Phase A), :28/:58→1(Phase B) 위상 반환."""
+    return int((float(ts) - 300.0) // 900.0) % 2
+
+
+def _hub_15m_effective_throttle(name: str, group: str, throttle: int) -> int:
+    """15m Phase A/B 30분 주기 항목은 타이머 지터(45초)+틱 단축으로 자기 위상을 놓치지 않게 스로틀 상한을 1500초로 완화."""
+    if group == "15m" and _hub_15m_stagger_on() and throttle >= 1700 and (name in HUB_15M_PHASE_A or name in HUB_15M_PHASE_B):
+        return min(int(throttle), HUB_15M_STAGGER_THROTTLE_CAP)
+    return int(throttle)
+
+
+def _hub_15m_phase_defer(name: str, group: str, group_ts: float, last_ts: float, now_ts: float):
+    """(defer, why). 15m 30분 주기 11개 항목을 Phase A/B로 분산. 40분+ 미실행 시 기아 방지 즉시 허용."""
+    if group != "15m" or not _hub_15m_stagger_on():
+        return False, ""
+    if name in HUB_15M_PHASE_A:
+        want = 0
+    elif name in HUB_15M_PHASE_B:
+        want = 1
+    else:
+        return False, ""
+    cur = _hub_15m_phase_slot(group_ts)
+    if cur == want:
+        return False, ""
+    if last_ts > 0 and (now_ts - last_ts) >= HUB_15M_OVERDUE_SEC:
+        return False, ""
+    return True, f"slot={cur}!=want={want}"
+
+
+def _hub_15m_breath_sec(item_ms: int, budget_left: float, *, psi_path: str = "/proc/pressure/cpu") -> float:
+    """15m 무거운 항목(>=2000ms) 뒤 짧은 숨고르기(초). 기본 1.5s(PSI avg10>=30이면 2.5s), 총 예산 상한 준수."""
+    if not _hub_15m_stagger_on() or item_ms < 2000 or budget_left <= 0:
+        return 0.0
+    try:
+        base = max(0.0, float(os.getenv("HUB_15M_BREATH_SEC", "1.5") or 0.0))
+    except (TypeError, ValueError):
+        base = 1.5
+    if base <= 0:
+        return 0.0
+    avg10 = _hub_read_cpu_psi_avg10(psi_path)
+    sec = (base + 1.0) if (avg10 is not None and avg10 >= 30.0) else base
+    return round(min(sec, float(budget_left)), 2)
+
+
+# ══════════════════════ 270101-P1-POLL-SVC-NETVALUE: 3m 중복 헬스체크 단일 측정 공유 + 무변화 폴링 완화 ══════════════════════
+#   실측(2027-01-02): 3m 버킷(실간격 141~225s, 2틱 341~398s)에서 funnel-watchdog(442ms)이 127.0.0.1:8082/health=200
+#   정상 확인 직후 service_watchdog(6,969ms)·nginx-watchdog(356ms)이 매 3분(일 480회) 반복 실행된다.
+#   ① service_watchdog: 같은 틱 funnel-watchdog 실측이 local_code=200·action=ok·failures=0이면 300s(2틱 1회·~6m, 50% 절감).
+#      이상(local_code!=200·rc!=0·실패누적)이면 스로틀 0으로 즉시 기상(이벤트 기상).
+#   ② nginx-watchdog: 최근 15분 이내 nginx_watchdog.json이 action=ok·active·listening_8443 모두 정상이면 300s(~6m, 50% 절감).
+#      미확인/오래됨/비정상이면 fail-open 스로틀 0으로 즉시 실행.
+#   1초 롤백: HUB38_POLL_DEDUP_NETVALUE_V1=0 → 기존 throttle=0(매 3분) 동작과 100% 동일.
+HUB38_POLL_DEDUP_ENV = "HUB38_POLL_DEDUP_NETVALUE_V1"
+HUB38_POLL_DEDUP_THROTTLE_ENV = "HUB38_POLL_DEDUP_THROTTLE_SEC"
+HUB38_POLL_DEDUP_DEFAULT_SEC = 300
+HUB38_POLL_DEDUP_MAX_AGE_SEC = 900
+HUB38_POLL_DEDUP_ITEMS = frozenset({"service_watchdog", "nginx-watchdog"})
+
+
+def _hub_3m_poll_dedup_on() -> bool:
+    return os.getenv(HUB38_POLL_DEDUP_ENV, "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _hub_3m_poll_dedup_sec() -> int:
+    try:
+        val = int(float(os.getenv(HUB38_POLL_DEDUP_THROTTLE_ENV, str(HUB38_POLL_DEDUP_DEFAULT_SEC)) or HUB38_POLL_DEDUP_DEFAULT_SEC))
+    except (TypeError, ValueError):
+        val = HUB38_POLL_DEDUP_DEFAULT_SEC
+    return max(0, min(val, 600))
+
+
+def _hub_3m_funnel_probe_ok(
+    tick_obs: dict | None = None,
+    *,
+    state_path: Path | None = None,
+    now_ts: float | None = None,
+) -> bool:
+    """funnel-watchdog 단일 측정 결과로 로컬 대시보드(:8082/health) 정상 여부를 판정(fail-open=False)."""
+    if tick_obs is not None:
+        if int(tick_obs.get("rc", 1)) != 0:
+            return False
+        raw = str(tick_obs.get("out") or "")
+        doc = None
+        for ln in reversed(raw.splitlines()):
+            s = ln.strip()
+            if s.startswith("{") and s.endswith("}"):
+                try:
+                    doc = json.loads(s)
+                    break
+                except (ValueError, TypeError):
+                    doc = None
+        if not isinstance(doc, dict):
+            return False
+        if doc.get("action") != "ok" or doc.get("local_code") != 200:
+            return False
+        st = doc.get("state")
+        if isinstance(st, dict) and int(st.get("consecutive_failures") or 0) > 0:
+            return False
+        return True
+    p = state_path or (STAMP_DIR / "funnel_watchdog_state.json")
+    now = time.time() if now_ts is None else float(now_ts)
+    try:
+        st_info = p.stat()
+        if (now - st_info.st_mtime) > HUB38_POLL_DEDUP_MAX_AGE_SEC or (now - st_info.st_mtime) < -60:
+            return False
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict):
+            return False
+        return doc.get("last_status") == "ok" and int(doc.get("consecutive_failures") or 0) == 0
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def _hub_3m_nginx_unchanged_ok(
+    *,
+    state_path: Path | None = None,
+    now_ts: float | None = None,
+) -> bool:
+    """nginx_watchdog.json 최신 상태가 정상(active+8443+ok)이고 신선하면 True(아니면 fail-open=False)."""
+    p = state_path or (STAMP_DIR / "nginx_watchdog.json")
+    now = time.time() if now_ts is None else float(now_ts)
+    try:
+        st_info = p.stat()
+        if (now - st_info.st_mtime) > HUB38_POLL_DEDUP_MAX_AGE_SEC or (now - st_info.st_mtime) < -60:
+            return False
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        last = doc.get("last") if isinstance(doc, dict) else None
+        probe = last.get("probe") if isinstance(last, dict) else None
+        if not isinstance(last, dict) or not isinstance(probe, dict):
+            return False
+        return (
+            last.get("action") == "ok"
+            and probe.get("active") is True
+            and probe.get("listening_8443") is True
+        )
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def _hub_3m_effective_throttle(
+    name: str,
+    group: str,
+    throttle: int,
+    *,
+    funnel_obs: dict | None = None,
+    funnel_state_path: Path | None = None,
+    nginx_state_path: Path | None = None,
+    now_ts: float | None = None,
+) -> int:
+    """3m 무변화 워치독(service_watchdog·nginx-watchdog) 스로틀 조정. 이상 시 즉시 0 복귀."""
+    base = int(throttle)
+    if group != "3m" or not _hub_3m_poll_dedup_on() or name not in HUB38_POLL_DEDUP_ITEMS:
+        return base
+    dedup_sec = _hub_3m_poll_dedup_sec()
+    if dedup_sec <= base:
+        return base
+    if name == "service_watchdog":
+        if _hub_3m_funnel_probe_ok(funnel_obs, state_path=funnel_state_path, now_ts=now_ts):
+            return dedup_sec
+        return base
+    if name == "nginx-watchdog":
+        if _hub_3m_nginx_unchanged_ok(state_path=nginx_state_path, now_ts=now_ts):
+            return dedup_sec
+        return base
+    return base
 
 
 def _hub_soft_rc_update(name: str, failed: bool, rc: int) -> int:
@@ -2576,6 +2922,11 @@ def run_group(group: str, dry_run: bool = False) -> int:
     results = []
     worst = 0
     t0 = time.monotonic()
+    _group_wall0 = time.time()
+    try:
+        _breath_budget = max(0.0, float(os.getenv("HUB_15M_BREATH_CAP_SEC", "12.0") or 12.0)) if group == "15m" else 0.0
+    except (TypeError, ValueError):
+        _breath_budget = 12.0 if group == "15m" else 0.0
     _fsa_obs = []  # 261231 FAIL_STREAK_ALERT_V1: 이번에 실제 실행한 (name, rc, norm)
 
     _tc_unify = os.getenv("TIMER_CRON_UNIFY_V1", "1").strip().lower() not in {"0", "false", "off", "no"}
@@ -2583,6 +2934,7 @@ def run_group(group: str, dry_run: bool = False) -> int:
     #   core038 1h 에도 겹쳐 등록돼 매시간 약 150초씩 2중 실행되던 것을 건너뛴다.
     #   롤백: CORE038_DEDUP_1228=0 → 예전처럼 1h 마다 실행.
     _dedup_drop = set() if os.getenv("CORE038_DEDUP_1228", "1").strip() == "0" else {"paperless-sync"}
+    _funnel_tick_obs = None  # 270101-P1-POLL-SVC-NETVALUE: 3m 같은 틱 funnel-watchdog 단일 측정 공유
     for name in _link_order(GROUPS[group]):
         if name == "auto-discovery" and (
             os.getenv("ENV") == "0"
@@ -2606,19 +2958,21 @@ def run_group(group: str, dry_run: bool = False) -> int:
             print(f"{name}: skipped (TIMER_CRON_UNIFY_V1=0)")
             continue
         cfg = ITEMS[name]
+        _item_last_ts = 0.0
         if group == "daily":
             if not _should_run_daily(name, cfg.get("min_hour", 0), cfg):
                 print(f"{name}: skipped (already ran today or before min_hour)")
                 continue
         else:
-            throttle = cfg.get("throttle", 0)
+            throttle = _hub_15m_effective_throttle(name, group, cfg.get("throttle", 0))
+            throttle = _hub_3m_effective_throttle(name, group, throttle, funnel_obs=_funnel_tick_obs)
             if throttle > 0:
                 ts_file = STAMP_DIR / f"hub_core038_{name}.ts"
                 try:
-                    last = float(ts_file.read_text(encoding="utf-8"))
+                    _item_last_ts = float(ts_file.read_text(encoding="utf-8"))
                 except Exception:
-                    last = 0.0
-                if time.time() - last < throttle:
+                    _item_last_ts = 0.0
+                if time.time() - _item_last_ts < throttle:
                     print(f"{name}: throttled")
                     continue
 
@@ -2637,7 +2991,14 @@ def run_group(group: str, dry_run: bool = False) -> int:
             results.append({"name": name, "rc": 0, "tail": "dry-run"})
             continue
 
-        # 270101-P0-CPU-DIET-TOP3: CPU PSI 높으면 무거운 ingest 항목은 이번 틱 양보(다음 틱 실행).
+        # 270101-P0-CPU-DIET-TOP3: 15m 30분 주기 11개 항목 짝/홀 위상 분산(동시 폭주 완화).
+        _st_defer, _st_why = _hub_15m_phase_defer(name, group, _group_wall0, _item_last_ts, now_ts)
+        if _st_defer:
+            print(f"{name}: stagger_phase_skip ({_st_why})")
+            results.append({"name": name, "rc": 0, "tail": "stagger_phase_skip:" + _st_why})
+            continue
+
+        # 270101-P0-CPU-DIET-TOP3: CPU PSI 높으면 무거운 항목은 이번 틱 양보(다음 틱 실행).
         _psi_defer, _psi_why = _hub_psi_yield_check(name)
         if _psi_defer:
             print(f"{name}: psi_yield_skip ({_psi_why})")
@@ -2721,6 +3082,8 @@ def run_group(group: str, dry_run: bool = False) -> int:
             rc = 1
             tail = type(e).__name__
         _ms = int((time.monotonic() - _t_item) * 1000)
+        if group == "3m" and name == "funnel-watchdog" and not dry_run:
+            _funnel_tick_obs = {"rc": rc, "out": combined}
 
         ok_rcs = set(cfg.get("ok_rcs", [0]))
         norm = _hub_norm_rc(name, rc, cfg)
@@ -2765,6 +3128,11 @@ def run_group(group: str, dry_run: bool = False) -> int:
                 _hg.release(name)
             except Exception:
                 pass
+        if group == "15m" and not dry_run and _breath_budget > 0:
+            _bsec = _hub_15m_breath_sec(_ms, _breath_budget)
+            if _bsec > 0:
+                time.sleep(_bsec)
+                _breath_budget = max(0.0, _breath_budget - _bsec)
 
     if group == "daily" and not dry_run:
         health_result = _hook_daily_3line_health()
@@ -3529,12 +3897,95 @@ def selftest_fail_streak_alert() -> int:
     return 0 if ok_all else 1
 
 
+def selftest_poll_dedup_netvalue() -> int:
+    """270101-P1-POLL-SVC-NETVALUE: 3m 단일 측정 공유·무변화 폴링 완화·즉시 기상·1초 롤백 합성 검증."""
+    import tempfile
+    checks = []
+    def _ck(label, cond, detail=""):
+        checks.append((label, bool(cond), detail))
+
+    orig_flag = os.environ.get(HUB38_POLL_DEDUP_ENV)
+    orig_sec = os.environ.get(HUB38_POLL_DEDUP_THROTTLE_ENV)
+    try:
+        os.environ[HUB38_POLL_DEDUP_ENV] = "1"
+        os.environ.pop(HUB38_POLL_DEDUP_THROTTLE_ENV, None)
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            now = time.time()
+            # 1) funnel-watchdog 정상 실측 공유 → service_watchdog 300s(~6m, 50% 절감)
+            ok_obs = {"rc": 0, "out": json.dumps({
+                "action": "ok", "local_code": 200, "ext_code": 200,
+                "state": {"consecutive_failures": 0, "last_status": "ok"},
+            })}
+            t1 = _hub_3m_effective_throttle("service_watchdog", "3m", 0, funnel_obs=ok_obs, now_ts=now)
+            _ck("합성1: funnel 정상공유 → service_watchdog 300s", t1 == 300, t1)
+
+            # 2) funnel-watchdog 이상(local_code=500 / rc=1 / failures=1) → 즉시 기상(0s)
+            bad_code = {"rc": 0, "out": json.dumps({"action": "fail", "local_code": 500, "state": {"consecutive_failures": 1}})}
+            bad_rc = {"rc": 1, "out": ""}
+            t2a = _hub_3m_effective_throttle("service_watchdog", "3m", 0, funnel_obs=bad_code, now_ts=now)
+            t2b = _hub_3m_effective_throttle("service_watchdog", "3m", 0, funnel_obs=bad_rc, now_ts=now)
+            _ck("합성2: funnel 이상감지 → service_watchdog 즉시 기상(0s)", t2a == 0 and t2b == 0, (t2a, t2b))
+
+            # 3) nginx-watchdog 무변화 정상 vs 비정상·노후(fail-open)
+            ng_ok = td_p / "nginx_ok.json"
+            ng_ok.write_text(json.dumps({
+                "restarts": [],
+                "last": {"action": "ok", "probe": {"active": True, "listening_8443": True}},
+            }), encoding="utf-8")
+            t3_ok = _hub_3m_effective_throttle("nginx-watchdog", "3m", 0, nginx_state_path=ng_ok, now_ts=now)
+
+            ng_bad = td_p / "nginx_bad.json"
+            ng_bad.write_text(json.dumps({
+                "restarts": [now - 60],
+                "last": {"action": "restart", "probe": {"active": False, "listening_8443": False}},
+            }), encoding="utf-8")
+            t3_bad = _hub_3m_effective_throttle("nginx-watchdog", "3m", 0, nginx_state_path=ng_bad, now_ts=now)
+
+            ng_stale = td_p / "nginx_stale.json"
+            ng_stale.write_text(ng_ok.read_text(encoding="utf-8"), encoding="utf-8")
+            os.utime(ng_stale, (now - 1200, now - 1200))
+            t3_stale = _hub_3m_effective_throttle("nginx-watchdog", "3m", 0, nginx_state_path=ng_stale, now_ts=now)
+            _ck("합성3: nginx 정상=300s · 비정상/노후=0s", t3_ok == 300 and t3_bad == 0 and t3_stale == 0, (t3_ok, t3_bad, t3_stale))
+
+            # 4) 1초 롤백(HUB38_POLL_DEDUP_NETVALUE_V1=0) → 기존 0s 복원
+            os.environ[HUB38_POLL_DEDUP_ENV] = "0"
+            t4_svc = _hub_3m_effective_throttle("service_watchdog", "3m", 0, funnel_obs=ok_obs, now_ts=now)
+            t4_ng = _hub_3m_effective_throttle("nginx-watchdog", "3m", 0, nginx_state_path=ng_ok, now_ts=now)
+            _ck("롤백: HUB38_POLL_DEDUP_NETVALUE_V1=0 → 0s 원복", t4_svc == 0 and t4_ng == 0, (t4_svc, t4_ng))
+
+            # 5) 비대상 항목·타 버킷 보존
+            os.environ[HUB38_POLL_DEDUP_ENV] = "1"
+            t5_br = _hub_3m_effective_throttle("bridge-watchdog", "3m", 0, funnel_obs=ok_obs, now_ts=now)
+            t5_15 = _hub_3m_effective_throttle("service_watchdog", "15m", 0, funnel_obs=ok_obs, now_ts=now)
+            _ck("비대상 보존: bridge-watchdog·타 버킷 0s 유지", t5_br == 0 and t5_15 == 0, (t5_br, t5_15))
+    finally:
+        if orig_flag is None:
+            os.environ.pop(HUB38_POLL_DEDUP_ENV, None)
+        else:
+            os.environ[HUB38_POLL_DEDUP_ENV] = orig_flag
+        if orig_sec is None:
+            os.environ.pop(HUB38_POLL_DEDUP_THROTTLE_ENV, None)
+        else:
+            os.environ[HUB38_POLL_DEDUP_THROTTLE_ENV] = orig_sec
+
+    passed = sum(1 for _, ok, _ in checks if ok)
+    for label, ok, detail in checks:
+        if not ok:
+            print("FAIL:", label, detail)
+    ok_all = passed == len(checks)
+    print("TIMER_HUB_POLL_DEDUP_SELFTEST:", "PASS" if ok_all else "FAIL", "%d/%d" % (passed, len(checks)))
+    return 0 if ok_all else 1
+
+
 if __name__ == "__main__":
     if "--list" in sys.argv:
         print(json.dumps(GROUPS, ensure_ascii=False))
         raise SystemExit(0)
     if "--selftest" in sys.argv:
         raise SystemExit(selftest())
+    if "--selftest-polldedup" in sys.argv:
+        raise SystemExit(selftest_poll_dedup_netvalue())
     if "--selftest-timerhubopt" in sys.argv:
         raise SystemExit(selftest_timer_hub_opt())
     if "--selftest-softrc" in sys.argv:

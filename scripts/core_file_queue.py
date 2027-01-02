@@ -86,6 +86,8 @@ def scan(root=ROOT):
             "claimed_at": str(meta.get("claimed_at") or ""),
             "prio": _prio(meta),
             "ready": str(meta.get("ready") or "").strip().lower() == "true",
+            "claimable": str(meta.get("claimable") or "").strip().lower(),
+            "claim_block": str(meta.get("claim_block") or "").strip(),
             "created": str(meta.get("created") or ""),
             "stage": str(meta.get("stage") or ""),
             "folder": folder,
@@ -145,6 +147,12 @@ def _waiter_claimable(row, conflict_blocked):
     하나라도 있으면 공정 순서를 그대로 지킨다.
     """
     owner = str(row.get("owner") or "").strip().lower()
+    # 2027-01-02 muse_1 (대표 261231-791): claimable=false/claim_block(결정 대기 등)로
+    # 실제로는 못 잡는 머리 티켓이 뒤 티켓을 영구히 막던 어긋남 수리.
+    # ready=true여도 claimable=false면 지금은 못 잡는 머리다. 롤백 CFQ_CLAIMABLE_GATE_V1=0.
+    if os.environ.get("CFQ_CLAIMABLE_GATE_V1", "1") != "0":
+        if row.get("claimable") == "false" or row.get("claim_block"):
+            return False
     return (bool(row.get("ready"))
             and owner in ("", "any", "미정", "none", "null")
             and row["id"] not in conflict_blocked)

@@ -11,7 +11,7 @@ import json, os, re, sqlite3, sys
 from pathlib import Path
 
 H = Path.home() / ".hermes"
-SRC = H / "data/yt_captures/INGEST1_digest.json"
+SRC = Path(os.environ.get("YT_CARDS_SRC") or (H / "data/yt_captures/INGEST1_digest.json"))
 OUT = H / "services/runtime/dashboard/static/data/yt_3line_cards.json"
 DB = H / "data/research.db"
 

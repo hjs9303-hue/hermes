@@ -21,7 +21,6 @@ RETIRED = {
 
 # 프로필에 있으면 반드시 이 정본을 가리켜야 하는 공유 파일
 SHARED = {
-    'SOUL.md': HOME / 'governance/SOUL_COMMON.md',
     'SESSION_RESUME.md': HOME / 'governance/SESSION_RESUME.md',
     'LANGUAGE_RULES.md': HOME / 'governance/RULE/HERMES_LANGUAGE_RULES.md',
     'telegram_channels.json': HOME / 'governance/templates/telegram_channels.json',
@@ -65,6 +64,19 @@ def main():
                 fails.append(f'{bot}/{name}: 심링크가 아니라 실파일')
             elif p.resolve() != expected.resolve():
                 fails.append(f'{bot}/{name}: {p.resolve()} (정본 {expected.resolve()})')
+
+        # 3b) SOUL.md: 2027-01-01 통합 스텁(실파일) 허용 — 심링크면 정본 확인
+        soul = base / 'SOUL.md'
+        if not soul.exists():
+            fails.append(f'{bot}/SOUL.md: 없음')
+        elif soul.is_symlink():
+            _exp = (HOME / 'governance/SOUL_COMMON.md').resolve()
+            if soul.resolve() != _exp:
+                fails.append(f'{bot}/SOUL.md: {soul.resolve()} (정본 {_exp})')
+        elif soul.stat().st_size < 100:
+            fails.append(f'{bot}/SOUL.md: 실파일이 비어 있음')
+        else:
+            warns.append(f'{bot}/SOUL.md: 실파일(프로필 스텁)')
 
         # 4) quarantine
         q = base / 'quarantine'

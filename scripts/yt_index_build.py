@@ -91,7 +91,7 @@ for p in sorted(files):
         vstat = str(vstat)
     else:
         vstat = "상태기록없음"
-    archived = ("/archive/" in p) or ("/quarantine/" in p)
+    archived = ("/archive/" in p) or ("/.archive/" in p) or ("/quarantine/" in p) if os.environ.get("YT_INDEX_FIX_V1", "1") != "0" else (("/archive/" in p) or ("/quarantine/" in p))
     try:
         created = datetime.datetime.fromtimestamp(os.path.getmtime(p)).astimezone().isoformat(timespec="seconds")
     except Exception:

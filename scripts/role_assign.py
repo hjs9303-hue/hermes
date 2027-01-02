@@ -223,10 +223,65 @@ def owner_load(root=ROOT):
     return load
 
 
+# 270102-116 MP-B (항목 34, role_assign 몫): 공통 산출물 작성자 통합. 기본 OFF, MP_B_ROLE_COMMON_AUTHOR_V1=1 로 켜고 =0/미설정 롤백.
+def _mp_b_common_author_enabled():
+    return os.environ.get("MP_B_ROLE_COMMON_AUTHOR_V1", "0").strip() == "1"
+
+
+def _common_artifact_keys(meta):
+    """공통 산출물 키 정규화 목록(target_file·files·artifact 등)."""
+    keys = []
+    seen = set()
+    skip_vals = {"", "-", "none", "null", "n/a", "미정", "any", "[]"}
+    for field in ("common_artifact", "shared_artifact", "output_file",
+                  "deliverable", "artifact", "target_file", "files"):
+        raw = str(meta.get(field, "") or "").strip()
+        if not raw or raw.lower() in skip_vals:
+            continue
+        cleaned = raw.strip("[]")
+        for part in re.split(r"[,;\s]+", cleaned):
+            tok = part.strip().strip('"').strip("'").strip("[]")
+            if not tok or tok.lower() in skip_vals:
+                continue
+            norm = os.path.basename(tok.rstrip("/")).lower() if "/" in tok else tok.lower()
+            if norm and norm not in skip_vals and norm not in seen:
+                seen.add(norm)
+                keys.append(norm)
+    return keys
+
+
+def _existing_artifact_owners(root=ROOT):
+    """진행중·이미 배정된 대기 티켓에서 공통 산출물별 기존 작성자 수집."""
+    owners = {}
+    for p in sorted(glob.glob(os.path.join(root, "진행중", "**", "*.md"), recursive=True)):
+        if ".bak" in os.path.basename(p):
+            continue
+        try:
+            m = parse_fm(open(p, encoding="utf-8", errors="ignore").read(4000))
+        except OSError:
+            continue
+        who = str(m.get("claimed_by", "")).strip() or os.path.basename(os.path.dirname(p))
+        if not who or who in UNAVAILABLE or _is_manual_only(who):
+            continue
+        for k in _common_artifact_keys(m):
+            owners.setdefault(k, who)
+    for _p, _t, m in load_wait(root):
+        who = str(m.get("owner", "")).strip()
+        if not who or who.lower() in ("any", "미정", "none", "null"):
+            continue
+        if who in UNAVAILABLE or _is_manual_only(who):
+            continue
+        for k in _common_artifact_keys(m):
+            owners.setdefault(k, who)
+    return owners
+
+
 def plan(root=ROOT, now=None):
     """배정 계획 [(path, id, owner, why, prio)] + 건너뛴 사유 집계."""
     now = now or datetime.datetime.now()
     load = owner_load(root)
+    common_on = _mp_b_common_author_enabled()
+    artifact_owner = _existing_artifact_owners(root) if common_on else {}
     cands, skipped = [], collections.Counter()
     _cont = {}
     try:
@@ -266,10 +321,25 @@ def plan(root=ROOT, now=None):
             skipped["게이트:담당자 재선점잠금"] += 1
             continue
         cands.append((fold_priority(m.get("priority", m.get("prio", ""))),
-                      os.path.getmtime(p), p, m.get("id", "?"), who, why))
-    cands.sort()
+                      os.path.getmtime(p), p, m.get("id", "?"), who, why, m))
+    cands.sort(key=lambda x: (x[0], x[1], x[2]))
     picked = []
-    for prio, _mt, p, tid, who, why in cands:
+    for prio, _mt, p, tid, who, why, m in cands:
+        if common_on:
+            keys = _common_artifact_keys(m)
+            unified = next((artifact_owner[k] for k in keys if k in artifact_owner), "")
+            if unified:
+                if unified != who:
+                    no_reclaim = m.get("no_reclaim")
+                    if _scoped_no_reclaim() and parse_no_reclaim(no_reclaim)["mode"] == "actors" and block_decision(no_reclaim, unified)[0]:
+                        skipped["게이트:담당자 재선점잠금"] += 1
+                        continue
+                    matched_k = next(k for k in keys if artifact_owner.get(k) == unified)
+                    who = unified
+                    why = f"공통 산출물 통합:{matched_k}"
+            else:
+                for k in keys:
+                    artifact_owner.setdefault(k, who)
         if load[who] >= CAP:
             skipped[f"상한({who} {load[who]}/{CAP})"] += 1
             continue
@@ -419,7 +489,42 @@ def selftest():
         os.utime(_wait, (_old, _old))
         _picked, _sk, _ld = plan(_root)
         assert _picked and _picked[0][2] == "keyring" and "연속" in _picked[0][3], _picked
-    print("selftest PASS 13건+연속배정")
+    # 공통 산출물 작성자 통합 합성(항목 34: 복수 분야 재생 2->1명, 기본 OFF/켜기 ON)
+    with tempfile.TemporaryDirectory() as _root2:
+        for _d in ("대기", "완료", "진행중"):
+            os.makedirs(os.path.join(_root2, _d))
+        _w1 = os.path.join(_root2, "대기", "음악앱-10.md")
+        _w2 = os.path.join(_root2, "대기", "투자앱-10.md")
+        with open(_w1, "w", encoding="utf-8") as _f:
+            _f.write('---\nid: "음악앱-10"\nproject: "음악앱"\ntitle: "[음악앱] 공통 토큰 적용"\n'
+                     'target_file: "design_tokens.css"\nowner: "any"\nready: "true"\npriority: 1\n---\n본문\n')
+        with open(_w2, "w", encoding="utf-8") as _f:
+            _f.write('---\nid: "투자앱-10"\nproject: "투자앱"\ntitle: "[투자앱] 공통 토큰 적용"\n'
+                     'target_file: "design_tokens.css"\nowner: "any"\nready: "true"\npriority: 2\n---\n본문\n')
+        _old = time.time() - 3600
+        os.utime(_w1, (_old, _old))
+        os.utime(_w2, (_old, _old))
+        _prev = os.environ.get("MP_B_ROLE_COMMON_AUTHOR_V1")
+        try:
+            os.environ["MP_B_ROLE_COMMON_AUTHOR_V1"] = "0"
+            _p_off, _, _ = plan(_root2)
+            assert len({x[2] for x in _p_off}) == 2, _p_off
+            os.environ["MP_B_ROLE_COMMON_AUTHOR_V1"] = "1"
+            _p_on, _, _ = plan(_root2)
+            assert len(_p_on) == 2 and {x[2] for x in _p_on} == {"keyring"}, _p_on
+            assert "공통 산출물 통합" in _p_on[1][3], _p_on
+            # 진행중 기존 작성자(muse_4)가 있으면 복수 분야 모두 기존 작성자로 통합
+            os.makedirs(os.path.join(_root2, "진행중", "muse_4"))
+            with open(os.path.join(_root2, "진행중", "muse_4", "공통-1.md"), "w", encoding="utf-8") as _f:
+                _f.write('---\nid: "공통-1"\nclaimed_by: "muse_4"\ncommon_artifact: "design_tokens.css"\n---\n본문\n')
+            _p_inprog, _, _ = plan(_root2)
+            assert len(_p_inprog) == 2 and {x[2] for x in _p_inprog} == {"muse_4"}, _p_inprog
+        finally:
+            if _prev is None:
+                os.environ.pop("MP_B_ROLE_COMMON_AUTHOR_V1", None)
+            else:
+                os.environ["MP_B_ROLE_COMMON_AUTHOR_V1"] = _prev
+    print("selftest PASS 13건+연속배정+공통산출물통합3건")
     return 0
 
 

@@ -7,7 +7,8 @@
 #  - queue_board._claim_gate_block 과 같은 기준(decision_owner·blocked/hold/gate 이유·no_reclaim·wait_human·보류/취소·resume_after·부모 총괄)으로 거른다.
 import sys as _sys
 _AA_DRY = "--dry-run" in _sys.argv[1:]
-_AA_REST = [a for a in _sys.argv[1:] if a != "--dry-run"]
+_AA_PP_SELFTEST = "--pingpong-selftest" in _sys.argv[1:]  # 270101-CENTRAL-ASSIGN-GF-V1: 왕복 정체 재배정 격리 테스트(임시 DB만 씀)
+_AA_REST = [a for a in _sys.argv[1:] if a not in ("--dry-run", "--pingpong-selftest")]
 if _AA_REST:
     print("사용법: auto_assign.py [--dry-run] (인자 없음 — 빈 실행팀 폴더에 준비된 티켓 1건씩 배정)")
     _sys.exit(0 if _AA_REST[0] in ("-h","--help") else 2)
@@ -163,6 +164,57 @@ def _aa_quota_agent_exhausted(agent):
         return False
 
 
+# 270101-373 AUTO_ASSIGN_ROUTER_REC_V1: router_core 추천(selected/reason)을 배정 사유에 얇게 남긴다.
+#   기존 quota 회피 호출과 별개로 관찰용 1회 호출(티켓당 캐시 1회). 실패는 빈 dict(fail-open).
+#   롤백(1초): AUTO_ASSIGN_ROUTER_REC_V1=0 → 호출·기록 없음(예전과 동일).
+_AA_ROUTER_REC_CACHE = {}
+
+
+def _aa_router_rec_on():
+    return os.environ.get("AUTO_ASSIGN_ROUTER_REC_V1", "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _aa_router_recommendation(meta):
+    """router_core.route()의 selected(추천 워커/도구)와 reason(난이도·강도·선택근거) 압축."""
+    if not _aa_router_rec_on():
+        return None
+    try:
+        _tid = str((meta or {}).get("id") or (meta or {}).get("title") or "")
+        if _tid in _AA_ROUTER_REC_CACHE:
+            return _AA_ROUTER_REC_CACHE[_tid]
+        import router_core as _rc
+        _q = " ".join(str((meta or {}).get(k) or "") for k in ("title", "stage", "tier", "files", "target_file")).strip()[:400]
+        _r = _rc.route(_q or _tid, limit=3, ctx={"ticket": _tid, "priority": str((meta or {}).get("priority") or (meta or {}).get("prio") or "")}) or {}
+        _dl = _r.get("dyn_loop") or {}
+        _as = _dl.get("assignment") or {}
+        _rec = (_r.get("recommended") or [])
+        _sel = _as.get("worker") or ((_rec[0].get("id") if isinstance(_rec[0], dict) else "") if _rec else "") or ""
+        _why = "%s/%s%s" % (_dl.get("difficulty", {}).get("level") or _r.get("collab_level") or "",
+                            "effort=" + str(_dl.get("reasoning_effort") or ""),
+                            ("/via=" + str(_as.get("via"))) if _as.get("via") else "")
+        _out = {"selected": str(_sel)[:80], "reason": _why[:160], "collab_level": _r.get("collab_level") or ""}
+        _AA_ROUTER_REC_CACHE[_tid] = _out
+        return _out
+    except Exception:
+        return {}
+
+
+def _aa_router_order(items_list, agent):
+    # 270102 오푸스 P0-①: 우선순위·30분+ 대기 순서는 유지하고, 같은 구간 안에서 추천받은 일꾼 티켓을 먼저 봄 (끄기: AUTO_ASSIGN_ROUTER_USE_V1=0)
+    if os.environ.get("AUTO_ASSIGN_ROUTER_USE_V1", "1").strip() == "0" or globals().get("_soft_hold"):
+        return items_list
+    try:
+        _who = str(agent).lower()
+        def _key(p):
+            i, it = p
+            _bk = _age_weight_key(it[0], it[1], it[2], now.timestamp())[1] if _age_weight_v1_on() else 0
+            _sel = str((_aa_router_recommendation(it[4]) or {}).get("selected") or "").lower() if i < 8 else ""
+            return (it[0], _bk, 0 if _sel == _who else 1, i)
+        return [p[1] for p in sorted(enumerate(items_list), key=_key)]
+    except Exception:
+        return items_list
+
+
 # 270101 BOOST2-CTX-AFFINITY: 같은 파일/모듈을 건드리는 대기 티켓을 같은 담당자에게 우선 묶음 배정(문맥 친화성).
 #   담당자의 최근 완료 티켓(queue.db 완료 행 → 티켓 파일)의 files/target_file 토큰을 읽어
 #   이번 담당자 차례 후보 정렬에서 겹치는 파일 티켓을 먼저 본다. 읽기 실패·정보 없음은 전부 기존 순서(fail-open).
@@ -258,6 +310,23 @@ def _gf_role_for(worker):
     return "support"
 
 
+_AA_SILENT_SEEN = set()
+
+
+def _aa_silent_note(where, exc):
+    """조용한 실패 방지(270102-15): 같은 자리의 예외는 프로세스당 1회만 stderr에 남긴다(fail-open 유지). 롤백: AUTO_ASSIGN_SILENT_LOG_V1=0"""
+    if str(os.environ.get("AUTO_ASSIGN_SILENT_LOG_V1", "1")).strip() == "0":
+        return
+    key = (where, type(exc).__name__)
+    if key in _AA_SILENT_SEEN:
+        return
+    _AA_SILENT_SEEN.add(key)
+    try:
+        _sys.stderr.write("[auto_assign] %s: %s: %s\n" % (where, type(exc).__name__, exc))
+    except Exception:
+        pass
+
+
 def _sync_gf_workers(db_path=None, dry_run=False):
     """teams.json·quota_ledger·worker_status를 읽어 gf_workers shadow 명부를 동기화한다."""
     rows = []
@@ -318,8 +387,8 @@ def _sync_gf_workers(db_path=None, dry_run=False):
                         con.commit()
                 finally:
                     con.close()
-        except Exception:
-            pass
+        except Exception as _aa_e:
+            _aa_silent_note("gf_workers_sync", _aa_e)
     return rows
 
 
@@ -337,8 +406,8 @@ def _worker_perf_scores(perf_path=None):
             vp = float(row.get("verify_pass_pct") or 0.0)
             rw = float(row.get("rework_pct") or 0.0)
             scores[who] = round(ok + vp - rw, 2)
-    except Exception:
-        pass
+    except Exception as _aa_e:
+        _aa_silent_note("worker_perf_scores", _aa_e)
     return scores
 
 
@@ -380,9 +449,43 @@ def _pingpong_blocked_workers(db_path=None, threshold=2):
                     blocked.setdefault(tid_s, set()).add(w)
         finally:
             con.close()
+    except Exception as _aa_e:
+        _aa_silent_note("pingpong_blocked_workers", _aa_e)
+    return blocked
+
+
+def _pingpong_selftest():
+    """격리 테스트(270101-CENTRAL-ASSIGN-GF-V1): 임시 queue.db 에 왕복 이벤트를 심어 차단 맵을 검증한다. 라이브 DB 는 읽지도 쓰지도 않는다."""
+    import sqlite3 as _sq
+    import tempfile
+    d = tempfile.mkdtemp(prefix="aa_pp_selftest_")
+    p = os.path.join(d, "queue.db")
+    con = _sq.connect(p)
+    con.execute("CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT, ticket_id TEXT, detail TEXT, generation TEXT DEFAULT '')")
+    rows = [
+        ("T1", "진행중 진행중/keyring_3/T1.md"), ("T1", "대기 대기/T1.md"),
+        ("T1", "진행중 진행중/keyring_3/T1.md"), ("T1", "대기 대기/T1.md"),
+        ("T1", "진행중 진행중/muse_2/T1.md"), ("T1", "대기 대기/T1.md"),
+        ("T2", "진행중 진행중/keyring_4/T2.md"), ("T2", "대기 대기/T2.md"),
+    ]
+    for tid, det in rows:
+        con.execute("INSERT INTO events(ts,kind,ticket_id,detail) VALUES (?,?,?,?)", (0.0, "transition", tid, det))
+    con.commit()
+    con.close()
+    got = _pingpong_blocked_workers(db_path=p)
+    blocked_ok = (got.get("T1") == {"keyring_3"}) and ("T2" not in got)
+    reassign_ok = ("keyring_3" in got.get("T1", set())) and ("muse_2" not in got.get("T1", set()))
+    ok = bool(blocked_ok and reassign_ok)
+    print("PINGPONG_SELFTEST %s checks=2 blocked=%s" % ("PASS" if ok else "FAIL", {k: sorted(v) for k, v in got.items()}))
+    try:
+        shutil.rmtree(d)
     except Exception:
         pass
-    return blocked
+    return 0 if ok else 1
+
+
+if _AA_PP_SELFTEST:
+    _sys.exit(_pingpong_selftest())
 
 
 _GF_WORKERS_ROWS = _sync_gf_workers(dry_run=_AA_DRY)
@@ -585,6 +688,59 @@ bad=["비밀번호","삭제","구매","결제","키 발급","키발급"]
 log=os.path.expanduser("~/.hermes/auto_assign.log")
 def note(m):
  with open(log,"a",encoding="utf-8") as f: f.write(datetime.datetime.now().isoformat()+" "+m+"\n")
+
+# 270101-355 HIVE_LESSON_ROUTE_V1: 배정(라우팅)·실패복구 판단 전에 kg.db hive_lessons(active만, merged 제외)를
+#   대상 파일명으로 읽기전용 조회해 실행 문맥으로 전달한다. 같은 티켓은 회차 내 캐시로 중복 조회 0.
+#   조회 실패는 배정을 막지 않는다(문맥 보조). 롤백: HIVE_LESSON_ROUTE_V1=0
+_AA_HIVE_CACHE={}
+_AA_HIVE_QUERIES=[0]
+def _aa_hive_lessons(meta, limit=3):
+ if str(os.environ.get("HIVE_LESSON_ROUTE_V1","1")).strip().lower() in ("0","false","off","no"): return []
+ meta=meta or {}
+ target=str(meta.get("target_file") or meta.get("files") or "").strip().strip('"')
+ base=os.path.basename(target.split(",")[0].strip()) if target else ""
+ title=str(meta.get("title") or "").strip()
+ key=(base,title[:60])
+ if key in _AA_HIVE_CACHE: return _AA_HIVE_CACHE[key]
+ if os.environ.get("HIVE_LESSON_COND_V1","1").strip()!="0":
+  try:
+   import lesson_reuse_0tok as _lr
+   _AA_HIVE_QUERIES[0]+=1
+   _one=lambda v,n: " ".join(str(v or "").split())[:n]
+   _db=os.environ.get("KG_DB_PATH") or os.path.expanduser("~/.hermes/data/kg.db")
+   _ms=_lr.match_lessons(_db,query_text=title+" "+_one(meta.get("fail_reason"),200),files=[target] if target else None,limit=limit,min_score=6.0)
+   _AA_HIVE_CACHE[key]=[dict(id=m["id"],scope=m["scope"],symptom=_one(m["symptom"],160),fix=_one(m["fix"],200),confidence=m["confidence"],apply=_one(m["apply_condition"],120),skip=_one(m["disproof_condition"],120)) for m in _ms]
+   return _AA_HIVE_CACHE[key]
+  except Exception: pass
+ out=[]
+ try:
+  import sqlite3 as _sq
+  _db=os.environ.get("KG_DB_PATH") or os.path.expanduser("~/.hermes/data/kg.db")
+  _con=_sq.connect("file:"+_db+"?mode=ro",uri=True,timeout=3)
+  _AA_HIVE_QUERIES[0]+=1
+  _rows=[]
+  if base:
+   _rows=_con.execute("SELECT id,scope,symptom,fix,confidence FROM hive_lessons WHERE COALESCE(state,'active')='active' AND COALESCE(archived,0)=0 AND target_files LIKE ? ORDER BY COALESCE(confidence,0) DESC, id LIMIT ?",("%"+base+"%",limit)).fetchall()
+  if not _rows and title:
+   _tok=[w for w in re.split(r"[^0-9A-Za-z_\uac00-\ud7a3]+",title) if len(w)>=4][:3]
+   for _w in _tok:
+    _rows=_con.execute("SELECT id,scope,symptom,fix,confidence FROM hive_lessons WHERE COALESCE(state,'active')='active' AND COALESCE(archived,0)=0 AND (symptom LIKE ? OR fix LIKE ?) ORDER BY COALESCE(confidence,0) DESC, id LIMIT ?",("%"+_w+"%","%"+_w+"%",limit)).fetchall()
+    if _rows: break
+  _con.close()
+  _seen=set()
+  for _id,_scope,_sym,_fix,_conf in _rows:
+   if _id in _seen: continue
+   _seen.add(_id)
+   out.append({"id":_id,"scope":_scope,"symptom":str(_sym or "")[:160],"fix":str(_fix or "")[:200],"confidence":_conf})
+ except Exception:
+  out=[]
+ _AA_HIVE_CACHE[key]=out
+ return out
+def _aa_hive_note(meta, where, ticket_id=""):
+ _les=_aa_hive_lessons(meta)
+ try: note("hive_lesson_%s ticket=%s hits=%d ids=%s queries=%d" % (where,ticket_id,len(_les),",".join(str(x["id"]) for x in _les),_AA_HIVE_QUERIES[0]))
+ except Exception: pass
+ return _les
 
 def _compound_score(meta, errors):
     import math
@@ -817,6 +973,27 @@ def _parse_dt(raw):
   dt=dt.astimezone().replace(tzinfo=None)                   # 서버 현지시각(KST) 기준 naive 로
  return dt
 
+_UHQ_BLOCKED_CACHE = {}
+def _uhq_quota_blocked():
+    """270102-131 L02: unified_health_quota_latest.json blocked_workers(한도잠금·잔여<=5%) -> 배정 제외."""
+    if os.environ.get("UHQ_ASSIGN_WIRE_V1", "1") == "0":
+        return set()
+    try:
+        p = os.path.expanduser("~/.hermes/state/unified_health_quota_latest.json")
+        mt = os.path.getmtime(p)
+        if _UHQ_BLOCKED_CACHE.get("mt") == mt:
+            return _UHQ_BLOCKED_CACHE.get("set", set())
+        d = json.load(open(p, encoding="utf-8"))
+        ar = d.get("assignment_recommendation") or {}
+        s = set()
+        for b in ar.get("blocked_workers") or []:
+            if isinstance(b, dict) and b.get("worker"):
+                s.add(str(b["worker"]).lower())
+        _UHQ_BLOCKED_CACHE["mt"] = mt
+        _UHQ_BLOCKED_CACHE["set"] = s
+        return s
+    except Exception:
+        return set()
 def _no_reclaim_block(d,who=None):
  # AA058: queue_board와 같은 정본 해석기를 사용한다. C2_LEGACY_NORECLAIM_V1=0 롤백.
  nr=(d.get("no_reclaim","") or "").strip().strip('"')
@@ -834,6 +1011,22 @@ def _no_reclaim_block(d,who=None):
   return why if blocked else ""
  return "재선점 잠금(no_reclaim)" if mode=="global" else "재선점 잠금(no_reclaim: 해석불가)"
 _ASSIGN_BLOCK_COUNT={}
+def _aa_ready_split_on():
+ return os.getenv("AA_READY_SPLIT_V1","1")!="0"
+
+def _aa_ready_subreason(d):
+ if not _aa_ready_split_on(): return "준비 미달(ready)"
+ _dep=(d.get("depends_on","") or "").strip().strip('"')
+ if _dep not in ("","[]","none","null"): return "준비 미달(선행 대기)"
+ if (d.get("decision_owner","") or "").strip(): return "준비 미달(결정 대기)"
+ if (d.get("resume_after","") or "").strip(): return "준비 미달(재개일)"
+ if (d.get("wait_human","") or "").strip().lower() in ("1","true","yes","y"): return "준비 미달(사람 답)"
+ for _k in ("blocked_reason","hold_reason","gate_reason","blocked_by","fail_reason","hq_hold"):
+  if (d.get(_k,"") or "").strip().strip('"') not in ("","[]","none","null"): return "준비 미달(차단:"+_k+")"
+ if (d.get("no_reclaim","") or "").strip().lower() not in ("","0","false","no","n"): return "준비 미달(회수 금지)"
+ if (d.get("not_ready_reason","") or "").strip(): return "준비 미달(사유 있음)"
+ return "준비 미달(기타)"
+
 def _assign_blocked(why):
  _ASSIGN_BLOCK_COUNT[why]=_ASSIGN_BLOCK_COUNT.get(why,0)+1
  return why
@@ -865,7 +1058,7 @@ def gate_block(s,d,now,who=None,pm=None):
     or any(d.get(k,"").strip().strip('"') not in ("","[]","none","null") for k in ("blocked_reason","hold_reason","gate_reason","hq_hold","blocked_by","decision_owner","resume_after","fail_reason"))
     or d.get("wait_human","").strip().strip('"').lower() in ("1","true","yes","y")
     or d.get("no_reclaim","").strip().strip('"').lower() not in ("","0","false","no","n"))
-  if _legit: return "준비 미달(ready)"
+  if _legit: return _aa_ready_subreason(d)
  tid=d.get("id","").strip().upper()
  if (d.get("kind","").strip().lower() in ("parent","coordinator","총괄","부모")
    or ("-PJ" in tid and ("총괄" in d.get("title","") or "총괄" in d.get("tags","")))
@@ -1094,6 +1287,149 @@ if _load1 > _LT_RELIC_HIGH:
 # 히스테리시스·한 단계씩)가 정한다. 일꾼 생존·파일충돌·선행은 아래 기존 게이트가
 # 그대로 본다. 기존 진행분은 강제종료하지 않고 자연히 빠진다.
 # 롤백: STATE_GATE=off -> 옛 고정 상한(AUTO_ASSIGN_MAX_PROG, 기본 12)
+# ── 270102-130 L09 동적 자원관제 공용부품 호출자 확장 ─────────────────
+# parallel_tier_orchestrator_0tok.local_concurrency_limit() 는 load1 부하에 따라 1/2/4 로
+# 바뀌는 로컬 동시성 상한을 돌려준다. 이번 회차 신규 착수 상한(_intake_limit)에 그대로 반영한다.
+# 롤백(1초): AUTO_ASSIGN_DYNAMIC_CAP_V1=0 → 호출 안 함(종전 그대로).
+def _aa_dynamic_cap_v1():
+    if str(os.environ.get("AUTO_ASSIGN_DYNAMIC_CAP_V1", "1")).strip().lower() in ("0", "false", "off", "no", ""):
+        return None
+    try:
+        _sp = os.path.expanduser("~/.hermes/scripts")
+        if _sp not in _sys.path:
+            _sys.path.insert(0, _sp)
+        import parallel_tier_orchestrator_0tok as _pto
+        _lim = int(_pto.local_concurrency_limit())
+        return _lim if _lim > 0 else None
+    except Exception:
+        return None
+
+
+# ── 270102-130 L05 일꾼 생존판정·선점만료 자동반납 ─────────────────────
+# 생존판정 정본은 worker_verdict(agent_state/마지막 활동 기준)다. 로스터 판정을 1줄 남기고,
+# 선점만료(무진행 30분+) 티켓은 정본 회수기(queue_gate_helpers.reap_stale)로 자동 반납한다.
+# 실패는 배정을 막지 않는다(삼킴). 롤백(1초): AUTO_ASSIGN_SURVIVAL_V1=0 → 요약·자동반납 안 함.
+def _aa_survival_v1_on():
+    return str(os.environ.get("AUTO_ASSIGN_SURVIVAL_V1", "1")).strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _aa_survival_summary():
+    try:
+        _sp = os.path.expanduser("~/.hermes/scripts")
+        if _sp not in _sys.path:
+            _sys.path.insert(0, _sp)
+        import worker_verdict as _wv_s
+        _av = _wv_s.all_verdicts() or {}
+        _cnt = {}
+        for _v in _av.values():
+            _stt = str((_v or {}).get("state") or "?")
+            _cnt[_stt] = _cnt.get(_stt, 0) + 1
+        return "survival_verdict " + " ".join("%s=%d" % (k, v) for k, v in sorted(_cnt.items()))
+    except Exception as _e:
+        return "survival_verdict unavailable " + type(_e).__name__
+
+
+def _aa_survival_autoreturn():
+    if _AA_DRY:
+        return None
+    try:
+        _sp = os.path.expanduser("~/.hermes/scripts")
+        if _sp not in _sys.path:
+            _sys.path.insert(0, _sp)
+        import queue_gate_helpers as _qgh
+        return list(_qgh.reap_stale(Q) or [])
+    except Exception as _e:
+        try:
+            note("survival_autoreturn unavailable " + type(_e).__name__)
+        except Exception:
+            pass
+        return None
+
+
+def _aa_intake_decision(lg_res, prev_ls=None, env=None):
+ """270102 PARALLEL_UNBLOCK_B_V1: AIMD 유효성에 따른 신규 배정 수 결정(순수 함수·시험용).
+ - 유효하면 new_starts 그대로.
+ - 무효면(aimd_invalid_trickle) 옛 동작은 1건/주기였지만, 기본(PARALLEL_AIMD_FALLBACK_V1!=0)은
+   실제 PSI·MemAvailable + 직전 유효 관측(last-valid budget-active)으로 여유를 계산한다(최대 3).
+   압박(메모리<1500MB·CPU PSI>=80·SURGE/NIGHT_IO) 일 때만 1건 trickle. 0(전면차단)은 내지 않는다.
+ 반환: (intake_limit:int|None, sg_reason:str, hold:bool)  — hold=True 는 호출부가 _soft_hold 처리.
+ """
+ _env = env if env is not None else os.environ
+ _res = lg_res if isinstance(lg_res, dict) else {}
+ _aimd = _res.get('resource_aimd_v1') if isinstance(_res.get('resource_aimd_v1'), dict) else {}
+ if _aimd.get('valid') is True:
+  try:
+   return max(0, int(_aimd.get('new_starts') or 0)), str(_aimd.get('reason') or ''), False
+  except Exception:
+   pass
+ if str(_env.get('PARALLEL_AIMD_FALLBACK_V1', '1')).strip() == '0':
+  return 1, 'aimd_invalid_trickle', False
+ try:
+  _mx = max(1, int(_env.get('AA_AIMD_FALLBACK_MAX', '3') or 3))
+ except Exception:
+  _mx = 3
+ _band = str(_res.get('band') or '').upper()
+ _al = _res.get('adaptive_lane_v1') if isinstance(_res.get('adaptive_lane_v1'), dict) else {}
+ _cpu = _al.get('cpu_some_avg10')
+ if _cpu is None:
+  _cpu = _aimd.get('cpu_psi')
+ _mem = _res.get('mem_available_mb')
+ if _mem is None:
+  _mem = _aimd.get('mem_available_mb')
+ try: _cpu = float(_cpu) if _cpu is not None else None
+ except Exception: _cpu = None
+ try: _mem = float(_mem) if _mem is not None else None
+ except Exception: _mem = None
+ _prev = prev_ls.get('resource_aimd_v1') if isinstance(prev_ls, dict) and isinstance(prev_ls.get('resource_aimd_v1'), dict) else {}
+ _last_budget = _prev.get('budget') if type(_prev.get('budget')) is int else (_prev.get('allowed_wip') if type(_prev.get('allowed_wip')) is int else None)
+ _last_active = _prev.get('active_leases') if type(_prev.get('active_leases')) is int else None
+ # 눈금: 압박은 1건, 보통은 2건, 여유는 직전 유효 예산의 남은 칸(최대 _mx)
+ if _res.get('blocked') is True or _band in ('SURGE', 'NIGHT_IO'):
+  return 1, 'aimd_fallback_pressure_band', False
+ if (_mem is not None and _mem < 1500.0) or (_cpu is not None and _cpu >= 80.0):
+  return 1, 'aimd_fallback_pressure_signal', False
+ _limit = 2 if ((_mem is not None and _mem >= 2000.0) and (_cpu is not None and _cpu < 40.0)) else 1
+ if _last_budget is not None and _last_active is not None and _last_budget > _last_active:
+  _limit = min(_limit, max(1, _last_budget - _last_active)) if _limit > 1 else _limit
+  _limit = max(1, min(_mx, _limit))
+ else:
+  _limit = max(1, min(_mx, _limit))
+ _src = 'last_valid' if (_last_budget is not None and _last_active is not None) else 'signals'
+ return _limit, 'aimd_fallback_v1:' + _src, False
+
+
+def _aa_resolve_soft_hold(intake_limit, soft_hold, items, now_ts):
+ """270102 PARALLEL_UNBLOCK_B_V1: 소프트 홀드(AIMD new_starts=0)일 때 기아 방지 age_out_lane 보존(순수 함수).
+ 반환: (intake_limit, aged_first_items, hold_zero, oldest_min). aged>=1800초 티켓이 있으면 1레인·최고령 우선."""
+ if intake_limit is not None and int(intake_limit) > 0:
+  return int(intake_limit), items, False, 0
+ if not soft_hold:
+  return intake_limit, items, False, 0
+ _aged = [it for it in items if (now_ts - it[2]) >= 1800]
+ if _aged:
+  return 1, sorted(items, key=lambda x: x[2]), False, int((now_ts - _aged[0][2]) // 60)
+ return 0, items, True, 0
+
+
+def _aa_worker_cap(agent, busy_n, env=None):
+ """270102 PARALLEL_UNBLOCK_A_V1: 작업자별 동시 점유 허용 수(검증된 실행기 동시성만, 기본 1).
+ PARALLEL_ONE_TICKET_V1!=1 이면 항상 1(옛 직렬). 반환 (allowed:bool, cap:int)."""
+ _env = env if env is not None else os.environ
+ _cap = 1
+ if str(_env.get('PARALLEL_ONE_TICKET_V1', '0')).strip() == '1':
+  try:
+   import load_gate as _lg_wc
+   _cap = int(_lg_wc.worker_concurrency_cap(agent, env=_env)[0] or 1)
+  except Exception:
+   _cap = 1
+  _cap = max(1, min(int(_env.get('PARALLEL_WORKER_CAP_MAX', '2') or 2) or 2, _cap))
+ try:
+  busy_n = int(busy_n or 0)
+ except Exception:
+  busy_n = 0
+ return (busy_n < _cap), _cap
+
+
 _intake_limit=None
 _soft_hold=False; _sg_reason=''
 _gemini_gate=os.getenv('GEMINI_GATE_V1','1')!='0'  # 2026-12-27 제미나이 자문 반영, =0 롤백
@@ -1104,13 +1440,11 @@ if os.getenv('STATE_GATE','on').lower()=='off':
   if _prog_now>=_max_prog:
    note(f'prog_cap_hold prog={_prog_now} cap={_max_prog}'); print(0,['prog_cap_hold',_prog_now,_max_prog]); raise SystemExit(0)
 else:
- _aimd=(_lg_res.get('resource_aimd_v1') or {}) if isinstance(_lg_res,dict) else {}
- if _aimd.get('valid'):
-  _intake_limit=int(_aimd.get('new_starts') or 0)
-  _sg_reason=str(_aimd.get('reason') or '')
- else:
-  _intake_limit=1  # 측정 불가: 0(전면차단)도 무제한도 아닌 trickle 1건/주기
-  _sg_reason='aimd_invalid_trickle'
+ try:
+  _aa_prev_ls=json.load(open(os.path.expanduser("~/.hermes/state/load_state.json"), encoding="utf-8"))
+ except Exception:
+  _aa_prev_ls={}
+ _intake_limit,_sg_reason,__aa_hold=_aa_intake_decision(_lg_res,_aa_prev_ls)
  if _intake_limit<=0:
   # 소프트 게이트(AIMD) 차단: 하드 게이트와 분리. 기아 방지 age-out 판정 뒤에 최종 결정.
   if _AA_DRY:
@@ -1120,6 +1454,11 @@ else:
    _soft_hold=True
   else:
    note(f'state_gate_hold new_starts=0 reason={_sg_reason} band={_lg_res.get("band")}'); print(0,['state_gate_hold',_sg_reason]); raise SystemExit(0)
+# 270102-130 L09: 공용 동적 상한을 신규 착수 상한에 반영(상한이 있을 때만 min)
+_aa_dyn_cap=_aa_dynamic_cap_v1()
+if _aa_dyn_cap is not None and _intake_limit is not None:
+ _intake_limit=min(_intake_limit,_aa_dyn_cap)
+ note(f"dynamic_cap_v1 local_limit={_aa_dyn_cap} intake_limit={_intake_limit}")
 try:
  _sl=json.load(open(os.path.expanduser("~/.hermes/state/single_lane.json")))
 except Exception:
@@ -1375,18 +1714,26 @@ if _AA_SNAP_ON:
 if _soft_hold:
  # 기아 방지(제미나이 자문): 30분 이상 대기한 준비 티켓은 AIMD와 무관하게 최우선 1레인.
  # 단 하드 게이트(일꾼 생존·파일 겹침·선행)는 아래에서 그대로 적용, 과다 진입분은 강제종료 없이 자연 소모.
- _aged=[it for it in items if (now.timestamp()-it[2])>=1800]
- if _aged:
-  _intake_limit=1; items.sort(key=lambda x:x[2])
-  note(f'age_out_lane oldest_min={int((now.timestamp()-_aged[0][2])//60)} soft_reason={_sg_reason}')
+ _intake_limit,items,_aa_zero,_aa_oldest_min=_aa_resolve_soft_hold(_intake_limit,_soft_hold,items,now.timestamp())
+ if not _aa_zero:
+  note(f'age_out_lane oldest_min={_aa_oldest_min} soft_reason={_sg_reason}')
  else:
   note(f'state_gate_hold new_starts=0 reason={_sg_reason} band={_lg_res.get("band")} aged=0'); print(0,['state_gate_hold',_sg_reason]); raise SystemExit(0)
 _AA_BUDGET_ON=_assign_budget_v1_on()
 _AA_BUDGET=_assign_budget()
 _PINGPONG_BLOCKED=_pingpong_blocked_workers()
 if _AA_BUDGET_ON: note(f"assign_budget heavy_ok={_AA_BUDGET.get('heavy_ok')} heavy_cap={_AA_BUDGET.get('heavy_cap')} heavy_running={_AA_BUDGET.get('heavy_running')} light_ok={_AA_BUDGET.get('light_ok')} band={_AA_BUDGET.get('band')} psi={_AA_BUDGET.get('cpu_psi')} why={_AA_BUDGET.get('why')}")
+# 270102-130 L05: 일꾼 생존판정 요약 + 선점만료 자동반납(정본 회수기)
+if _aa_survival_v1_on():
+ try: note(_aa_survival_summary())
+ except Exception: pass
+ _aa_sr=_aa_survival_autoreturn()
+ if _aa_sr: note(f"survival_autoreturn reaped={len(_aa_sr)} ids={','.join(str(x) for x in _aa_sr)[:200]}")
 moved=[]
-for a in agents:
+_aa_pass_done=set()
+_aa_reslot_passes = 2 if os.getenv("AA_RESLOT_SCAN_V1","1")!="0" else 1
+for a in list(agents)*_aa_reslot_passes:
+ if a in _aa_pass_done: continue
  if _intake_limit is not None and len(moved)>=_intake_limit: break
  try:
   if _aa_quota_agent_exhausted(a):
@@ -1430,7 +1777,12 @@ for a in agents:
    if _cb:
     note(f"circuit_skip agent={a} reason={_cb}"); continue
   dpath=os.path.join(prog,a); os.makedirs(dpath,exist_ok=True)
-  if (_snap().agent_busy(a) if _snap_on() else bool(glob.glob(dpath+"/*.md"))): continue
+  if _snap_on():
+   _aa_busy_n=(len(_snap()._list_md(os.path.join(prog,a))) if str(a).startswith(".") else _snap()._prog_scan().get(a,0))
+  else:
+   _aa_busy_n=len(glob.glob(dpath+"/*.md"))
+  _aa_w_ok,_aa_w_cap=_aa_worker_cap(a,_aa_busy_n)
+  if not _aa_w_ok: continue
   pick=None
   # 2026-12-21 갈래B: 자동 배정도 queue_board claim 게이트(파일 잠금·선행·
   # 지정 담당·files 메타)를 그대로 통과해야 한다. 게이트를 못 읽으면 배정하지 않는다.
@@ -1442,7 +1794,7 @@ for a in agents:
   except Exception:
    note("assign_gate_unavailable"); continue
   if _AA_SNAP_ON: _aa_snap_prime()
-  for it in _aa_ctx_order(items, a):
+  for it in _aa_ctx_order(_aa_router_order(items, a), a):
    _desig=(it[4].get("owner") or "").strip()
    if not _desig or _desig.lower() in ("any","미정","none","null"):
     _desig=(it[4].get("fallback_owner") or "").strip()
@@ -1459,9 +1811,18 @@ for a in agents:
    except Exception:
     continue
    if _no_reclaim_block(it[4],a): continue  # AA058 반납한 사람에게 다시 배정 금지
+   if a.lower() in _uhq_quota_blocked(): continue  # 270102-131 L02: 잔여한도<=5%·한도잠금 일꾼 제외
    _pp_tid=str(it[4].get("id") or "").strip()
    if a.lower() in _PINGPONG_BLOCKED.get(_pp_tid, ()):
-    note(f"pingpong_skip ticket={_pp_tid} agent={a}"); continue
+    note(f"pingpong_skip ticket={_pp_tid} agent={a}"); _aa_hive_note(it[4],"recovery",_pp_tid); continue
+   try:
+    if os.environ.get("VIRTUAL_QUEUE_V1","1").strip()!="0":
+     import router_core as _rc_vq
+     _vq=_rc_vq.vq_admit(it[4], worker=a)
+     if not _vq.get("allow", True):
+      note(f"vq_skip ticket={str(it[4].get('id') or '')} reason={_vq.get('reason')}"); continue
+   except Exception:
+    pass
    if _AA_BUDGET_ON:
     _ulane=_ticket_usage_lane(it[4])
     if _ulane=="heavy" and not _AA_BUDGET.get("heavy_ok"): continue
@@ -1486,12 +1847,14 @@ for a in agents:
   dest=os.path.join(dpath,os.path.basename(f))
   if _AA_DRY:
    moved.append('DRY:'+a+':'+os.path.basename(f)[:36])
+   _aa_pass_done.add(a)
    try:
     _DRY_COMPARE.append({"ticket":str(pick[4].get("id") or os.path.basename(f)),"recommended_worker":a,
      "basis":{"owner":_desig or "any","priority":pick[4].get("priority") or pick[4].get("prio") or "",
               "lane":_ticket_usage_lane(pick[4]),
               "perf_score":(_PERF_SCORES.get(str(a).lower()) if "_PERF_SCORES" in globals() else None),
-              "context_affinity":bool(_aa_ctx_tokens(pick[4]) & _aa_ctx_worker_files(a))},
+              "context_affinity":bool(_aa_ctx_tokens(pick[4]) & _aa_ctx_worker_files(a)),
+              "router_rec":_aa_router_recommendation(pick[4])},
      "current_claim":{"status":pick[4].get("status") or "","claimed_by":pick[4].get("claimed_by") or "",
                       "leased_by":pick[4].get("leased_by") or "","lease_until":pick[4].get("lease_until") or ""}})
    except Exception:
@@ -1501,14 +1864,44 @@ for a in agents:
   _claim_state,_claim_reason = _canonical_auto_claim(_tid,a,f,dest,Q)
   if _claim_state != "ok":
    note(f"canonical_claim agent={a} ticket={_tid} result={_claim_reason}")
+   _aa_hive_note(pick[4],"recovery",_tid)
    if _claim_state == "stop": break
    if _claim_reason == "canonical_one_ticket_limit": items.insert(_pick_idx,pick)
    continue
   if _snap_on(): _snap().note_moved(f,a)
+  _les=_aa_hive_note(pick[4],"route",_tid)
+  if _les:
+   try:
+    _dt=open(dest,encoding="utf-8",errors="ignore").read()
+    if "hive_lesson_context_270101-355" not in _dt:
+     with open(dest,"a",encoding="utf-8") as _df:
+      _df.write("\n\n## 관련 교훈 (hive_lesson_context_270101-355, 배정 시 자동 조회)\n")
+      for _x in _les: _df.write("- [교훈 %s/%s] %s → %s%s%s\n" % (_x["id"],_x["scope"],_x["symptom"],_x["fix"]," · 쓸 때: "+_x["apply"] if _x.get("apply") else ""," · 쓰지 말 때: "+_x["skip"] if _x.get("skip") else ""))
+   except Exception:
+    pass
+  _rrec=_aa_router_recommendation(pick[4])
+  if _rrec:
+   note("assign_reason agent=%s ticket=%s router_selected=%s router_reason=%s" % (a, _tid, _rrec.get("selected",""), _rrec.get("reason","")))
   moved.append(a+':'+os.path.basename(f)[:40])
+  _aa_pass_done.add(a)
  except Exception:
   continue
 _waiting_n=_snap().wait_count() if _snap_on() else len(glob.glob(wait+'/*.md'))
+if os.getenv("AA_INSTALL_DRIFT_V1","1")!="0":
+ try:
+  import bundle_gate_scan as _bgs, io as _io, contextlib as _cl
+  _buf=_io.StringIO()
+  with _cl.redirect_stdout(_buf):
+   _bgs.drift(days=2)
+  _raw=_buf.getvalue().strip()
+  _dr=json.loads(_raw.splitlines()[-1]) if _raw else {}
+  _mm=_dr.get("installed_queue_mismatch") or []
+  note("install_drift_check unapplied=%s mismatch=%s ids=%s" % (_dr.get("unapplied_count"), len(_mm), ",".join(str(x) for x in _mm)[:200]))
+ except Exception as _e:
+  note("install_drift_check unavailable %s" % type(_e).__name__)
+if len(moved)==0 and os.getenv("AA_ZERO_RECOVERY_V1","1")!="0":
+ _rec={_k:_v for _k,_v in _AA_BLOCK_COUNTS.items() if (_k.startswith("준비 미달") or _k.startswith("종류:선점금지") or _k=="임대 확인 필요")}
+ note("assign0_recovery candidates " + json.dumps(_rec, ensure_ascii=False))
 if _AA_DRY:
  _gf_en=sum(1 for r in _GF_WORKERS_ROWS if r[2]==1)
  _aged_n=sum(1 for it in items if (now.timestamp()-it[2])>=1800)

@@ -276,8 +276,158 @@ def _norm_class(val):
     return {"label": label, "summary2": s, "action": action[:200]}
 
 
-def classify_anomaly(payload, call_fn=None, llm_calls=None, timeout=25):
+_ZT_CRIT_IDS = frozenset({
+    "disk_root", "disk_home", "mem_avail", "load_avg",
+    "port_bridge", "port_dashboard", "port_ntfy", "port_redis", "port_meili",
+    "dashboard_healthz",
+})
+_ZT_NOISE_IDS = frozenset({
+    "stale_path_rules", "scan_registry", "pending_done", "board_lock_age",
+})
+_ZT_DUP_IDS = frozenset({
+    "worker_status_human", "doing_stale", "stale_path_rules",
+    "scan_registry", "pending_done", "board_lock_age",
+})
+_ZT_TITLE_BY_ID = {did: title for did, title, _ in _DETECTORS}
+_ZT_DUP_KEYWORDS = {
+    "stale_path_rules": ("구경로", "stale", "경로 규칙", "safe_archive"),
+    "scan_registry": ("감지기", "scan_registry", "스캐너"),
+    "pending_done": ("pending_done", "0토큰 대행", "대기 재생"),
+    "board_lock_age": ("board.lock", "보드 락", "잠금"),
+    "worker_status_human": ("멈춘 일꾼", "human", "worker_status"),
+    "doing_stale": ("무기록", "진행중", "임대만료", "회수"),
+}
+
+
+def _scan_zt_enabled():
+    """270101-IMPL2: 감지기 이상 0토큰 결정론 분류 스위치(롤백: SCAN_ZEROTOKEN_CLASSIFY_V1=0 또는 ENV=0)."""
+    if str(os.environ.get("ENV", "1")).strip().lower() in ("0", "false", "off", "no"):
+        return False
+    return str(os.environ.get("SCAN_ZEROTOKEN_CLASSIFY_V1", "1")).strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _open_queue_titles():
+    """queue.db 읽기 전용 조회: 진행중/대기 티켓 제목 목록(실패 시 빈 목록)."""
+    qdb = os.path.join(STATE, "queue.db")
+    if not os.path.isfile(qdb):
+        return []
+    try:
+        import sqlite3
+        con = sqlite3.connect("file:%s?mode=ro" % qdb, uri=True, timeout=2.0)
+        try:
+            rows = con.execute("SELECT title FROM tickets WHERE status IN ('진행중','대기') LIMIT 200").fetchall()
+            return [str(r[0] or "") for r in rows if r and r[0]]
+        finally:
+            con.close()
+    except Exception:
+        return []
+
+
+def _record_scan_zt_receipt(action, meta):
+    try:
+        neon = os.path.join(SCRIPTS, "neon_live_c")
+        if neon not in sys.path:
+            sys.path.insert(0, neon)
+        from zero_token_replacements.common_safety import record_receipt
+        record_receipt("scan_anomaly_triage", action, meta)
+    except Exception:
+        pass
+
+
+def classify_anomaly_zero_token(payload, open_titles=None):
+    """고정 17종 감지기 경고의 결정론 3분류(0토큰).
+    예외(미등록 감지기·내부 예외 문구·복합 혼합 경고·4건 이상 다중 장애·모호 항목)는 None → AI 안전 폴백."""
+    if not _scan_zt_enabled() or not isinstance(payload, dict):
+        return None
+    items = payload.get("items") or []
+    if not isinstance(items, list) or not items or len(items) >= 4:
+        return None
+    known_all = _ZT_CRIT_IDS | _ZT_NOISE_IDS | _ZT_DUP_IDS
+    ids = []
+    for it in items:
+        if not isinstance(it, dict):
+            return None
+        did = str(it.get("id") or "").strip()
+        detail = str(it.get("detail") or "").strip()
+        if not did or did not in known_all or detail.startswith("예외 "):
+            return None
+        ids.append((did, detail))
+    id_set = {d for d, _ in ids}
+    has_crit = bool(id_set & _ZT_CRIT_IDS)
+    has_non_crit = bool(id_set - _ZT_CRIT_IDS)
+    if has_crit and has_non_crit:
+        return None  # 혼합 복합 장애는 AI 판단으로 폴백
+    first_id, first_det = ids[0]
+    first_title = _ZT_TITLE_BY_ID.get(first_id, first_id)
+    # 1) 진행중 중복 (열린 티켓 제목과 일치하는 비치명 감지기)
+    if id_set <= _ZT_DUP_IDS:
+        titles = open_titles if open_titles is not None else _open_queue_titles()
+        low_titles = [t.lower() for t in titles]
+        matched_all = True
+        for did, _ in ids:
+            kws = _ZT_DUP_KEYWORDS.get(did) or (did,)
+            if not any(any(k.lower() in lt for k in kws) for lt in low_titles):
+                matched_all = False
+                break
+        if matched_all and low_titles:
+            return {
+                "label": "진행중 중복",
+                "summary2": [
+                    "%s 경고가 현재 열린 작업과 겹쳐요." % first_title,
+                    "세부 상태: %s" % first_det[:80],
+                ],
+                "action": "진행 중인 기존 작업이 끝난 뒤 경고가 사라지는지 사람이 확인한다.",
+                "source": "zero_token_rule",
+            }
+    # 2) 치명 인프라 감지기 단일/동질 경고 -> 진짜 위험
+    if id_set <= _ZT_CRIT_IDS:
+        return {
+            "label": "진짜 위험",
+            "summary2": [
+                "%s(%s) 이상이 확인됐어요." % (first_title, first_id),
+                "현재 측정값: %s" % first_det[:80],
+            ],
+            "action": "해당 서비스·자원 상태를 사람이 즉시 확인한다.",
+            "source": "zero_token_rule",
+        }
+    # 3) 알려진 규칙 드리프트·경미 대기 경고 -> 오탐
+    if id_set <= _ZT_NOISE_IDS:
+        return {
+            "label": "오탐",
+            "summary2": [
+                "%s에서 반복되는 경미한 규칙 불일치가 감지됐어요." % first_title,
+                "세부 상태: %s" % first_det[:80],
+            ],
+            "action": "규칙 표나 대기 상태를 사람이 한 번 확인해 제외 기준을 맞춘다.",
+            "source": "zero_token_rule",
+        }
+    return None
+
+
+def classify_anomaly(payload, call_fn=None, llm_calls=None, timeout=25, prefer_zero_token=None, open_titles=None):
     """경고 JSON → {label, summary2, action}. llm_calls 리스트를 주면 호출 횟수를 그 리스트에 남긴다."""
+    use_zt = (call_fn is None) if prefer_zero_token is None else bool(prefer_zero_token)
+    if use_zt:
+        zt = classify_anomaly_zero_token(payload, open_titles=open_titles)
+        if zt is not None:
+            _record_scan_zt_receipt("zero_token_ok", {
+                "label": zt["label"],
+                "count": int(payload.get("count") or len(payload.get("items") or [])),
+                "saved_tokens_est": 433,
+                "saved_ms": 2500,
+                "saved_bytes": len(json.dumps(payload, ensure_ascii=False).encode("utf-8")),
+                "fallback": False,
+                "rework": False,
+            })
+            return zt
+        _record_scan_zt_receipt("ai_fallback", {
+            "count": int(payload.get("count") or len(payload.get("items") or [])) if isinstance(payload, dict) else 0,
+            "reason": "unknown_or_compound_anomaly",
+            "saved_tokens_est": 0,
+            "saved_ms": 0,
+            "fallback": True,
+            "rework": False,
+        })
     prompt = CLASSIFY_PROMPT % json.dumps(payload, ensure_ascii=False)[:1500]
 
     def _call(p, mt, to):

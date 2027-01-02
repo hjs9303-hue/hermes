@@ -22,6 +22,34 @@ def _items(v):
  if v is None: return []
  if isinstance(v,(list,tuple,set)): return [str(x).strip() for x in v if str(x).strip()]
  return [x.strip() for x in str(v).replace(";",",").split(",") if x.strip()]
+def _file_norm_on():
+ return os.environ.get("CAN_CLAIM_FILE_NORM_V1","1").strip().lower() not in ("0","false","off","no")
+def _files_conflict(files,busy):
+ # 270102: 맨이름(auto_assign.py)과 전체경로(.../scripts/auto_assign.py)는 같은 파일이다.
+ # 한쪽이 맨이름이면 basename 일치, 양쪽 경로면 접미 경로 일치까지만 충돌로 본다
+ # (다른 폴더의 동명 파일은 충돌 아님). 롤백 CAN_CLAIM_FILE_NORM_V1=0
+ fs=[str(x).strip().strip('"').strip("'") for x in files if str(x).strip()]
+ bs=[str(x).strip().strip('"').strip("'") for x in busy if str(x).strip()]
+ if not _file_norm_on():
+  return bool(set(fs)&set(bs))
+ for a in fs:
+  for b in bs:
+   if a==b: return True
+   if "/" not in a and b.rsplit("/",1)[-1]==a: return True
+   if "/" not in b and a.rsplit("/",1)[-1]==b: return True
+   if "/" in a and "/" in b and (a.endswith("/"+b) or b.endswith("/"+a)): return True
+ return False
+def _prereq_deps(meta):
+ # prereq: "depends_on:ID|pending:ID" 형식도 의존으로 읽는다 (depends_on 필드만 보던 구멍)
+ if not _file_norm_on(): return []
+ out=[]
+ for part in str(meta.get("prereq","") or "").replace(";",",").split(","):
+  for seg in part.split("|"):
+   seg=seg.strip()
+   for pre in ("depends_on:","pending:"):
+    if seg.startswith(pre) and seg[len(pre):].strip() not in ("","none"):
+     out.append(seg[len(pre):].strip())
+ return out
 def can_claim(meta,folder,who,now=None,done_ids=(),busy_files=(),active_ids=(),body=None):
  # 261220-1433: 깨진 메타·시간대·목록 입력을 죽지 않고 이유코드로 판정
  if not isinstance(meta,dict): return {"ok":False,"reasons":["meta_invalid"]}
@@ -42,7 +70,7 @@ def can_claim(meta,folder,who,now=None,done_ids=(),busy_files=(),active_ids=(),b
     or str(meta.get("wait_human","")).strip().lower() in ("1","true","yes","y")
     or str(meta.get("no_reclaim","")).strip().strip('"').lower() not in ("","0","false","no","n"))
   if _legit: reasons.append("not_ready")
- deps=_items(meta.get("depends_on",""))
+ deps=_items(meta.get("depends_on",""))+_prereq_deps(meta)
  if any(d not in set(_items(done_ids)) for d in deps): reasons.append("dependency_unmet")
  if _truth(meta.get("is_parent","")) or str(meta.get("stage","")) in {"총괄","부모","대표"}: reasons.append("parent_ticket")
  resume=str(meta.get("resume_after") or meta.get("resume_date") or "").strip()
@@ -67,7 +95,7 @@ def can_claim(meta,folder,who,now=None,done_ids=(),busy_files=(),active_ids=(),b
   if not _has_real_target(_tf): reasons.append("target_file_missing")
  if len(files)>=3: reasons.append("too_many_targets")
  if body is not None and len(str(body).strip())<20: reasons.append("spec_missing")
- if files & set(_items(busy_files)): reasons.append("same_file_busy")
+ if _files_conflict(files,_items(busy_files)): reasons.append("same_file_busy")
  if str(meta.get("id") or "") in set(_items(active_ids)): reasons.append("duplicate_active")
  return {"ok":not reasons,"reasons":reasons}
 def _parse_ticket(path):
@@ -103,7 +131,7 @@ def check_file(path,who,root=None):
     folder=path.parent.parent.name if path.parent.parent.name=="진행중" else path.parent.name
     if path.parent.parent.name=="진행중": folder="진행중"
     active_ids,busy_files=set(),set()
-    root=_pl.Path(root) if root else None
+    root=_pl.Path(root).resolve() if root else None  # 270103: 상대경로 root 도 절대경로로 맞춘다(스캔·관문 공통)
     if root and (root/"진행중").is_dir():
         for f in (root/"진행중").rglob("*.md"):
             if ".bak" in f.name or f.resolve()==path.resolve(): continue
@@ -124,7 +152,7 @@ def check_file(path,who,root=None):
     #   root 를 인자로 안 주면 티켓 경로에서 큐 루트를 찾는다(대기/<t>.md → <root>, 진행중/<w>/<t>.md → <root>).
     #   롤백(1초): CHECK_VIA_CLAIM_GATE_V1=0 → 예전 can_claim 단독 판정.
     try:
-        _gate_root = _pl.Path(root) if root else None
+        _gate_root = _pl.Path(root).resolve() if root else None  # 270103: 상대경로 root 면 (root/"대기") in parents 가 거짓이라 관문이 통째로 건너뛰어졌다
         if _gate_root is None:
             _up1 = path.resolve().parent
             if _up1.name in ("대기", "보조"):
@@ -145,8 +173,17 @@ def check_file(path,who,root=None):
                 if "claim_gate_blocked" not in result["reasons"]:
                     result["reasons"].append("claim_gate_blocked")
             else:
-                result["ok"] = True
-                result["reasons"] = []
+                # 270102: 관문이 비었다고 can_claim 구조 사유까지 지우지 않는다.
+                # 관문은 같은 파일 점유·진행중 중복을 보지 않아, 지우면
+                # 270101-373처럼 충돌 티켓이 선점 가능으로 표시된다.
+                _keep = [r for r in result.get("reasons", [])
+                         if r in ("same_file_busy", "duplicate_active", "dependency_unmet")]
+                if _file_norm_on() and _keep:
+                    result["ok"] = False
+                    result["reasons"] = _keep
+                else:
+                    result["ok"] = True
+                    result["reasons"] = []
     except Exception as _exc:
         result["claim_gate_error"] = "%s: %s" % (type(_exc).__name__, str(_exc)[:120])
     # 2027-01-01 22시 실측: can_claim ok 인데 실제 claim 이 LANE_HEAVY_HOLD 로 막힘(261230-240).
@@ -195,6 +232,10 @@ def selftest():
  (can_claim({"id":"T2","ready":"true","owner":"any","nonwrite":"true"},"대기","muse_3")["ok"],True),
  (can_claim({"id":"T2","ready":"true","owner":"any","readonly":"true"},"대기","muse_3")["ok"],True),
  (can_claim({"id":"T2","ready":"true","owner":"any","target_file":"a.py"},"대기","muse_3")["ok"],True)]
+ cases.append((can_claim({**base,"files":"auto_assign.py"},"대기","muse_3",busy_files={"/x/scripts/auto_assign.py"})["reasons"],["same_file_busy"]))  # 맨이름 vs 전체경로
+ cases.append((can_claim({**base,"files":"a/tool.py"},"대기","muse_3",busy_files={"b/tool.py"})["ok"],True))  # 다른 폴더 동명 파일은 충돌 아님
+ cases.append((can_claim({**base,"prereq":"depends_on:X|pending:X"},"대기","muse_3")["reasons"],["dependency_unmet"]))  # prereq 의존
+ cases.append((can_claim({**base,"prereq":"depends_on:X|pending:X"},"대기","muse_3",done_ids={"X"})["ok"],True))
  cases.append((can_claim({"id":"T2","ready":"true","owner":"any"},"대기","muse_3")["ok"],False))  # 기본 ON: 공란 차단
  os.environ[CLAIM_TARGET_REQUIRED_FLAG]="0"
  cases.append((can_claim({"id":"T2","ready":"true","owner":"any"},"대기","muse_3")["ok"],True))   # ENV=0 롤백

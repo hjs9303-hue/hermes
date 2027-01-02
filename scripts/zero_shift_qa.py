@@ -148,7 +148,7 @@ checks += [
 
 # 261227-482: 야간 근무 소유일/실제일 병기 + 반열린 구간 겹침 검사(접촉 경계≠겹침)
 checks += [
- ('야간 482: 소유일·실제일 병기 표시(히어로·요약)', '소유일·실제일' in _hero and 'ownerMd' in _hero and 'actualMd' in _hero and 'function _mdShort' in _hero),
+ ('야간 482: 근무일·퇴근일 병기 표시(히어로·요약)', '근무일·퇴근일' in _hero and 'ownerMd' in _hero and 'actualMd' in _hero and 'function _mdShort' in _hero),
  ('야간 482: 구간 겹침 반열린 비교(접촉 경계 제외)', 'function overlapMinutes' in _hero and 'function prevNightOverlapMinutes' in _hero and 'return ov>0?ov:0' in _hero),
 ]
 

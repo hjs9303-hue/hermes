@@ -14,7 +14,7 @@
 JSON 형식 depends_on(["261220-PAIN1"])도 읽는다. 삭제 없음, 백업 후 수정.
 사용법: dep_unlock.py [--dry-run]
 """
-import datetime, hashlib, json, os, pathlib, re, shutil, sys
+import datetime, hashlib, json, os, pathlib, re, shutil, sqlite3, sys
 
 # ---- BEGIN PATCH: archive-walk filter (prop905, 2026-12-25 pickle_4 depfix) ----
 # 근본 수리: `import os as _os_original` 는 같은 os 모듈 별칭이라 os.walk 를 덮어쓰면
@@ -430,6 +430,93 @@ def _declared_dep_ids(m):
 
 
 _KNOWN_IDS_CACHE = None
+_DB_TICKET_IDS_CACHE = None
+
+
+def _db_check_on():
+    return os.environ.get("DEP_UNLOCK_DB_CHECK_V1", "1").strip() != "0"
+
+
+def _db_ticket_ids():
+    """queue.db에서 실존 티켓 id 집합(UPPER)을 0토큰으로 조회한다(없거나 오류 시 None)."""
+    global _DB_TICKET_IDS_CACHE
+    if not _db_check_on():
+        return None
+    if _DB_TICKET_IDS_CACHE is not None:
+        return _DB_TICKET_IDS_CACHE
+    candidates = []
+    env_p = os.environ.get("QUEUE_DB_PATH", "").strip()
+    if env_p:
+        candidates.append(pathlib.Path(env_p))
+    candidates.append(pathlib.Path.home() / ".hermes/state/queue.db")
+    candidates.append(pathlib.Path("/home/fred9303/.hermes/state/queue.db"))
+    db_p = next((c for c in candidates if c.is_file()), None)
+    if db_p is None:
+        return None
+    try:
+        con = sqlite3.connect(f"file:{db_p}?mode=ro", uri=True, timeout=2.0)
+        try:
+            rows = con.execute(
+                "SELECT UPPER(id) FROM tickets WHERE id IS NOT NULL AND TRIM(id) != ''"
+            ).fetchall()
+        finally:
+            con.close()
+        ids = {str(r[0]).strip() for r in rows if r and r[0]}
+        if not ids:
+            return None
+        _DB_TICKET_IDS_CACHE = ids
+        return ids
+    except Exception:
+        return None
+
+
+def find_ghost_deps(deps, index, db_ids=None):
+    """선행 목록을 (실존 선행, DB·인덱스 미존재 유령 선행)으로 분리한다."""
+    if db_ids is None:
+        db_ids = _db_ticket_ids()
+    kept, ghosts = [], []
+    for d in deps:
+        u = str(d).upper()
+        in_idx = (u in index) or any(k.startswith(u + "-") for k in index)
+        if db_ids is not None:
+            in_db = (u in db_ids) or any(k.startswith(u + "-") for k in db_ids)
+            if in_db or in_idx:
+                kept.append(d)
+            else:
+                ghosts.append(d)
+        else:
+            if in_idx or _exists_anywhere(d):
+                kept.append(d)
+            else:
+                ghosts.append(d)
+    return kept, ghosts
+
+
+def _strip_ghost_deps_fm(t, ghosts):
+    """앞머리 depends_on/waiting_for/blocked_by 에서 유령 선행 ID만 제거한다."""
+    if not ghosts:
+        return t
+    ghost_u = {str(g).upper() for g in ghosts}
+    lines = t.splitlines(keepends=True)
+    if not lines or lines[0].strip() != "---":
+        return t
+    end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), -1)
+    if end < 0:
+        return t
+    changed = False
+    for i in range(1, end):
+        m = re.match(r"^(depends_on|waiting_for|blocked_by):\s*(.*)$", lines[i].rstrip("\r\n"))
+        if not m:
+            continue
+        key, val = m.group(1), m.group(2).strip()
+        ids = dep_ids(val)
+        if not ids or not any(x.upper() in ghost_u for x in ids):
+            continue
+        rem = [x for x in ids if x.upper() not in ghost_u]
+        new_val = json.dumps(rem, ensure_ascii=False) if rem else '""'
+        lines[i] = f"{key}: {new_val}\n"
+        changed = True
+    return "".join(lines) if changed else t
 
 
 def _known_ids_anywhere():
@@ -518,18 +605,7 @@ def deps_done(m, index):
         _cp01_err = _cp01_shape_errors(m)
         if _cp01_err:
             return True, False, _cp01_err
-    kept = []
-    for d in deps:
-        u = d.upper()
-        if u in index or any(k.startswith(u + "-") for k in index):
-            kept.append(d)
-        elif _exists_anywhere(d):
-            kept.append(d)  # 실물이 있는 번호는 그대로
-        elif u in declared:
-            # 2026-12-25 q153: 선언 칸(depends_on)에만 있고 큐 트리 어디에도 실물 파일이 없는 번호는
-            # 유령 선행 → 영구 잠금 원인이므로 버린다(백업 사본 _backups 도 실물로 치지 않음).
-            continue
-        # 그 밖: 사유 글에만 인용된, 큐에 없는 번호 → 유령이므로 버린다
+    kept, _ghosts = find_ghost_deps(deps, index)
     deps = kept
     # 261228-18 DEP_DONE_VERIFY_GATE_V1: 완료 폴더에 있어도 verify_status 가 '통과'가 아니라고
     # 찍혀 있으면 진짜 완료가 아니다 → 선행 미완으로 본다(rc=0 검증 통과만 승격).
@@ -997,10 +1073,14 @@ def _promote_hold_ticket(p, now, stamp, index, busy, dry, stage_hook=None):
         return "skipped", tid, False, None
 
     t = clear_blockers(raw_text, m_cur)
+    _kept_h, _ghosts_h = find_ghost_deps(deps_of(m_cur), index)
+    if _ghosts_h:
+        t = _strip_ghost_deps_fm(t, _ghosts_h)
     t = set_fm(t, "status", "대기")
     t = set_fm(t, "ready", "true")
+    _ghost_note = f" [유령 선행 차단(DB 미존재): {_ghosts_h}]" if _ghosts_h else ""
     t += (f"\n- {now:%Y-%m-%d %H:%M} dep_unlock: 선행 완료/기한 경과로 "
-          f"보류→대기 승격 (deps={deps_of(m_cur)})\n")
+          f"보류→대기 승격 (deps={_kept_h}){_ghost_note}\n")
     target_bytes = t.encode("utf-8")
     target_sha = _sha256_bytes(target_bytes)
 
@@ -1285,10 +1365,85 @@ def _three_bin_move(p, dst_folder, now, stamp, dry, note, meta_updates=None):
     return dst
 
 
+
+# ───────── 270102 AUTONOMY_DECISION_EXIT_V1: 결정대기=지우님/고위험만, 내부 결정은 자동 실행 레인으로 ─────────
+# 지우님 자율 실행 원칙: 삭제·결제·비밀·핵심 설정·외부 쓰기·취향(디자인 샘플/테마)만 사전 승인.
+# decision_owner=총괄팀(내부 기본값)은 승인 대기가 아니다 — 대기 차단(ready=false, 사유 유지)으로
+# 되돌려 dep_unlock/approve 정상 판정을 받게 하고, 차단이 낡은 재시도/빈 사유뿐이면 ready=true.
+# 롤백(1초): AUTONOMY_DECISION_EXIT_V1=0 → 옛 3칸 동작(decision_owner 있으면 결정대기, 출구 72h 보류뿐)
+def _autonomy_exit_on():
+    return os.environ.get("AUTONOMY_DECISION_EXIT_V1", "1").strip() != "0"
+
+_USER_OWNERS = ("사용자", "지우", "지우님", "user", "jiwoo")
+_KEEP_HINTS = ("지우님", "사람 승인", "취향", "zip 실행", "압축 해제", "삭제 승인",
+               "결제", "비밀번호", "비밀", "외부 전송", "외부 쓰기")
+
+def _decision_keep(m):
+    """결정대기에 남길 건인가(지우님 결정/고위험/취향). 내부 총괄팀 결정은 False."""
+    if not _autonomy_exit_on():
+        return bool(str(m.get("decision_owner") or "").strip())
+    do = str(m.get("decision_owner") or "").strip().lower()
+    if do in _USER_OWNERS or do.startswith("사용자"):
+        return True
+    if truthy(m.get("wait_human")) or truthy(m.get("decision_waiting")):
+        return True
+    reason = " ".join(str(m.get(k) or "") for k in
+                      ("blocked_reason", "hold_reason", "gate_reason", "title"))
+    return any(h in reason for h in _KEEP_HINTS)
+
+def _sanitize_internal_decision(reason):
+    r = str(reason or "")
+    for a, b in (("반송 격리: 반송", "반송"), (" — 총괄팀 결정 필요", " — 내부 재평가(분해/재시도 조건)"),
+                 ("총괄팀 승인 필요", "내부 재평가 필요"), ("총괄팀 결정 필요", "내부 재평가 필요"),
+                 ("결정 대기(decision_owner: 총괄팀)", "내부 재평가")):
+        r = r.replace(a, b)
+    return r.replace('"', "'")
+
+def _ready_after_exit(m, now):
+    """차단이 비었거나 낡은 재시도뿐이고 대상 파일이 있으면 즉시 실행 가능."""
+    br = str(m.get("blocked_reason") or "").strip()
+    if not str(m.get("target_file") or m.get("files") or "").strip():
+        return False
+    if not br:
+        return True
+    if "재시도 대기" in br and resume_due_for(m, now):
+        return True
+    return False
+
+# ───────── 270102-172 DEP_UNLOCK_ROUNDTRIP_GUARD_V1: 결정대기 왕복 멱등 가드 ─────────
+# 같은 티켓·같은 blocked_reason(정규화)·같은 decision_owner 로 이미 한 번
+# 결정대기에서 복귀시킨 건은, 외부 생산자가 같은 서명으로 다시 올려도 재이관하지
+# 않는다(261231-798 하루 7회 왕복 재발 방지). 사유나 결정자가 바뀌면 서명이 달라
+# 정상 이관된다. 기록은 기존 aging 상태 파일 안 __roundtrip__ 칸 재사용(새 파일 0).
+# 롤백(1초): DEP_UNLOCK_ROUNDTRIP_GUARD_V1=0 → 옛 동작(왕복 허용)
+def _roundtrip_guard_on():
+    return os.environ.get("DEP_UNLOCK_ROUNDTRIP_GUARD_V1", "1").strip() != "0"
+
+def _roundtrip_sig(tid, m):
+    raw = "|".join((str(tid), _sanitize_internal_decision(m.get("blocked_reason")),
+                    str(m.get("decision_owner") or "").strip()))
+    return hashlib.sha256(raw.encode("utf-8", "ignore")).hexdigest()[:16]
+
+def _roundtrip_seen(aging, tid, m):
+    if not _roundtrip_guard_on():
+        return False
+    rec = (aging.get("__roundtrip__") or {}).get(tid) or {}
+    return rec.get("sig") == _roundtrip_sig(tid, m)
+
+def _roundtrip_record(aging, tid, m, now):
+    if not _roundtrip_guard_on():
+        return
+    book = aging.setdefault("__roundtrip__", {})
+    book[tid] = {"sig": _roundtrip_sig(tid, m), "at": now.isoformat()}
+    if len(book) > 500:  # 오래된 기록부터 정리(상태 파일 비대 방지)
+        for k in sorted(book, key=lambda k: str(book[k].get("at") or ""))[:len(book) - 500]:
+            book.pop(k, None)
+
 def three_bin_pass(now, dry, stamp):
     """대기 → 결정대기/시간대기 분리, 시간대기 자동 복귀, 결정대기 24h 알림·72h 보류."""
     out = {"moved_time": [], "moved_decision": [], "returned_wait": [],
-           "decision_24h_notified": [], "decision_72h_hold": []}
+           "returned_decision": [], "decision_24h_notified": [], "decision_72h_hold": [],
+           "roundtrip_held": []}
     if not _three_bin_on():
         return out
     for f in THREE_BIN_FOLDERS:
@@ -1345,7 +1500,10 @@ def three_bin_pass(now, dry, stamp):
         fut = bool(ra) and not resume_passed(m, now)
         ready = str(m.get("ready") or "").strip().lower()
         blocked = ready == "false" or bool(str(m.get("blocked_reason") or "").strip()) or human_blocked(m)
-        if do and blocked:
+        if do and blocked and _decision_keep(m):
+            if _roundtrip_seen(aging, tid, m):
+                out["roundtrip_held"].append(tid)  # 같은 서명 왕복 재이관 금지(270102-172)
+                continue
             _three_bin_move(p, "결정대기", now, stamp, dry,
                             f"대기 → 결정대기 (decision_owner={do})")
             aging.setdefault(tid, {"first_seen": now.isoformat(), "owner": do,
@@ -1355,6 +1513,54 @@ def three_bin_pass(now, dry, stamp):
             _three_bin_move(p, "시간대기", now, stamp, dry,
                             f"대기 → 시간대기 (resume_after={ra})")
             out["moved_time"].append(tid)
+    # 2.5) 결정대기 출구(AUTONOMY_DECISION_EXIT_V1): 내부 결정은 대기로 복귀, 지우님/고위험만 잔류
+    if _autonomy_exit_on():
+        for p in folder_files("결정대기"):
+            try:
+                m = meta(p, body=True)
+            except Exception:
+                continue
+            tid = str(m.get("id") or "").strip()
+            if not tid:
+                continue
+            if _roundtrip_seen(aging, tid, m):
+                out["roundtrip_held"].append(tid)  # 같은 서명 왕복 재이관 금지(270102-172)
+                continue
+            if _decision_keep(m):
+                if str(m.get("decision_owner") or "").strip() in ("총괄팀", "") and not dry:
+                    try:
+                        backup(p, stamp)
+                        tt = set_fm(p.read_text(encoding="utf-8", errors="ignore"),
+                                    "decision_owner", "지우님")
+                        tt += f"\n- {now:%Y-%m-%d %H:%M} dep_unlock: 결정대기 유지(지우님 결정/고위험) — decision_owner 정정\n"
+                        p.write_text(tt, encoding="utf-8")
+                    except Exception:
+                        pass
+                continue
+            ra = str(m.get("resume_after") or "").strip()
+            if ra and not resume_passed(m, now):
+                upd = {"status": "대기", "decision_owner": "", "ready": "false",
+                       "claimable": "false",
+                       "blocked_reason": _sanitize_internal_decision(m.get("blocked_reason"))}
+                _three_bin_move(p, "시간대기", now, stamp, dry,
+                                f"결정대기 → 시간대기(내부 결정 아님, resume_after={ra})", upd)
+                if not dry:
+                    _roundtrip_record(aging, tid, m, now)
+                aging.pop(tid, None)
+                out["returned_decision"].append(tid)
+                continue
+            ready = _ready_after_exit(m, now)
+            upd = {"status": "대기", "decision_owner": "",
+                   "ready": "true" if ready else "false",
+                   "claimable": "true" if ready else "false",
+                   "blocked_reason": "" if ready else _sanitize_internal_decision(m.get("blocked_reason"))}
+            _three_bin_move(p, "대기", now, stamp, dry,
+                            "결정대기 → 대기 자동 복귀(내부 결정은 승인 대기 아님, "
+                            f"ready={'true' if ready else 'false'})", upd)
+            if not dry:
+                _roundtrip_record(aging, tid, m, now)
+            aging.pop(tid, None)
+            out["returned_decision"].append(tid)
     # 3) 결정대기 나이: 24h 총괄 1회 알림, 72h 보류 이동
     for p in folder_files("결정대기"):
         try:
@@ -1693,14 +1899,18 @@ def main():
                 if not dry:
                     backup(p, stamp)
                     t = clear_blockers(p.read_text(encoding="utf-8", errors="ignore"), m)
+                    _kept_w, _ghosts_w = find_ghost_deps(deps_of(m), index)
+                    if _ghosts_w:
+                        t = _strip_ghost_deps_fm(t, _ghosts_w)
                     t = set_fm(t, "ready", "true")
                     t = set_fm(t, "status", "대기")
                     # 261226 keyring_4 INTAKE_NRR_CLEAR_V1: 입구검사 반송 사유는 해제 시 지운다
                     # (return_count 는 그대로 — 반복 차단 누적을 루프 가드가 센다).
                     if _intake_u:
                         t = set_fm(t, "not_ready_reason", "")
+                    _ghost_note_w = f" [유령 선행 차단(DB 미존재): {_ghosts_w}]" if _ghosts_w else ""
                     t += (f"\n- {now:%Y-%m-%d %H:%M} dep_unlock: 선행 완료/낡은 차단 "
-                          f"확인해 ready 해제 (deps={deps_of(m)})\n")
+                          f"확인해 ready 해제 (deps={_kept_w}){_ghost_note_w}\n")
                     p.write_text(t, encoding="utf-8")
             elif not dry and (unmet or not passed or human_blocked(m) or blockers)                     and (not str(m.get("blocked_reason") or "").strip()
                          or stale_reason(m.get("blocked_reason"), m.get("status"))):

@@ -24,6 +24,7 @@ DEFAULT_CHANNELS = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/yt_watch_
 DEFAULT_STATE = str(pathlib.Path.home() / ".hermes/state/yt_rss_watch.json")
 DIGEST = str(pathlib.Path.home() / ".hermes/scripts/yt_digest.py")
 DEFAULT_DATA_OUT = str(pathlib.Path.home() / ".hermes/services/runtime/dashboard/data/yt_rss_watch.json")
+DIGEST_LAST = str(pathlib.Path.home() / ".hermes/services/runtime/dashboard/data/yt_digest_daily_last.json")
 UA = {"User-Agent": "Mozilla/5.0 (compatible; Musewave yt-rss-watch/1.0)"}
 NS = {
     "atom": "http://www.w3.org/2005/Atom",
@@ -184,7 +185,15 @@ def main():
         channels = channels[:args.limit_channels]
     state = load_json(args.state, {})
     cache = state.setdefault("channel_ids", {})
-    seen = set(state.get("seen_video_ids", []))
+    seen_order = list(state.get("seen_video_ids", []))
+    seen = set(seen_order)
+    _yt_rss_fix = os.environ.get("YT_RSS_FIX_V1", "1") != "0"
+    _digest_ok_ids = set()
+    if _yt_rss_fix:
+        _dl = load_json(DIGEST_LAST, {})
+        for _it in (_dl.get("items") or []):
+            if isinstance(_it, dict) and _it.get("video_id"):
+                _digest_ok_ids.add(_it["video_id"])
 
     checked = resolved = failed = 0
     new_videos, errors = [], []
@@ -196,9 +205,10 @@ def main():
             cid = resolve_channel_id(ch, cache)
             resolved += 1
             for entry in rss_entries(cid, args.limit_videos):
-                if entry["video_id"] in seen:
+                if entry["video_id"] in seen or (_yt_rss_fix and entry["video_id"] in _digest_ok_ids):
                     continue
                 seen.add(entry["video_id"])
+                seen_order.append(entry["video_id"])
                 if not args.init:
                     entry["channel"] = ch.get("title", "")
                     entry["cat"] = ch.get("cat", "")
@@ -245,7 +255,31 @@ def main():
         except Exception as exc:
             item["digest"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
 
-    state["seen_video_ids"] = sorted(seen)[-5000:]
+    if _yt_rss_fix:
+        # YT_RSS_FIX_V2: 요약 성공(yt_digest_daily_last.json items) 뒤에만 seen 기록.
+        # 실패·하루 10편 초과분은 seen 에 넣지 않아 다음 회차에 다시 요약 후보로 남긴다.
+        _new_ids = {item.get("video_id") for item in new_videos if item.get("video_id")}
+        # 채널 일일 상한(DROP_DAILY_CAP)으로 오늘 못 담은 영상도 seen 에 넣지 않는다(내일 재시도)
+        _cap_dropped = {d.get("video_id") for d in (filter_dropped or [])
+                        if isinstance(d, dict) and str(d.get("reason", "")).startswith("DROP_DAILY_CAP") and d.get("video_id")}
+        _keep = []
+        _used = set()
+        for _vid in seen_order:
+            if _vid in _used:
+                continue
+            if _vid in _new_ids and _vid not in _digest_ok_ids:
+                continue
+            if _vid in _cap_dropped:
+                continue
+            _used.add(_vid)
+            _keep.append(_vid)
+        for _vid in sorted(_digest_ok_ids):
+            if _vid not in _used:
+                _used.add(_vid)
+                _keep.append(_vid)
+        state["seen_video_ids"] = _keep[-5000:]
+    else:
+        state["seen_video_ids"] = sorted(seen)[-5000:]
     if not args.dry_run:
         save_state(args.state, state)
     out = {

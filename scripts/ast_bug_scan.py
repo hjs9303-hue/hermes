@@ -619,9 +619,10 @@ def _silent_ticket_exists(kind):
     for q in _QROOT_CANDIDATES:
         if not q.exists():
             continue
-        for d in (q / "대기",):
+        # 270102-03: 보류로 밀린 기존 티켓을 못 봐 같은 종류가 중복 발행됐다(03 보류 중 49 발행).
+        for d in (q / "대기", q / "보류"):
             if d.is_dir():
-                for f in d.glob("*.md"):
+                for f in d.rglob("*.md"):
                     try:
                         if mark in f.read_text(encoding="utf-8", errors="ignore"):
                             return True
@@ -987,7 +988,11 @@ def main():
         files = []
         for rt in (H / "scripts", H / "services/runtime/dashboard"):
             if rt.exists():
-                files.extend(p for p in sorted(rt.rglob("*.py")) if p.is_file() and is_active(p))
+                # 270102 kr5: scripts/ 심링크 shim(아카이브·정본 중복)을 두 번 세지 않는다 — scripts_py 래칫과 같은 기준.
+                # 롤백: AST_SCAN_EXCL_SYMLINK_V1=0 (예전처럼 심링크도 스캔).
+                _excl_link = os.environ.get("AST_SCAN_EXCL_SYMLINK_V1", "1").strip() != "0"
+                files.extend(p for p in sorted(rt.rglob("*.py"))
+                             if p.is_file() and is_active(p) and not (_excl_link and p.is_symlink()))
     mod = {"roles":{},"top":[],"pair":{}} if os.environ.get("AST_MODULARITY_OBSERVE_V1","1") != "0" else None
     if not args:
         scanned = _scan_files_with_cache(files, hits, mod, use_cache)
@@ -1003,9 +1008,26 @@ def main():
             freeze_set = None
     if freeze_set is not None:
         scripts_dir = H / "scripts"
-        for p in files:
-            if p.parent == scripts_dir and p.name not in freeze_set:
-                hits["root_new_py"].append(f"scripts/{p.name}")
+        root_now = [p.name for p in files if p.parent == scripts_dir]
+        # 270102 root_new_py 래칫(261231-606): 기준선(2026-12-23, 787)이 고정이라
+        # 루트 총량이 줄어도(672, -115) 교체 파일 223건이 영구 경보+티켓 핑퐁(return 4).
+        # 순감소일 때만 기준선을 현재 집합으로 내린다(상향 금지, 원자 교체).
+        # 순증가하면 새 파일이 그대로 경보한다. 롤백 AST_ROOT_FREEZE_RATCHET_V1=0.
+        if (not args and os.environ.get("AST_ROOT_FREEZE_RATCHET_V1", "1").strip() != "0"
+                and len(root_now) < len(freeze_set)):
+            try:
+                _tmp = freeze_file.with_suffix(".json.tmp")
+                _tmp.write_text(json.dumps(
+                    {"frozen_count": len(root_now), "root_py": sorted(root_now),
+                     "ratchet_from": len(freeze_set), "ratchet_ticket": "261231-606"},
+                    ensure_ascii=False), encoding="utf-8")
+                os.replace(_tmp, freeze_file)
+                freeze_set = set(root_now)
+            except Exception as _re:
+                print(f"[ast_bug_scan freeze ratchet ERR] {_re}", file=sys.stderr)
+        for _name in root_now:
+            if _name not in freeze_set:
+                hits["root_new_py"].append(f"scripts/{_name}")
 
     keys = (
         "syntax_error", "libs_no_syspath", "dead_board_path", "bare_except_pass",

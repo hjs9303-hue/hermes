@@ -520,11 +520,22 @@ def sync_fsrs_from_attempts(attempts_path, schedule_path=None):
     schedule_path = Path(schedule_path or FSRS_SCHEDULE_PATH)
     raw = json.loads(Path(attempts_path).read_text(encoding="utf-8"))
     rows = raw.get("items") if isinstance(raw, dict) else raw
+    bank_path = Path(attempts_path).parent / "study_question_bank.json"
+    bank = json.loads(bank_path.read_text(encoding="utf-8"))
+    items = bank.get("items") if isinstance(bank, dict) else bank
+    if not isinstance(items, list) or not items:
+        raise ValueError("study_question_bank.json: 문항 목록이 비어 있거나 잘못됨")
+    bank_ids = {str(item["id"]) for item in items
+                if isinstance(item, dict) and item.get("id") is not None}
+    if not bank_ids:
+        raise ValueError("study_question_bank.json: 문항 ID가 없음")
     latest = {}
     for r in rows or []:
         if not isinstance(r, dict) or not r.get("qid"):
             continue
         qid = str(r["qid"])
+        if qid not in bank_ids:
+            continue
         if qid not in latest or str(r.get("ts") or "") >= str(latest[qid].get("ts") or ""):
             latest[qid] = r
     cur = {}
@@ -536,9 +547,6 @@ def sync_fsrs_from_attempts(attempts_path, schedule_path=None):
     if not isinstance(cur, dict):
         cur = {}
     changed = 0
-    for k in [k for k in cur if str(k).startswith("sample_")]:
-        del cur[k]
-        changed += 1
     from datetime import timezone
     from fsrs import Scheduler, Card, Rating
     sched = Scheduler()

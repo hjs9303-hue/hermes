@@ -23,6 +23,13 @@ def _sup_quota_exhausted():
         return _SUP_QUOTA_EXH
     _SUP_QUOTA_EXH = set()
     try:
+        # 270102-QUOTA-06: 배정 판정 전에 codex 한도를 rollout 실측으로 다시 잰다
+        # (옛 리셋 경과를 잔여 100%로 오판해 소진 직전 계정에 배정하는 것 방지, fail-open).
+        try:
+            import codex_guard_wrapper as _cgw
+            _cgw.quota_refresh_codex()
+        except Exception:
+            pass
         import router_core as _rc
         for _prov in ("codex", "gemini"):
             _r = _rc.quota_pick_account(_prov)
@@ -50,6 +57,58 @@ def _r005_fix_text(txt, tid="", title="", assume_nonwrite=True):
         return _r5.r005_fix_text(txt, tid, title, assume_nonwrite=assume_nonwrite)
     except Exception:
         return txt
+
+# 270102-112 MP-B (항목 19·25·35·38·40·41·55, supervisor_lanes 몫): 기본 OFF, MP_B_LANES_V1=1 로 켜고 =0/미설정 롤백.
+def _mp_b_enabled():
+    return os.environ.get("MP_B_LANES_V1", "0").strip() == "1"
+
+def _mp_b_batch_size(load):
+    """25 부하별 소배치: 부하가 높을수록 한 바퀴 신규 배치를 줄인다."""
+    try:
+        x = float(load)
+    except (TypeError, ValueError):
+        x = 0.0
+    return 2 if x >= 22 else (4 if x >= 15 else (8 if x >= 10 else 16))
+
+def _mp_b_select(candidates, load=0.0, active_write_files=()):
+    """순수 판정: 19 클라우드 독립(로컬 소배치 제외)·35 읽기 병렬(읽기 다수+쓰기 1)
+    ·38 무관 선행은 prereq_blocked=False 면 통과·40 부모별 하위 슬롯 합산 4
+    ·41 동일 계정 중첩 1·55 독립 파일 우선. 반환 (선택, [(id, 사유)])."""
+    batch = _mp_b_batch_size(load)
+    write_files = set(active_write_files or ())
+    parent_counts, account_nested = {}, {}
+    selected, skipped, local_count = [], [], 0
+    _freq = {}
+    for _c in candidates or ():
+        for _f in set(_c.get("files") or ()):
+            _freq[_f] = _freq.get(_f, 0) + 1
+    def _key(c):
+        files = set(c.get("files") or ())
+        independent = all(_freq.get(f, 0) <= 1 for f in files) and not (files & write_files)
+        return (0 if independent else 1, c.get("prio", 2), -(c.get("age_min") or 0))
+    for c in sorted(candidates or (), key=_key):
+        cid, files = c.get("id"), set(c.get("files") or ())
+        parent, account = c.get("parent"), c.get("account")
+        if c.get("prereq_blocked"):
+            skipped.append((cid, "선행 차단")); continue
+        if parent and parent_counts.get(parent, 0) >= 4:
+            skipped.append((cid, "하위 슬롯 상한 4")); continue
+        if c.get("nested") and account and account_nested.get(account, 0) >= 1:
+            skipped.append((cid, "동일 계정 중첩 상한 1")); continue
+        if not c.get("readonly") and files & write_files:
+            skipped.append((cid, "쓰기 파일 충돌")); continue
+        if c.get("resource") != "cloud" and local_count >= batch:
+            skipped.append((cid, "부하별 소배치 상한")); continue
+        selected.append(c)
+        if c.get("resource") != "cloud":
+            local_count += 1
+        if parent:
+            parent_counts[parent] = parent_counts.get(parent, 0) + 1
+        if c.get("nested") and account:
+            account_nested[account] = account_nested.get(account, 0) + 1
+        if not c.get("readonly"):
+            write_files |= files
+    return selected, skipped
 
 def app_of(name):
     for a,ks in APPS.items():
@@ -612,13 +671,14 @@ for p in waiting:
                  "age_min":round((time.time()-os.path.getmtime(p))/60)})
     if a: used_apps.add(a)
     _plan_files|=_pf
-    if len(plan)>=16: break
+    if len(plan)>=(_mp_b_batch_size(load) if _mp_b_enabled() else 16): break  # 270102-112 MP-B 25
 out={"ts":time.strftime("%F %T"),"load":round(load,2),"cap":cap,"inprogress":len(prog),"promoted":promoted,
      "skipped_intentional_stop":skipped,
      "idle":idle,"busy_apps":sorted(busy_apps),"plan":plan,
      "perf_used":bool(_PERF),"perf_n":len(_PERF)}
 out["wip_canary"] = False  # RETIRED_OFF_261230: WIP_CANARY_6_V1 은퇴
 out["file_lanes"] = {"serial": "declared_files_conflict_skip", "parallel": "independent_files_slots"}
+out["mp_b"] = {"enabled": _mp_b_enabled(), "batch_size": _mp_b_batch_size(load), "items": [19,25,35,38,40,41,55]}  # 270102-112
 # 수신 확인: 지난 배치 계획의 티켓이 아직 대기에 있으면 미수신으로 기록한다
 prev={}
 try: prev=json.load(open("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/lane_plan.json",encoding="utf-8"))

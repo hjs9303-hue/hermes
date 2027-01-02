@@ -85,6 +85,34 @@ def save_state(s):
     os.replace(tmp, STATE)
 
 
+
+def triage_summary():
+    """261231-361 fix20 zone1: spike 때 메모리·스왑 상위와 좀비/고아 분류를 함께 남긴다.
+    읽기 전용, 실패하면 빈 값(fail-open). 롤백 LOAD_SWAP_TRIAGE_V1=0."""
+    if os.environ.get("LOAD_SWAP_TRIAGE_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+        return {}
+    try:
+        import importlib.util
+        from pathlib import Path
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zr_modules", "load_swap_triage.py")
+        spec = importlib.util.spec_from_file_location("load_swap_triage", p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        rep = mod.build_report(Path(os.path.expanduser("~/.hermes")))
+        slim = lambda rows, k: [{"name": r["name"], "pid": r["pid"], k: r[k],
+                                 "cat": r["triage"]["category"]} for r in rows[:5]]
+        return {
+            "swap_used_pct": rep["system"]["swap_used_pct"],
+            "top_rss": slim(rep["item1_top10_rss"], "rss_mb"),
+            "top_swap": slim(rep["item1_top10_swap"], "swap_mb"),
+            "zombie_orphan": [{"name": r["name"], "pid": r["pid"],
+                               "cat": r["triage"]["category"]}
+                              for r in rep["item2_browsers_and_orphans"][:10]],
+            "heavy_no_nice": len(rep["item3_heavy_batch_missing_nice_ionice"]),
+        }
+    except Exception as e:
+        return {"error": type(e).__name__}
+
 def check(threshold=15.0, cooldown=300, force=False):
     l1, l5, l15, runq = read_load()
     st = load_state()
@@ -109,6 +137,7 @@ def check(threshold=15.0, cooldown=300, force=False):
         "top": procs,
         "news_related": bool(news),
         "news_procs": news,
+        "triage": triage_summary(),
         "mem": {},
     }
     try:

@@ -60,6 +60,8 @@ def main():
         if str(d.get('hold_kind') or '').strip() == 'dep_wait' and os.getenv('HOLD_DRAIN_SKIP_DEP_WAIT_V1', '1') != '0':
             dep_wait_kept.append({'id': d.get('id',''), 'file': p.name})
             continue
+        if d.get('hold_reason', '').startswith('결정대기 72h 초과'):
+            continue
         dst=WAIT/p.name
         if dst.exists():
             # 2026-12-25: 대기 정본과 같은 이름 충돌 → 보류 사본을 제자리에 두면

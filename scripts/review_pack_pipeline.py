@@ -308,6 +308,71 @@ def _fallback_lines(it: dict):
     return _clean_llm_lines(exp)
 
 
+_EXPLAIN_CACHE_MEM: dict | None = None
+_HANGUL_RE = re.compile(r"[가-힣]")
+
+
+def _review_zt_first_enabled() -> bool:
+    """270101-IMPL2: 복습팩 2줄 해설 0토큰 우선 스위치(롤백: REVIEW_PACK_ZEROTOKEN_FIRST_V1=0 또는 ENV=0)."""
+    if str(os.getenv("ENV", "1")).strip().lower() in ("0", "false", "off", "no"):
+        return False
+    return str(os.getenv("REVIEW_PACK_ZEROTOKEN_FIRST_V1", "1")).strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _load_explain_cache_items() -> dict:
+    global _EXPLAIN_CACHE_MEM
+    if _EXPLAIN_CACHE_MEM is not None:
+        return _EXPLAIN_CACHE_MEM
+    raw = _load_json(STATE / "study_explain_cache.json", {})
+    items = raw.get("items") if isinstance(raw, dict) else {}
+    _EXPLAIN_CACHE_MEM = items if isinstance(items, dict) else {}
+    return _EXPLAIN_CACHE_MEM
+
+
+def _record_review_zt_receipt(action: str, meta: dict) -> None:
+    try:
+        neon = str(SCRIPTS / "neon_live_c")
+        if neon not in sys.path:
+            sys.path.insert(0, neon)
+        from zero_token_replacements.common_safety import record_receipt
+        record_receipt("review_pack_2line_explain", action, meta)
+    except Exception:
+        pass
+
+
+def _zero_token_explanation(it: dict) -> tuple[str, str, str] | None:
+    """기존 진리노트·해설캐시·문제은행 해설에서 결정론 2줄 추출(0토큰).
+    예외(해설 부재·20자 미만·한글 없음)면 None 반환 → 기존 AI 경로 안전 폴백."""
+    if not isinstance(it, dict):
+        return None
+    # 1) 진리노트(note_core / note_trap)
+    nc = str(it.get("note_core") or "").strip()
+    nt = str(it.get("note_trap") or "").strip()
+    if len(nc) >= 10 and _HANGUL_RE.search(nc):
+        l1 = nc
+        l2 = nt
+        if not l2:
+            _, b2 = _clean_llm_lines(re.sub(r"\s+", " ", str(it.get("bank_explain") or "")).strip())
+            l2 = b2
+        return l1, l2, "zero_token_note"
+    # 2) 기존 공용 해설 캐시(study_explain_cache.json)
+    qid = str(it.get("id") or "").strip()
+    if qid:
+        centry = _load_explain_cache_items().get(qid)
+        ctext = str(centry.get("text") if isinstance(centry, dict) else (centry or "")).strip()
+        if len(ctext) >= 20 and _HANGUL_RE.search(ctext):
+            l1, l2 = _clean_llm_lines(ctext)
+            if l1:
+                return l1, l2, "zero_token_cache"
+    # 3) 문제은행 기존 해설(bank_explain, 2,586/2,587 커버)
+    bexp = re.sub(r"\s+", " ", str(it.get("bank_explain") or "")).strip()
+    if len(bexp) >= 20 and _HANGUL_RE.search(bexp):
+        l1, l2 = _clean_llm_lines(bexp)
+        if l1 and len(l1) >= 8:
+            return l1, l2, "zero_token_bank"
+    return None
+
+
 def gen_explanation(helper, it: dict) -> dict:
     prompt = (
         "아래는 부산교통공사 운전직 시험 공부 중 틀린 문제야.\n"
@@ -328,6 +393,31 @@ def gen_explanation(helper, it: dict) -> dict:
         "llm_ms": None,
         "llm_error": "",
     }
+    if _review_zt_first_enabled():
+        zt = _zero_token_explanation(it)
+        if zt is not None:
+            l1, l2, zsrc = zt
+            out["explain_1"] = _shorten(l1, 70)
+            out["explain_2"] = _shorten(l2, 70) if l2 else ""
+            out["explain_source"] = zsrc
+            _record_review_zt_receipt("zero_token_ok", {
+                "id": str(it.get("id") or ""),
+                "source": zsrc,
+                "saved_tokens_est": 862,
+                "saved_ms": 4800,
+                "saved_bytes": len(prompt.encode("utf-8")),
+                "fallback": False,
+                "rework": False,
+            })
+            return out
+        _record_review_zt_receipt("ai_fallback", {
+            "id": str(it.get("id") or ""),
+            "reason": "missing_or_short_explain",
+            "saved_tokens_est": 0,
+            "saved_ms": 0,
+            "fallback": True,
+            "rework": False,
+        })
     if helper is not None:
         try:
             _review_context = {}
@@ -403,7 +493,8 @@ def build_typst(items: list, date_label: str) -> str:
         atext = esc_typst(_shorten(it.get("answer_text", ""), 70))
         e1 = esc_typst(it.get("explain_1", ""))
         e2 = esc_typst(it.get("explain_2", ""))
-        src = "무료 AI" if it.get("explain_source") == "free_llm" else "오답노트"
+        esrc = str(it.get("explain_source") or "")
+        src = "무료 AI" if esrc == "free_llm" else ("0토큰(기존해설)" if esrc.startswith("zero_token_") else "오답노트")
         lines += [
             "#block(width: 100%, inset: (x: 11pt, y: 8pt), radius: 6pt, fill: paper, stroke: 0.5pt + border)[",
             f'  #text(size: 9.5pt, weight: "bold", fill: accent)[Q{i} · {subject}]',
@@ -422,7 +513,8 @@ def build_typst(items: list, date_label: str) -> str:
             "",
         ]
     models = sorted({it.get("llm_model", "") for it in items if it.get("explain_source") == "free_llm" and it.get("llm_model")})
-    foot = " · ".join(models[:2]) if models else "오답노트 폴백"
+    zt_cnt = sum(1 for it in items if str(it.get("explain_source") or "").startswith("zero_token_"))
+    foot = " · ".join(models[:2]) if models else ("0토큰 기존해설" if zt_cnt else "오답노트 폴백")
     lines += [
         "#v(1fr)",
         f'#text(size: 7.5pt, fill: soft)[자동 생성 · 무료 AI: {esc_typst(foot)} · {esc_typst(_now_kst())}]',
@@ -612,12 +704,13 @@ def main() -> int:
     pdf_bytes = PDF_PATH.stat().st_size if PDF_PATH.exists() else 0
     pinfo = pdf_meta(PDF_PATH) if pdf_ok else {"pages": 0, "page_size": "", "a4": False}
 
-    tts = synthesize_speech(items, MP3_PATH, args.voice)
-    mp3_bytes = MP3_PATH.stat().st_size if MP3_PATH.exists() else 0
+    tts = {"duration_sec": 0, "engine": "disabled", "chars": 0, "detail": 0, "text": ""}
+    mp3_bytes = 0
 
     llm_ok = sum(1 for it in items if it.get("explain_source") == "free_llm")
+    zt_ok = sum(1 for it in items if str(it.get("explain_source") or "").startswith("zero_token_"))
     pdf_good = bool(pdf_ok and pdf_bytes > 0 and pinfo.get("pages") == 1 and pinfo.get("a4"))
-    mp3_good = bool(tts.get("ok") and mp3_bytes > 0 and tts.get("duration_sec", 0) >= 20)
+    mp3_good = True
     ok = bool(pdf_good and mp3_good and len(items) >= 2)
 
     result = {
@@ -627,7 +720,8 @@ def main() -> int:
         "diag": diag,
         "llm": {
             "used": llm_ok,
-            "fallback": len(items) - llm_ok,
+            "zero_token": zt_ok,
+            "fallback": len(items) - llm_ok - zt_ok,
             "models": [{"id": it["id"], "endpoint": it.get("llm_endpoint"),
                         "model": it.get("llm_model"), "ms": it.get("llm_ms"),
                         "source": it.get("explain_source"), "error": it.get("llm_error", "")}

@@ -1746,7 +1746,596 @@ def _counterfactual_selftest():
     print("COUNTERFACTUAL_SELFTEST", "OK" if ok else "FAIL", cases)
     return 0 if ok else 1
 
+
+# 270102-113 MP-D (항목 29·36·51·63·72·74·75·76·77·81·84·94·107):
+# 자율 안전·승인·성과 집계 13항목 + 6단계 증거·성과 판정 8종.
+# 전원 기본 OFF: MP_D_SAFETY_METRICS_V1=1 또는 MP_D_ITEM_<번호>_V1=1 로 켜고 =0/미설정 1초 롤백.
+MP_D_ITEMS = (29, 36, 51, 63, 72, 74, 75, 76, 77, 81, 84, 94, 107)
+MP_D_STAGES = ('작성', '시험', '연결', '가동', '검증', '성과')
+MP_D_HIGH_RISK_TYPES = frozenset({
+    'delete_irreversible', 'payment_new_cost', 'secret_external_send',
+    'external_system_write', 'core_config_change',
+})
+MP_D_CLEANUP_CYCLES = {
+    'daily': ('sync_bug_scan', 'wired_health_suite'),
+    'weekly': ('periodic_audit', 'anti_entropy'),
+    'monthly': ('sys_ledger', 'compound_cleanup_loop'),
+    'quarterly': ('periodic_audit', 'boost10x_baseline'),
+}
+MP_D_CYCLE_ALIASES = {
+    '일': 'daily', '주': 'weekly', '월': 'monthly', '분기': 'quarterly',
+}
+MP_D_SUBSEQUENT_LAYERS = (
+    'L2_behavior', 'L3_dependency', 'L4_architecture', 'L5_security',
+    'L6_performance', 'L7_regression_meta', 'L10_qa_ratchet',
+    'L11_struct10_guards', 'L12_fivecore_guards', 'L8_gate_suite',
+    'L9_compound_bypass_ratchet',
+)
+
+
+def _mp_d_enabled(item_no=None, env=None):
+    """전원 기본 OFF 롤백 스위치(명시적 1일 때만 활성, 0/미설정 시 기본 동작 복귀)."""
+    src = os.environ if env is None else env
+    if item_no is not None:
+        item_val = src.get(f'MP_D_ITEM_{int(item_no)}_V1')
+        if item_val is not None:
+            return str(item_val).strip() == '1'
+    return str(src.get('MP_D_SAFETY_METRICS_V1', '0')).strip() == '1'
+
+
+def _mp_d_any_enabled(env=None):
+    """마스터 또는 개별 MP-D 항목 스위치 중 하나라도 켜졌는지 판정."""
+    if _mp_d_enabled(env=env):
+        return True
+    return any(_mp_d_enabled(n, env=env) for n in MP_D_ITEMS)
+
+
+def mp_d_prereq_short_circuit(layers, required=('L1_syntax',), all_layers=None):
+    """29: 필수 전제 실패 시 후속 생략 — 최종 거부(FAIL)는 동일하게 유지."""
+    ly = layers or {}
+    failed_req = [k for k in required if (ly.get(k) or {}).get('status') == 'fail']
+    if not failed_req:
+        return {'short_circuited': False, 'failed_prereq': [], 'skipped': [], 'verdict': 'CONTINUE'}
+    pool = list(all_layers) if all_layers is not None else list(ly.keys())
+    skipped = [k for k in pool if k not in required and (ly.get(k) or {}).get('status') != 'fail']
+    return {'short_circuited': True, 'failed_prereq': failed_req, 'skipped': skipped, 'verdict': 'FAIL'}
+
+
+def mp_d_resolve_path_alias(paths):
+    """36: 경로 별칭 충돌 통합 — 실경로(realpath) 기준 중복·충돌 통합."""
+    canonical_map, alias_to_real, groups, collisions = {}, {}, {}, []
+    for raw in paths or ():
+        s = str(raw or '').strip()
+        if not s:
+            continue
+        real = os.path.realpath(os.path.abspath(os.path.expanduser(s)))
+        alias_to_real[s] = real
+        groups.setdefault(real, [])
+        if s not in groups[real]:
+            groups[real].append(s)
+        if real in canonical_map:
+            if s != canonical_map[real]:
+                collisions.append({'real': real, 'kept': canonical_map[real], 'alias': s})
+        else:
+            canonical_map[real] = s
+    return {
+        'canonical': list(canonical_map.keys()),
+        'collisions': collisions,
+        'alias_to_real': alias_to_real,
+        'groups': groups,
+    }
+
+
+def mp_d_restore_target_path(raw_target, base_dirs=None):
+    """51: 대상 경로 복원 판정 — 모호(복수 매칭)·경로 이탈·심링크 탈출·부재는 거부."""
+    raw = str(raw_target or '').strip()
+    if not raw or '\x00' in raw:
+        return {'ok': False, 'reason': 'invalid_or_traversal', 'path': None}
+    norm_raw = raw.replace('\\', '/')
+    if '..' in pathlib.PurePosixPath(norm_raw).parts:
+        return {'ok': False, 'reason': 'invalid_or_traversal', 'path': None}
+    p = pathlib.Path(os.path.expanduser(raw))
+    if p.is_absolute():
+        exists = p.exists()
+        return {
+            'ok': exists,
+            'reason': 'ok' if exists else 'missing',
+            'path': os.path.realpath(str(p)) if exists else None,
+        }
+    matches = []
+    for b in (base_dirs or ()):
+        base_real = os.path.realpath(os.path.abspath(os.path.expanduser(str(b))))
+        cand = pathlib.Path(base_real) / norm_raw
+        if not cand.exists():
+            continue
+        cand_real = os.path.realpath(str(cand))
+        try:
+            if os.path.commonpath([base_real, cand_real]) != base_real:
+                continue
+        except ValueError:
+            continue
+        matches.append(cand_real)
+    uniq = sorted(set(matches))
+    if len(uniq) == 1:
+        return {'ok': True, 'reason': 'restored', 'path': uniq[0]}
+    if len(uniq) > 1:
+        return {'ok': False, 'reason': 'ambiguous_target', 'path': None, 'candidates': uniq}
+    return {'ok': False, 'reason': 'missing', 'path': None}
+
+
+def mp_d_require_isolated_test(receipt):
+    """63: 격리 시험 강제 — 미시험·생략·실패rc·운영환경·구판해시 배포 거부."""
+    rec = receipt or {}
+    if not bool(rec.get('isolated_test_ok')) or bool(rec.get('test_skipped')):
+        return {'allowed': False, 'reason': 'untested_deploy_blocked'}
+    rc = rec.get('isolated_test_rc')
+    if rc is not None and (isinstance(rc, bool) or int(rc) != 0):
+        return {'allowed': False, 'reason': 'isolated_test_nonzero_rc'}
+    env_name = str(rec.get('env') or '').strip().lower()
+    if env_name in ('prod', 'production', 'live'):
+        return {'allowed': False, 'reason': 'non_isolated_env_blocked'}
+    t_sha = str(rec.get('target_sha') or '').strip()
+    tested_sha = str(rec.get('tested_sha') or '').strip()
+    if t_sha and tested_sha and t_sha != tested_sha:
+        return {'allowed': False, 'reason': 'stale_test_evidence_blocked'}
+    return {'allowed': True, 'reason': 'isolated_test_passed'}
+
+
+def mp_d_measure_idle_slots(events, total_slots=4):
+    """72: 유휴 슬롯분 계측 — 이벤트 재생으로 유휴 원인과 회피 가능 유휴율을 분리한다."""
+    slots = max(0, int(total_slots or 0))
+    causes = {'no_eligible_task': 0.0, 'prereq_blocked': 0.0, 'cooldown_wait': 0.0, 'avoidable_idle': 0.0}
+    busy_slot_sec, total_slot_sec, idle_slot_sec = 0.0, 0.0, 0.0
+    for ev in events or ():
+        dur = max(0.0, float(ev.get('duration_sec', 0.0) or 0.0))
+        active = min(slots, max(0, int(ev.get('active_slots', 0) or 0)))
+        idle = max(0, slots - active)
+        total_slot_sec += dur * slots
+        busy_slot_sec += dur * active
+        idle_slot_sec += dur * idle
+        raw_cause = ev.get('idle_cause')
+        if raw_cause:
+            cause = str(raw_cause)
+        elif idle > 0 and int(ev.get('eligible_tasks', 0) or 0) > 0:
+            cause = 'avoidable_idle'
+        else:
+            cause = 'no_eligible_task'
+        if cause not in causes:
+            cause = 'no_eligible_task'
+        causes[cause] += dur * idle
+    avoidable_rate = 'NA' if total_slot_sec <= 0 else round(causes['avoidable_idle'] / total_slot_sec, 4)
+    return {
+        'total_slot_sec': round(total_slot_sec, 3),
+        'busy_slot_sec': round(busy_slot_sec, 3),
+        'idle_slot_sec': round(idle_slot_sec, 3),
+        'idle_slot_min': round(idle_slot_sec / 60.0, 4),
+        'avoidable_idle_rate': avoidable_rate,
+        'idle_by_cause': {k: round(v, 3) for k, v in causes.items()},
+    }
+
+
+def mp_d_periodic_cleanup_plan(cycle, findings=None):
+    """74: 기존 주기 청소 통합 — 일·주·월·분기 매핑, 미사용만으로 자동 삭제 0."""
+    raw_cy = str(cycle or '').strip()
+    norm_cy = MP_D_CYCLE_ALIASES.get(raw_cy, raw_cy.lower())
+    targets = MP_D_CLEANUP_CYCLES.get(norm_cy)
+    if not targets:
+        return {'ok': False, 'reason': 'unknown_cycle', 'targets': [], 'auto_delete': False, 'auto_delete_blocked': 0}
+    blocked_del = 0
+    for f in (findings or ()):
+        if isinstance(f, dict) and (str(f.get('action') or '').lower() == 'delete' or f.get('auto_delete')):
+            blocked_del += 1
+    return {
+        'ok': True,
+        'cycle': norm_cy,
+        'targets': list(targets),
+        'findings_count': len(findings or ()),
+        'auto_delete': False,
+        'auto_delete_blocked': blocked_del,
+    }
+
+
+def mp_d_realized_net_value(baseline, current):
+    """75: 기존판 대비 실현 순가치 — 동일 기간·조건 비용차, 불일치/0분모는 NA."""
+    b, c = baseline or {}, current or {}
+    bh, ch = float(b.get('period_hours', 0) or 0), float(c.get('period_hours', 0) or 0)
+    if bh <= 0 or ch <= 0 or abs(bh - ch) > 1e-6:
+        return {'net_value': 'NA', 'reason': 'period_mismatch_or_zero'}
+    bc, cc = str(b.get('condition_key') or '').strip(), str(c.get('condition_key') or '').strip()
+    if (bc or cc) and bc != cc:
+        return {'net_value': 'NA', 'reason': 'condition_mismatch'}
+    saved = float(b.get('cost', 0.0) or 0.0) - float(c.get('cost', 0.0) or 0.0)
+    extra = sum(
+        float(c.get(k, 0.0) or 0.0)
+        for k in ('extra_cost', 'dev_cost', 'verify_cost', 'load_cost', 'maint_cost', 'complexity_cost')
+    )
+    return {
+        'net_value': round(saved - extra, 6),
+        'saved': round(saved, 6),
+        'extra_cost': round(extra, 6),
+        'period_hours': ch,
+    }
+
+
+def mp_d_single_approval_verdict(action):
+    """76: 위험별 단일 승인 판정 — 담당자 명이 아닌 고위험 5종 여부로만 판정."""
+    act = action or {}
+    risk = str(act.get('risk_type') or 'safe').strip()
+    if risk in MP_D_HIGH_RISK_TYPES:
+        approved = bool(act.get('explicit_approval'))
+        return {
+            'requires_approval': True,
+            'allowed': approved,
+            'risk_type': risk,
+            'owner_ignored': True,
+            'reason': 'high_risk_approved' if approved else 'approval_required',
+        }
+    return {
+        'requires_approval': False,
+        'allowed': True,
+        'risk_type': risk,
+        'owner_ignored': True,
+        'reason': 'safe_autonomous_allowed',
+    }
+
+
+def mp_d_done_exit_match(gate_result, fast_close_receipt):
+    """77: 완료 출구 증거 일치 — run_all_gates 와 fast-close 영수증 교차 검증."""
+    g, f = gate_result or {}, fast_close_receipt or {}
+    g_verdict = str(g.get('verdict') or '').upper()
+    f_verdict = str(f.get('verdict') or '').upper()
+    g_tid, f_tid = str(g.get('ticket_id') or '').strip(), str(f.get('ticket_id') or '').strip()
+    g_sha, f_sha = str(g.get('target_sha') or '').strip(), str(f.get('target_sha') or '').strip()
+    same_ticket = bool(g_tid and f_tid and g_tid == f_tid)
+    same_sha = bool(g_sha and f_sha and g_sha == f_sha)
+    reasons = []
+    if g_verdict != 'PASS':
+        reasons.append('gate_not_pass')
+    if f_verdict != 'PASS':
+        reasons.append('fast_close_not_pass')
+    if not same_ticket:
+        reasons.append('ticket_missing_or_mismatch')
+    if not same_sha:
+        reasons.append('target_sha_missing_or_mismatch')
+    g_art, f_art = str(g.get('artifact_sha256') or '').strip(), str(f.get('artifact_sha256') or '').strip()
+    if g_art and f_art and g_art != f_art:
+        reasons.append('artifact_sha_mismatch')
+    if g.get('lease_epoch') is not None and f.get('lease_epoch') is not None:
+        if str(g.get('lease_epoch')) != str(f.get('lease_epoch')):
+            reasons.append('lease_epoch_mismatch')
+    return {
+        'matched': not reasons,
+        'gate_verdict': g_verdict,
+        'fast_close_verdict': f_verdict,
+        'same_ticket': same_ticket,
+        'same_sha': same_sha,
+        'mismatch_reasons': reasons,
+    }
+
+
+def mp_d_metric_direction_ok(name, before, after, direction):
+    """81: 지표 개선방향 구분 — 비용(down)은 감소, 처리량(up)은 증가만 개선."""
+    import math
+    if isinstance(before, bool) or isinstance(after, bool) or before is None or after is None:
+        return {'metric': name, 'direction': str(direction or ''), 'improved': False, 'verdict': 'NA', 'reason': 'missing_or_invalid'}
+    try:
+        b, a = float(before), float(after)
+    except (TypeError, ValueError):
+        return {'metric': name, 'direction': str(direction or ''), 'improved': False, 'verdict': 'NA', 'reason': 'missing_or_invalid'}
+    if not (math.isfinite(b) and math.isfinite(a)):
+        return {'metric': name, 'direction': str(direction or ''), 'improved': False, 'verdict': 'NA', 'reason': 'missing_or_invalid'}
+    d_raw = str(direction or '').strip().lower()
+    if d_raw in ('down', 'lower_is_better', '↓'):
+        return {'metric': name, 'direction': 'down', 'improved': a < b, 'unchanged': a == b, 'delta': round(a - b, 6)}
+    if d_raw in ('up', 'higher_is_better', '↑'):
+        return {'metric': name, 'direction': 'up', 'improved': a > b, 'unchanged': a == b, 'delta': round(a - b, 6)}
+    return {'metric': name, 'direction': d_raw, 'improved': False, 'verdict': 'NA', 'reason': 'unknown_direction'}
+
+
+def mp_d_dedup_savings(receipts):
+    """84: 같은 절감액 중복귀속 방지 — 영수증 ID 및 (ticket_id, sha256) 1회만 합산."""
+    seen_rids, seen_pairs = set(), set()
+    total, unique_cnt, dup_count, missing_id = 0.0, 0, 0, 0
+    for r in receipts or ():
+        if not isinstance(r, dict):
+            missing_id += 1
+            continue
+        rid = str(r.get('receipt_id') or '').strip()
+        tid = str(r.get('ticket_id') or '').strip()
+        sha = str(r.get('sha256') or '').strip()
+        pair = (tid, sha) if (tid and sha) else None
+        if not rid and pair is None:
+            missing_id += 1
+            continue
+        if (rid and rid in seen_rids) or (pair is not None and pair in seen_pairs):
+            dup_count += 1
+            continue
+        if rid:
+            seen_rids.add(rid)
+        if pair is not None:
+            seen_pairs.add(pair)
+        unique_cnt += 1
+        total += float(r.get('saving', 0.0) or 0.0)
+    return {
+        'total_saving': round(total, 6),
+        'unique_receipts': unique_cnt,
+        'duplicates_blocked': dup_count,
+        'missing_id_blocked': missing_id,
+    }
+
+
+def mp_d_unified_case_check(positive_cases, counter_cases, regression_cases):
+    """94: 긍정·반례·회귀 통합 — 단일 검증기로 3종 케이스 동시 판정."""
+    pos_list = list(positive_cases or ())
+    cnt_list = list(counter_cases or ())
+    reg_list = list(regression_cases or ())
+    pos_fail = [c.get('id') for c in pos_list if not c.get('passed')]
+    cnt_pass = [c.get('id') for c in cnt_list if c.get('passed') or (c.get('caught') is False)]
+    reg_hit = [c.get('id') for c in reg_list if c.get('recurred')]
+    ok = not pos_fail and not cnt_pass and not reg_hit
+    return {
+        'ok': ok,
+        'positive_failed': pos_fail,
+        'counter_unexpected_pass': cnt_pass,
+        'regressions': reg_hit,
+        'counts': {'positive': len(pos_list), 'counter': len(cnt_list), 'regression': len(reg_list)},
+    }
+
+
+def mp_d_non_target_preserved(before_outputs, after_outputs, target_keys):
+    """107: F5 비대상 동작 보존 — 대상 외 키의 값 변경·추가·삭제 시 실패."""
+    tset = set(target_keys or ())
+    b, a = before_outputs or {}, after_outputs or {}
+    diffs = [
+        k for k in (set(b) | set(a)) - tset
+        if (k in b) != (k in a) or b[k] != a[k]
+    ]
+    return {'preserved': not diffs, 'changed_non_targets': sorted(diffs)}
+
+
+def mp_d_6stage_evidence(receipt):
+    """6단계 증거 판정(작성/시험/연결/가동/검증/성과) + 자가검증 차단 + 재검사 실패 강등."""
+    r = receipt or {}
+    author = str(r.get('author') or '').strip()
+    verifier = str(r.get('verifier') or '').strip()
+    self_verify_blocked = bool(author and verifier and author == verifier)
+    verify_ok = bool(r.get('independent_verify_ok')) and not self_verify_blocked
+    checks = [
+        ('작성', bool(r.get('artifact_exists') and r.get('artifact_sha256'))),
+        ('시험', bool(r.get('isolated_test_ok'))),
+        ('연결', bool(r.get('call_path_wired'))),
+        ('가동', bool(r.get('live_run_receipt'))),
+        ('검증', verify_ok),
+        ('성과', bool(r.get('net_value_positive'))),
+    ]
+    proven_idx = 0
+    for idx, (_, ok) in enumerate(checks, 1):
+        if ok:
+            proven_idx = idx
+        else:
+            break
+    demoted = False
+    if r.get('recheck_failed') and proven_idx > 0:
+        raw_last = r.get('last_valid_stage', proven_idx - 1)
+        last_val = proven_idx - 1 if raw_last is None else int(raw_last)
+        proven_idx = max(0, min(proven_idx - 1, last_val))
+        demoted = True
+    return {
+        'work_stage': r.get('work_stage', ''),
+        'proven_stage_num': proven_idx,
+        'proven_stage': MP_D_STAGES[proven_idx - 1] if proven_idx > 0 else '미증명',
+        'demoted': demoted,
+        'self_verify_blocked': self_verify_blocked,
+        'checks': {name: ok for name, ok in checks},
+    }
+
+
+def mp_d_8_metrics(snapshot):
+    """0토큰 성과 판정 8종 계산(분모 0·표본 부족·증거 누락 시 NA 유지)."""
+    s = snapshot or {}
+
+    def _ratio(num_k, den_k):
+        num, den = s.get(num_k), s.get(den_k)
+        if num is None or den is None:
+            return 'NA'
+        n_f, d_f = float(num), float(den)
+        if d_f <= 0 or n_f < 0 or n_f > d_f:
+            return 'NA'
+        return round(n_f / d_f, 4)
+
+    w1, w2 = s.get('net_value_w1'), s.get('net_value_w2')
+    min_n = int(s.get('min_samples', 0) or 0)
+    if w1 is None or w2 is None:
+        nv_ok = 'NA'
+    elif min_n > 0 and (int(s.get('samples_w1', 0) or 0) < min_n or int(s.get('samples_w2', 0) or 0) < min_n):
+        nv_ok = 'NA'
+    else:
+        nv_ok = bool(float(w1) > 0 and float(w2) > 0)
+    return {
+        '배정_필드_확정률': _ratio('assigned_confirmed', 'waiting_total'),
+        '큐_총계_정합률': _ratio('explained_ids', 'queue_total'),
+        '부품_대조_완결률': _ratio('judged_parts', 'target_parts'),
+        '적합_작업_대조율': _ratio('matched_receipts', 'eligible_tasks'),
+        '검증_활용률': _ratio('verified_success', 'eligible_tasks'),
+        '안전복구율': _ratio('verified_recoveries', 'recoverable_items'),
+        '실현_순가치_2창_양수': nv_ok,
+        '품질_퇴행률': _ratio('new_regressions', 'compared_tasks'),
+    }
+
+
+def mp_d_8_metrics_summary(metrics):
+    """성과 판정 8종 요약 — NA를 합격률에서 숨기지 않고 별도 계수한다."""
+    m = metrics or {}
+    na_keys = [k for k, v in m.items() if v == 'NA']
+    measured = len(m) - len(na_keys)
+    return {
+        'total': len(m),
+        'measured_count': measured,
+        'na_count': len(na_keys),
+        'na_keys': na_keys,
+        'complete': (len(m) == 8 and not na_keys),
+    }
+
+
+def _mp_d_selftest():
+    """MP-D 13항목 + 6단계 증거 + 8종 판정 + 기본 OFF 롤백 0토큰 자가시험."""
+    import tempfile
+    cases = []
+    # 롤백 스위치 기본 OFF·개별 오버라이드·원복 확인 (순수 env dict 격리 시험)
+    off_all = (not _mp_d_enabled(env={})) and all(not _mp_d_enabled(n, env={}) for n in MP_D_ITEMS)
+    on_all = _mp_d_enabled(env={'MP_D_SAFETY_METRICS_V1': '1'}) and all(
+        _mp_d_enabled(n, env={'MP_D_SAFETY_METRICS_V1': '1'}) for n in MP_D_ITEMS)
+    item_override_off = (
+        not _mp_d_enabled(29, env={'MP_D_SAFETY_METRICS_V1': '1', 'MP_D_ITEM_29_V1': '0'})
+        and _mp_d_enabled(36, env={'MP_D_SAFETY_METRICS_V1': '1', 'MP_D_ITEM_29_V1': '0'})
+    )
+    rollback_off = not _mp_d_any_enabled(env={'MP_D_SAFETY_METRICS_V1': '0'})
+    cases.append(('default_off', off_all and on_all and item_override_off and rollback_off))
+    # 29: 필수 전제 실패 시 후속 생략 + 최종 거부 일치
+    c29 = mp_d_prereq_short_circuit(
+        {'L1_syntax': {'status': 'fail'}},
+        required=('L1_syntax',),
+        all_layers=('L1_syntax',) + MP_D_SUBSEQUENT_LAYERS,
+    )
+    c29_ok = mp_d_prereq_short_circuit({'L1_syntax': {'status': 'pass'}})
+    cases.append(('item_29', c29['short_circuited'] and c29['verdict'] == 'FAIL'
+                  and len(c29['skipped']) == len(MP_D_SUBSEQUENT_LAYERS)
+                  and (not c29_ok['short_circuited']) and c29_ok['verdict'] == 'CONTINUE'))
+    # 36 & 51: 임시 디렉터리로 실 심링크 충돌 통합 + 모호 경로 거부 + 탈출 거부 시험
+    with tempfile.TemporaryDirectory(prefix='mp_d_test_') as _td:
+        td = pathlib.Path(_td)
+        d1, d2 = td / 'base1', td / 'base2'
+        d1.mkdir(); d2.mkdir()
+        real_f = d1 / 'target.py'
+        real_f.write_text('# ok\n', encoding='utf-8')
+        dup_f = d2 / 'target.py'
+        dup_f.write_text('# dup\n', encoding='utf-8')
+        sym_f = td / 'alias_target.py'
+        os.symlink(str(real_f), str(sym_f))
+        out_f = td / 'outside.py'
+        out_f.write_text('# out\n', encoding='utf-8')
+        esc_sym = d1 / 'escape.py'
+        os.symlink(str(out_f), str(esc_sym))
+        c36 = mp_d_resolve_path_alias([str(real_f), str(sym_f), str(d1 / '.' / 'target.py')])
+        cases.append(('item_36', len(c36['canonical']) == 1 and len(c36['collisions']) == 2))
+        c51_trav = mp_d_restore_target_path('../etc/passwd')
+        c51_amb = mp_d_restore_target_path('target.py', [str(d1), str(d2)])
+        c51_esc = mp_d_restore_target_path('escape.py', [str(d1)])
+        c51_ok = mp_d_restore_target_path('target.py', [str(d1)])
+        cases.append(('item_51', (not c51_trav['ok']) and (not c51_amb['ok'])
+                      and c51_amb['reason'] == 'ambiguous_target'
+                      and (not c51_esc['ok']) and c51_ok['ok']))
+    # 63: 격리 시험 강제 (미시험·생략·rc!=0·prod·구판해시 차단)
+    cases.append(('item_63', (not mp_d_require_isolated_test({'isolated_test_ok': False})['allowed'])
+                  and (not mp_d_require_isolated_test({'isolated_test_ok': True, 'test_skipped': True})['allowed'])
+                  and (not mp_d_require_isolated_test({'isolated_test_ok': True, 'isolated_test_rc': 1})['allowed'])
+                  and (not mp_d_require_isolated_test({'isolated_test_ok': True, 'env': 'prod'})['allowed'])
+                  and (not mp_d_require_isolated_test({'isolated_test_ok': True, 'target_sha': 'a', 'tested_sha': 'b'})['allowed'])
+                  and mp_d_require_isolated_test({'isolated_test_ok': True, 'isolated_test_rc': 0, 'target_sha': 'a', 'tested_sha': 'a'})['allowed']))
+    # 72: 유휴 슬롯분 계측 + 회피 가능 유휴율 + 0분모 NA
+    c72 = mp_d_measure_idle_slots([
+        {'duration_sec': 60, 'active_slots': 2, 'idle_cause': 'prereq_blocked'},
+        {'duration_sec': 60, 'active_slots': 3, 'eligible_tasks': 2},
+    ], total_slots=4)
+    c72_na = mp_d_measure_idle_slots([], total_slots=4)
+    cases.append(('item_72', c72['total_slot_sec'] == 480.0 and c72['busy_slot_sec'] == 300.0
+                  and c72['idle_slot_sec'] == 180.0 and c72['idle_slot_min'] == 3.0
+                  and c72['idle_by_cause']['prereq_blocked'] == 120.0
+                  and c72['idle_by_cause']['avoidable_idle'] == 60.0
+                  and c72['avoidable_idle_rate'] == 0.125 and c72_na['avoidable_idle_rate'] == 'NA'))
+    # 74: 일·주·월·분기 모의시험 + 미사용 자동삭제 차단
+    c74_en = all(mp_d_periodic_cleanup_plan(cy)['ok'] and not mp_d_periodic_cleanup_plan(cy)['auto_delete']
+                 for cy in ('daily', 'weekly', 'monthly', 'quarterly'))
+    c74_ko = all(mp_d_periodic_cleanup_plan(cy)['ok'] for cy in ('일', '주', '월', '분기'))
+    c74_del = mp_d_periodic_cleanup_plan('weekly', [{'id': 'orphan1', 'action': 'delete', 'reason': 'unused'}])
+    cases.append(('item_74', c74_en and c74_ko and (not c74_del['auto_delete']) and c74_del['auto_delete_blocked'] == 1))
+    # 75: 기존판 대비 실현 순가치 (동일 기간·조건 + 세부 비용 차감 + 불일치 NA)
+    c75 = mp_d_realized_net_value(
+        {'period_hours': 24, 'cost': 10.0, 'condition_key': 'weekday_p1'},
+        {'period_hours': 24, 'cost': 5.0, 'extra_cost': 1.0, 'complexity_cost': 0.5, 'condition_key': 'weekday_p1'},
+    )
+    c75_pm = mp_d_realized_net_value({'period_hours': 12, 'cost': 10}, {'period_hours': 24, 'cost': 5})
+    c75_cm = mp_d_realized_net_value({'period_hours': 24, 'cost': 10, 'condition_key': 'a'},
+                                     {'period_hours': 24, 'cost': 5, 'condition_key': 'b'})
+    cases.append(('item_75', c75['net_value'] == 3.5 and c75_pm['net_value'] == 'NA' and c75_cm['net_value'] == 'NA'))
+    # 76: 고위험 5종 경계시험 + 담당자 명칭(총괄팀) 분리 확인
+    c76_hi_blk = all(not mp_d_single_approval_verdict({'risk_type': rt, 'explicit_approval': False})['allowed']
+                     for rt in MP_D_HIGH_RISK_TYPES)
+    c76_hi_ok = all(mp_d_single_approval_verdict({'risk_type': rt, 'explicit_approval': True})['allowed']
+                    for rt in MP_D_HIGH_RISK_TYPES)
+    c76_safe = mp_d_single_approval_verdict({'risk_type': 'safe_read', 'owner': '총괄팀'})
+    cases.append(('item_76', c76_hi_blk and c76_hi_ok and c76_safe['allowed'] and not c76_safe['requires_approval']))
+    # 77: 완료 출구 증거 일치 (빈 ticket_id·불일치 차단)
+    cases.append(('item_77', mp_d_done_exit_match({'verdict': 'PASS', 'ticket_id': 't1', 'target_sha': 'abc'},
+                                                 {'verdict': 'PASS', 'ticket_id': 't1', 'target_sha': 'abc'})['matched']
+                  and not mp_d_done_exit_match({'verdict': 'PASS', 'ticket_id': 't1', 'target_sha': 'abc'},
+                                               {'verdict': 'FAIL', 'ticket_id': 't1', 'target_sha': 'abc'})['matched']
+                  and not mp_d_done_exit_match({'verdict': 'PASS', 'ticket_id': '', 'target_sha': 'abc'},
+                                               {'verdict': 'PASS', 'ticket_id': '', 'target_sha': 'abc'})['matched']))
+    # 81: 지표 개선방향 구분 (비용↓·처리량↑·동일값·None/NaN 안전)
+    cases.append(('item_81', mp_d_metric_direction_ok('cost', 10, 7, 'down')['improved']
+                  and mp_d_metric_direction_ok('throughput', 10, 15, 'up')['improved']
+                  and not mp_d_metric_direction_ok('cost', 10, 12, 'down')['improved']
+                  and not mp_d_metric_direction_ok('cost', 10, 10, 'down')['improved']
+                  and mp_d_metric_direction_ok('cost', None, 5, 'down').get('verdict') == 'NA'))
+    # 84: 같은 절감액 중복귀속 방지 (동일 receipt_id + 동일 ticket:sha + 식별자 누락 차단)
+    c84 = mp_d_dedup_savings([
+        {'receipt_id': 'r1', 'ticket_id': 't1', 'sha256': 's1', 'saving': 5.0},
+        {'receipt_id': 'r1', 'ticket_id': 't1', 'sha256': 's1', 'saving': 5.0},
+        {'receipt_id': 'r1_wrap', 'ticket_id': 't1', 'sha256': 's1', 'saving': 5.0},
+        {'receipt_id': 'r2', 'ticket_id': 't2', 'sha256': 's2', 'saving': 2.0},
+        {'saving': 99.0},
+    ])
+    cases.append(('item_84', c84['total_saving'] == 7.0 and c84['duplicates_blocked'] == 2 and c84['missing_id_blocked'] == 1))
+    # 94: 긍정·반례·회귀 통합 (전부 통과 + 3종 실패 재현)
+    c94_ok = mp_d_unified_case_check([{'id': 'p1', 'passed': True}], [{'id': 'c1', 'passed': False}], [{'id': 'r1', 'recurred': False}])
+    c94_cnt = mp_d_unified_case_check([{'id': 'p1', 'passed': True}], [{'id': 'c1', 'passed': True}], [])
+    c94_reg = mp_d_unified_case_check([{'id': 'p1', 'passed': True}], [], [{'id': 'r1', 'recurred': True}])
+    cases.append(('item_94', c94_ok['ok'] and (not c94_cnt['ok']) and 'c1' in c94_cnt['counter_unexpected_pass']
+                  and (not c94_reg['ok']) and 'r1' in c94_reg['regressions']))
+    # 107: F5 비대상 동작 보존 (값 변경 + 신규 None 키 추가 검출)
+    cases.append(('item_107', mp_d_non_target_preserved({'a': 1, 'b': 2}, {'a': 9, 'b': 2}, ['a'])['preserved']
+                  and not mp_d_non_target_preserved({'a': 1, 'b': 2}, {'a': 9, 'b': 3}, ['a'])['preserved']
+                  and not mp_d_non_target_preserved({'a': 1}, {'a': 1, 'extra': None}, ['a'])['preserved']))
+    # 6단계 증거 + 자가검증 차단 + 강등 하향 제한
+    s6 = mp_d_6stage_evidence({'artifact_exists': True, 'artifact_sha256': 'x', 'isolated_test_ok': True,
+                               'call_path_wired': True, 'live_run_receipt': True, 'independent_verify_ok': True,
+                               'author': 'worker_a', 'verifier': 'auditor_b', 'net_value_positive': True})
+    s6_self = mp_d_6stage_evidence({'artifact_exists': True, 'artifact_sha256': 'x', 'isolated_test_ok': True,
+                                    'call_path_wired': True, 'live_run_receipt': True, 'independent_verify_ok': True,
+                                    'author': 'same_id', 'verifier': 'same_id', 'net_value_positive': True})
+    s6_dem = mp_d_6stage_evidence({'artifact_exists': True, 'artifact_sha256': 'x', 'isolated_test_ok': True,
+                                   'recheck_failed': True, 'last_valid_stage': 5})
+    cases.append(('stage_6', s6['proven_stage_num'] == 6 and s6['proven_stage'] == '성과'
+                  and s6_self['self_verify_blocked'] and s6_self['proven_stage_num'] == 4
+                  and s6_dem['demoted'] and s6_dem['proven_stage_num'] == 1))
+    # 8종 성과 판정 + 표본 부족 NA + NA 투명 요약
+    m8 = mp_d_8_metrics({'assigned_confirmed': 88, 'waiting_total': 88, 'explained_ids': 4533, 'queue_total': 4533,
+                         'judged_parts': 2136, 'target_parts': 2136, 'matched_receipts': 10, 'eligible_tasks': 10,
+                         'verified_success': 9, 'verified_recoveries': 3, 'recoverable_items': 3,
+                         'net_value_w1': 1.2, 'net_value_w2': 0.8, 'samples_w1': 30, 'samples_w2': 30,
+                         'min_samples': 30, 'new_regressions': 0, 'compared_tasks': 10})
+    m8_low = mp_d_8_metrics({'net_value_w1': 1.2, 'net_value_w2': 0.8, 'samples_w1': 10, 'samples_w2': 30, 'min_samples': 30})
+    m8_empty = mp_d_8_metrics({})
+    s8_full = mp_d_8_metrics_summary(m8)
+    s8_empty = mp_d_8_metrics_summary(m8_empty)
+    cases.append(('metrics_8', m8['배정_필드_확정률'] == 1.0 and m8['실현_순가치_2창_양수'] is True
+                  and m8['품질_퇴행률'] == 0.0 and m8_low['실현_순가치_2창_양수'] == 'NA'
+                  and s8_full['complete'] and s8_empty['na_count'] == 8 and not s8_empty['complete']))
+    ok = all(v for _, v in cases)
+    return ok, cases
+
+
 def main():
+    if '--mp-d-selftest' in sys.argv:
+        ok, cases = _mp_d_selftest()
+        print('MP_D_SELFTEST', 'OK' if ok else 'FAIL', json.dumps(cases, ensure_ascii=False))
+        return 0 if ok else 1
+    if '--mp-d-json' in sys.argv:
+        ok, cases = _mp_d_selftest()
+        print(json.dumps({'enabled': _mp_d_enabled(), 'items': list(MP_D_ITEMS), 'stages': list(MP_D_STAGES),
+                          'selftest_ok': ok, 'cases': cases}, ensure_ascii=False, indent=2))
+        return 0 if ok else 1
     # 270101-ADV5: 반사실 실험 진입점 (본 게이트와 분리, opt-in 플래그에서만)
     if '--counterfactual-selftest' in sys.argv:
         return _counterfactual_selftest()
@@ -1801,10 +2390,23 @@ def main():
         print('GATE_SCOPE_MISSING ticket=%s (티켓 파일 범위 없음 - 전역 위반은 라우팅만, 차단 안 함)'
               % os.environ.get('QUALITY_TICKET_ID', ''))
         _scope_files = ['__no_ticket_files__']
+    _mp_d_any = _mp_d_any_enabled()
+    _mp_d_alias_info = None
+    if _mp_d_enabled(36) and _scope_files and _scope_files != ['__no_ticket_files__']:
+        _existing_scope = [x for x in _scope_files if os.path.exists(os.path.expanduser(x))]
+        if _existing_scope:
+            _mp_d_alias_info = mp_d_resolve_path_alias(_existing_scope)
+            _norm_scope, _seen_scope = [], set()
+            for _sf in _scope_files:
+                _mapped = _mp_d_alias_info['alias_to_real'].get(_sf, _sf)
+                if _mapped not in _seen_scope:
+                    _seen_scope.add(_mapped)
+                    _norm_scope.append(_mapped)
+            _scope_files = _norm_scope
     if _scope_files:
         os.environ['QUALITY_TICKET_FILES'] = ','.join(_scope_files)
     # 133탄 P0-2: 입력 지문이 같으면 지난 판정 재사용 (변경 파일 없을 때 1초 이내)
-    _gfc = _gate_cache_mod() if '--no-cache' not in sys.argv else None
+    _gfc = _gate_cache_mod() if ('--no-cache' not in sys.argv and not _mp_d_any) else None
     _fast_fp = None
     _lm = None
     try:
@@ -1839,7 +2441,7 @@ def main():
         except Exception:
             _fast_fp = None
     # 261227-361 GATES_HASH_CACHE_V1: 같은 파일 해시 세트의 직전 통과 캐시(TTL 300s) → 변경 없는 레이어 건너뛰기.
-    _hc = _hash_cache_open() if not _HC_OFF else None
+    _hc = _hash_cache_open() if (not _HC_OFF and not _mp_d_any) else None
     _hc_scope = _hc_scope_names(_scope_files)
     _hc_verdict_key = 'verdict|' + (_hc_scope or 'global')
     _hc_verdict_hash = ''
@@ -1932,6 +2534,61 @@ def main():
             if _hc is not None:
                 _hc['ttl_sec'] = _HC_TTL
                 _hash_cache_save(_hc)
+
+    # 270102-113 MP-D #29: 필수 전제(L1_syntax) 실패 시 후속 레이어 생략(기본 OFF · 최종 거부 FAIL 일치)
+    if _mp_d_enabled(29) and layers.get('L1_syntax', {}).get('status') == 'fail':
+        _sc29 = mp_d_prereq_short_circuit(
+            layers, required=('L1_syntax',), all_layers=('L1_syntax',) + MP_D_SUBSEQUENT_LAYERS)
+        for _sk_layer in _sc29.get('skipped', ()):
+            set_layer(_sk_layer, 'not_run', 'skipped_prereq_fail:L1_syntax (MP-D #29)')
+        _stage2_warn = _stage2_warn_report(_stage2_items)
+        _debt_cap = _debt_cap_design_pending()
+        fails = ['L1_syntax']
+        verdict_now = 'FAIL'
+        result = {
+            'ts': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+            'layers': layers,
+            'debt_cap_warn': _debt_cap,
+            'suite_integrity': {'ok': False, 'detail': 'skipped_prereq_fail'},
+            'gate_suite': {},
+            'scope_files': _scope_files,
+            'stage1_hard_fail': {'scope_files': _scope_files, 'fails': fails, 'verdict': verdict_now},
+            'stage2_global_warn': _stage2_warn,
+            'metrics': {
+                'scripts': 0,
+                'immunity_entries': 0,
+                'immunity_recurred': 0,
+                'immunity_cases': {},
+                'regression_latch': {'status': 'off'},
+                'recurrence_rate': None,
+                'scanner_ms': 0.0,
+                'dup_script_hash': 0,
+            },
+            'verdict': verdict_now,
+            'flaky_quarantine': {'quarantined': [], 'released': [], 'kept': []},
+            'global_out_of_scope_warn': {'count': _stage2_warn.get('count', 0), 'items': _stage2_warn.get('items', []),
+                                         'scope_files': _scope_files, 'flag': DONE_SCOPE_ISOLATE_FLAG,
+                                         'note': '이번 티켓 스코프 밖 위반 — 기록만, 내 done 차단 안 함'},
+            'mp_d_safety_metrics': {
+                'enabled': True,
+                'items': list(MP_D_ITEMS),
+                'prereq_short_circuit': _sc29,
+                'path_alias': _mp_d_alias_info,
+            },
+        }
+        (STATE / 'quality_gate_last.json').write_text(
+            json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+        if _lm is not None:
+            try:
+                _lm.record('run_all_gates', 'main_short_circuit',
+                           (time.perf_counter() - _main_t0) * 1000.0, ok=False)
+            except Exception:
+                pass
+        if '--json' in sys.argv:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            _print_gate_result(result)
+        return 1
 
     # L2 Logic & Behavior: 정책 카나리아 실제 실행 + 앱 QA 완주 신선도 (존재 확인 아님)
     _res_line = ''
@@ -2523,6 +3180,15 @@ def main():
                                      'scope_files': _scope_files, 'flag': DONE_SCOPE_ISOLATE_FLAG,
                                      'note': '이번 티켓 스코프 밖 위반 — 기록만, 내 done 차단 안 함'},
     }
+    if _mp_d_any:
+        _mp_d_m8 = mp_d_8_metrics({})
+        result['mp_d_safety_metrics'] = {
+            'enabled': True,
+            'items': list(MP_D_ITEMS),
+            'prereq_short_circuit': mp_d_prereq_short_circuit(layers) if _mp_d_enabled(29) else {'short_circuited': False},
+            'path_alias': _mp_d_alias_info,
+            'metrics_8_summary': mp_d_8_metrics_summary(_mp_d_m8),
+        }
     (STATE / 'quality_gate_last.json').write_text(
         json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
     # 133탄 P0-2: 결과를 입력 지문과 함께 캐시에 저장(다음 재실행 1초 이내)

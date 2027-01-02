@@ -525,7 +525,7 @@ def detect_watchlist(state: dict, cfg: dict) -> tuple[list[dict], dict]:
                 "title": f"📉 관심종목 RSI 과매도: {name}({sym})",
                 "body": f"가격 {price} · RSI {rsi} · 신호 {', '.join(sigs) or 'RSI과매도'}",
             })
-        if "저항돌파" in sigs and os.environ.get("INVEST_RESIST_BREAK_ALERT", "0") == "1":
+        if "저항돌파" in sigs and os.environ.get("INVEST_RESIST_BREAK_ALERT", "1") == "1":
             events.append({
                 "kind": "watchlist",
                 "key": f"watch:resistance_break:{sym}",

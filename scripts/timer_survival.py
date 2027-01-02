@@ -43,7 +43,8 @@ EVENTS_KEEP_DAYS = 30
 FRESH = [
     # 2026-12-23 키링 공장점검 #92: hq-checks 는 timer-hub-core009(watch, 2분)로 합쳐져 900초 throttle → 실효 주기 16분.
     # 기준 900초 그대로면 매번 '15분 전 낡음' 오탐(12-21 21:26 bottle-15m 이후 49회). 2배 여유 1800초.
-    (os.path.join(HOME, '.hermes', 'hq', 'last_check.json'), 1800, 'hq 5분 점검 결과'),
+    # 2027-01-02 키링1: hq-checks 는 timer_hub_core038 1h 버킷(매시 :02 실행) → 주기 3600초. 1800 기준이면 매시 후반 오탐(07:26·09:27·10:27·14:02). 80분으로 확대.
+    (os.path.join(HOME, '.hermes', 'hq', 'last_check.json'), 4800, 'hq 5분 점검 결과'),
     (os.path.join(HOME, '.hermes', 'hq', 'screen_health.json'), 900, '화면 건강 결과'),
     (os.path.join(HOME, '.hermes', 'hq', 'watch_state.json'), 900, '서버 점검 상태'),
 ]

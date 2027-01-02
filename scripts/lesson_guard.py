@@ -133,6 +133,12 @@ def extract_end(body, ticket_id, proposal_ids):
     fail_val = field_value(clean_body, ["실패 모양"])
     if _is_boilerplate(fail_val):
         fail_val = ""
+    if not fail_val:
+        # 완료 기록의 실제 칸 이름은 '교훈/실패 모양'이고 댓글 접두가 붙기도 한다 (2027-01-02 muse_2)
+        cands = [clip(m) for m in re.findall(r"교훈/실패 모양\s*[:：]\s*(.+)$", clean_body, re.M)]
+        cands = [v for v in cands if len(v) >= 12 and not _is_boilerplate(v) and not v.rstrip().endswith(":")]
+        if cands:
+            fail_val = max(cands, key=len)
     res_val = field_value(clean_body, ["결과"])
     if _is_boilerplate(res_val):
         res_val = ""

@@ -106,6 +106,110 @@ def active_leases(state_dir=None):
     return None
 
 
+
+# ═════════ 261231-789: 점유 계산 단일화 (임대 ∩ 진행중 ∩ 살아PID + 하트비트 3분 만료) ═════════
+OCC_HEARTBEAT_SEC = 180.0
+
+
+def occ_single_enabled():
+    """롤백: LANE_OCC_SINGLE_V1=0 → 예전처럼 load_state 의 active_leases 값을 그대로 쓴다."""
+    return os.environ.get("LANE_OCC_SINGLE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def occ_heartbeat_ttl():
+    try:
+        return float(os.environ.get("LANE_OCC_HEARTBEAT_SEC", OCC_HEARTBEAT_SEC))
+    except Exception:
+        return OCC_HEARTBEAT_SEC
+
+
+def _occ_root(root=None):
+    return Path(root) if root else Path(os.environ.get("LANE_OCC_ROOT") or (HOME / ".hermes" / "local_queue" / "백로그_큐"))
+
+
+def _occ_pid_alive(pid):
+    try:
+        p = int(pid)
+    except Exception:
+        return False
+    if p <= 0:
+        return False
+    try:
+        os.kill(p, 0)
+        return True
+    except PermissionError:
+        return True
+    except Exception:
+        return False
+
+
+def _occ_file_leases(state_dir=None):
+    """state/file_leases/*.json → {티켓 id: 기록}. 읽기만."""
+    out = {}
+    try:
+        d = (Path(state_dir) if state_dir else _state_dir()) / "file_leases"
+        for f in d.glob("*.json"):
+            try:
+                r = json.loads(f.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if isinstance(r, dict):
+                out[str(r.get("ticket") or f.stem)] = r
+    except Exception:
+        pass
+    return out
+
+
+def _occ_fm(text, key):
+    for line in (text or "").splitlines()[:200]:
+        if line.startswith(key + ":"):
+            return line.split(":", 1)[1].strip().strip('"').strip("'")
+    return ""
+
+
+def active_leases_single(root=None, now=None, state_dir=None):
+    """점유 단일 계산 — 진행중 ∩ 임대(유효) ∩ 살아있는 PID, 하트비트 3분 넘으면 만료.
+
+    반환: {"active": n, "progress": m, "expired": [...], "source": "lane_occ_single"}
+    """
+    now = float(now if now is not None else time.time())
+    ttl = occ_heartbeat_ttl()
+    base = _occ_root(root)
+    leases = _occ_file_leases(state_dir)
+    alive_fn = None
+    try:
+        import sys as _sys
+        _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from zr_modules import queue_ssot_view as _qsv
+        files = _qsv.list_files("진행중", base)
+        alive_fn = _qsv.lease_is_active
+    except Exception:
+        files = sorted((base / "진행중").glob("**/*.md"))
+    active, expired, progress = 0, [], 0
+    for p in files:
+        progress += 1
+        try:
+            head = p.read_text(encoding="utf-8", errors="ignore")
+            mt = p.stat().st_mtime
+        except OSError:
+            continue
+        holder = p.parent.name if p.parent.name != "진행중" else ""
+        ok = bool(alive_fn(head, mtime=mt, now=now, holder=holder)) if alive_fn else True
+        if ok:
+            tid = _occ_fm(head, "id") or p.stem.split("_")[0]
+            rec = leases.get(tid) or leases.get(p.stem)
+            if rec is not None:
+                hb = float(rec.get("ts") or 0)
+                if (not _occ_pid_alive(rec.get("pid"))) or (hb and now - hb > ttl):
+                    ok = False
+        if ok:
+            active += 1
+        else:
+            expired.append(p.name)
+    return {"active": active, "progress": progress, "expired": expired[:20],
+            "source": "lane_occ_single"}
+
+
 def cap(total=None, load1=None, active=None):
     """지금 켜도 되는 레인 수. total 안에서 제한하고, 진행중(active) 밑으로는 내려가지 않는다."""
     l = _load1(load1)
@@ -120,6 +224,16 @@ def cap(total=None, load1=None, active=None):
         raw = 0
     out = {"load1": round(l, 2), "band": b, "cap": raw, "cap_raw": raw, "total": n,
            "active": None, "floor": 0, "floor_applied": 0}
+    if active is None and occ_single_enabled():
+        try:
+            _s = active_leases_single()
+            out["active_leases"] = _s["active"]
+            out["progress_files"] = _s["progress"]
+            out["expired_leases"] = len(_s["expired"])
+            out["active_leases_source"] = _s["source"]
+            active = _s["active"]
+        except Exception:
+            out["active_leases_source"] = "error_fallback"
     if floor_correction_enabled():
         a = active
         if a is None:
@@ -1455,7 +1569,29 @@ def selftest():
                 os.environ.pop(_k, None)
             else:
                 os.environ[_k] = _v
-    print("LANE_CAP_SELFTEST PASS: floor(off/half/full·cap=total) · heavy_kind_cap(1~2) · slot · rootcause(no kill) · two_lane(작업종류 판별·load_gate PSI/CPU 동적 상한·standard·진행슬롯·롤백)")
+    # 261231-789 점유 단일화: 죽은 PID·3분 무신호 임대는 만료 → free 가 늘어난다
+    with tempfile.TemporaryDirectory() as _rq:
+        _qq = Path(_rq) / "queue"
+        (_qq / "진행중").mkdir(parents=True)
+        _sd2 = Path(_rq) / "state"
+        (_sd2 / "file_leases").mkdir(parents=True)
+        _now2 = time.time()
+        (_qq / "진행중" / "dead.md").write_text('---\nid: "D1"\nclaimed_by: "w1"\nleased_by: "w1"\nlease_token: "w1:1:abc"\nlease_until: "2099-01-01T00:00:00+09:00"\n---\n본문\n', encoding="utf-8")
+        (_qq / "진행중" / "alive.md").write_text('---\nid: "A1"\nclaimed_by: "w2"\nleased_by: "w2"\nlease_token: "w2:1:def"\nlease_until: "2099-01-01T00:00:00+09:00"\n---\n본문\n', encoding="utf-8")
+        (_sd2 / "file_leases" / "D1.json").write_text(json.dumps({"ticket": "D1", "pid": 999999, "ts": _now2 - 600}), encoding="utf-8")
+        (_sd2 / "file_leases" / "A1.json").write_text(json.dumps({"ticket": "A1", "pid": os.getpid(), "ts": _now2 - 5}), encoding="utf-8")
+        _s1 = active_leases_single(root=_qq, now=_now2, state_dir=_sd2)
+        assert _s1["active"] == 1 and _s1["progress"] == 2, _s1
+        assert "dead.md" in _s1["expired"], _s1
+        _s2 = active_leases_single(root=_qq, now=_now2 + 181, state_dir=_sd2)
+        assert _s2["active"] == 0, _s2
+        os.environ["LANE_OCC_SINGLE_V1"] = "0"
+        _c0 = cap(total=6, load1=0.1)
+        assert "active_leases_source" not in _c0, _c0
+        os.environ.pop("LANE_OCC_SINGLE_V1", None)
+        _c1 = cap(total=6, load1=0.1)
+        assert _c1.get("active_leases_source") == "lane_occ_single" and "active_leases" in _c1, _c1
+    print("LANE_CAP_SELFTEST PASS: floor(off/half/full·cap=total) · heavy_kind_cap(1~2) · slot · rootcause(no kill) · two_lane(작업종류 판별·load_gate PSI/CPU 동적 상한·standard·진행슬롯·롤백) · occ_single(임대∩진행중∩살아PID·하트비트3분만료)")
     return 0
 
 

@@ -1549,6 +1549,15 @@ def main() -> int:
                          ensure_ascii=False))
         return 0
 
+    # OPS20_PRESERVE_KEYS: 같은 정본 JSON을 쓰는 refresh_home_ops_0tok.py의
+    # ops/ops20 블록과 skill_factory 블록을 덮어쓰기로 지우지 않는다(270102-OPS-SSOT-20M-01).
+    try:
+        _prev_ops = json.loads(OUT_OPS.read_text(encoding="utf-8"))
+        for _k in ("ops", "ops20", "skill_factory"):
+            if _k in _prev_ops and _k not in ops:
+                ops[_k] = _prev_ops[_k]
+    except Exception:
+        pass
     _atomic_write(OUT_SHIFT, shift)
     _atomic_write(OUT_OPS, ops)
     try:

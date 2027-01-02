@@ -117,12 +117,6 @@ def main():
     if os.getenv("STUDY_S05_ENABLED", "1").strip() == "0":
         print("[S05] disabled"); return
     items = collect()
-    print(f"[S05] selected total={len(items)}", flush=True)
-    if a.dry_run:
-        for it in items[:3]:
-            print(" -", it["id"], len(it["text"])); return
-    if a.limit:
-        items = items[: a.limit]
     outpath = os.path.join(OUTDIR, OUT_NAME)
     statepath = os.path.join(STATE_DIR, "stage2_draft_progress_S05.json")
     results = {}
@@ -131,6 +125,14 @@ def main():
             results = json.load(open(statepath, encoding="utf-8"))
         except Exception:
             results = {}
+    if a.limit:
+        items = items[: a.limit]
+    todo = [it for it in items if it["uid"] not in results]
+    print(f"[S05] total={len(items)} done={len(results)} todo={len(todo)}", flush=True)
+    if a.dry_run:
+        for it in todo[:3]:
+            print(" -", it["id"], len(it["text"]))
+        return
     lock = threading.Lock()
     start = time.time()
     max_calls = 900
@@ -160,9 +162,6 @@ def main():
                 break
             time.sleep(2 + attempt * 2)
         return it["uid"], None
-
-    todo = [it for it in items if it["uid"] not in results]
-    print(f"[S05] total={len(items)} done={len(results)} todo={len(todo)}", flush=True)
 
     def flush():
         with lock:

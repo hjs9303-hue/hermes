@@ -67,8 +67,7 @@ REGISTRY_PATH = STATE_DIR / "n100_asset_registry.json"
 INTAKE_SEEN_PATH = STATE_DIR / "patch_intake_seen.json"
 DRIVE_LOG = HERMES / "logs" / "drive_box_0token_sync.log"
 INBOX_DIRS = [
-    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/제미나이_함",
-    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/코덱스_함",
+    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함",  # 270102 unified dual-read (rollback: remove line)
 ]
 # CODEPACK_NEEDED_NOW / IMMUNE: 브리프 경로(metrics)와 실제 경로(state) 둘 다 확인
 CODEPACK_SOURCES = [
@@ -646,6 +645,56 @@ def _log_alert_state(now_ts, cache, dry_run):
     return alerts, new_lines, state
 
 
+# === COMMON_INBOX_AUDIT_V1 (270103) 공동수거함 단일 입구 관찰 전용 감사 ===
+# 롤백: COMMON_INBOX_AUDIT_V1=0 · ENV=0. 차단·이동·삭제 0, 보드에 숫자만 남긴다.
+COMMON_INBOX_DIR = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함"
+_COMMON_HEADER_LABELS = ["주제 ID", "작성 시각", "관찰한 사실과 근거", "가설 또는 개선 의견",
+                         "기존 연구와의 관계", "예상 실이득과 부작용", "검증 여부", "다음에 필요한 행동"]
+
+def _common_inbox_audit():
+    import re as _re
+    if os.environ.get("ENV", "1") == "0" or os.environ.get("COMMON_INBOX_AUDIT_V1", "1") == "0":
+        return {"enabled": False, "observe_only": True}
+    box = Path(os.environ.get("COMMON_INBOX_DIR", COMMON_INBOX_DIR))
+    since = float(os.environ.get("COMMON_INBOX_SINCE_EPOCH", "1798815600"))
+    name_re = _re.compile(r"^(클로드|제미나이|코덱스|듀엣|Dots|통합|키링|뮤즈)_(OPINION|CRITIQUE|PROPOSAL|RESEARCH|ASK|ORDER|REPLY|REPORT)_.+_[0-9]{6}\.md$")
+    total = name_ok = header_ok = 0
+    bad_name, bad_header = [], []
+    try:
+        names = sorted(os.listdir(box))
+    except OSError as e:
+        return {"enabled": True, "observe_only": True, "present": False, "error": type(e).__name__}
+    for name in names:
+        if not name.endswith(".md"):
+            continue
+        fp = box / name
+        try:
+            if fp.stat().st_mtime < since:
+                continue
+        except OSError:
+            continue
+        total += 1
+        if name_re.match(name):
+            name_ok += 1
+        elif len(bad_name) < 10:
+            bad_name.append(name)
+        try:
+            head = fp.read_text(encoding="utf-8", errors="replace")[:4000]
+        except OSError:
+            head = ""
+        missing = [lb for lb in _COMMON_HEADER_LABELS if lb not in head]
+        if not missing:
+            header_ok += 1
+        elif len(bad_header) < 10:
+            bad_header.append({"file": name, "missing": missing})
+    return {"enabled": True, "observe_only": True, "present": True, "dir": str(box),
+            "since_epoch": since, "md_total": total, "name_ok": name_ok,
+            "name_bad": total - name_ok, "header_ok": header_ok,
+            "header_bad": total - header_ok, "bad_name_sample": bad_name,
+            "bad_header_sample": bad_header,
+            "rollback": "COMMON_INBOX_AUDIT_V1=0"}
+
+
 def main(argv=None):
     t0 = time.monotonic()
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -775,6 +824,7 @@ def main(argv=None):
         "items": items,
         "duplicate_ticket_candidates": dup_candidates,
         "log_alerts": log_alerts,
+        "common_inbox_audit": _common_inbox_audit(),
     }
 
     ts = _now_iso()

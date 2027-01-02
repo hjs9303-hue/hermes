@@ -1004,14 +1004,14 @@ def ticket_token_attribution(ticket, usage_path=None, expected_calls=None, compl
                     or row.get("caller") in ("UNKNOWN","EMPTY_AGENT")
                     or row.get("ticket_id") != tk
                     or row.get("attribution_state") not in ("JOB","TICKET")
-                    or (row.get("attribution_state") == "TICKET" and row.get("ticket") != tk)
+                    or (row.get("attribution_state") == "TICKET" and str(row.get("ticket") or row.get("ticket_id") or "").strip() != tk)
                     or (row.get("attribution_state") == "JOB" and not tk.startswith("job."))):
                 out["invalid_calls"] += 1
                 out["attributed_rows"] += 1
                 continue
             if row.get("attribution_state") == "JOB":
                 row = dict(row, ticket=tk)
-        if str(row.get('ticket') or '').strip() != tk:
+        if str(row.get('ticket') or row.get('ticket_id') or '').strip() != tk:
             continue
         out['attributed_rows'] += 1
         if _db_on:

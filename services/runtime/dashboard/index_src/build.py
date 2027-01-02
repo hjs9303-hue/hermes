@@ -86,9 +86,17 @@ _orig_index_assemble = app_builder._index_assemble
 # 홈 첫 화면 상단: 큰 숫자 3개(오늘 완료·진행중·대기) · 긴급 1건 · 최근 성공 시각.
 # ui_kit_5 공용 부품(ui_kit_5.css|js · design_combo.css · combo_home.js)을 끼운다.
 # 롤백: DESIGN_COMBO_V1=0 → 주입 생략(예전 그대로). 런타임 ?combo=0 → 상단 조립만 숨김.
+# 270102: 조합 CSS 버전을 실제 파일 내용 해시로 붙인다(고정 f145d149 는 파일이 바뀌어도 캐시가 남았다).
+def _combo_asset_v(name: str) -> str:
+    try:
+        f = pathlib.Path(__file__).resolve().parent.parent / "static/shared/ui_kit_5" / name
+        return hashlib.md5(f.read_bytes()).hexdigest()[:8]
+    except Exception:
+        return "f145d149"
+
 _COMBO_HEAD = (
     '<link rel="stylesheet" href="/static/shared/ui_kit_5/ui_kit_5.css?v=ff86aa62">\n'
-    '<link rel="stylesheet" href="/static/shared/ui_kit_5/design_combo.css?v=f145d149">\n'
+    '<link rel="stylesheet" href="/static/shared/ui_kit_5/design_combo.css?v=' + _combo_asset_v("design_combo.css") + '">\n'
     '<script src="/static/shared/ui_kit_5/ui_kit_5.js?v=36899610" defer></script>\n'
     '<script src="/static/shared/ui_kit_5/combo_home.js?v=deb9d1e1" defer></script>\n'
 )

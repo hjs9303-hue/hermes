@@ -62,6 +62,11 @@ DESTRUCTIVE_KEYWORDS = (
     "checkout",
     "결제",
     "송금",
+    "비밀값",
+    "외부 전송",
+    "메일 발송",
+    "핵심 설정",
+    "외부 쓰기",
     "/mnt/nas_10tb/인우",
     "인우/",
 )
@@ -111,9 +116,36 @@ def sha256_text(text: str) -> str:
 
 
 def check_safety_denylist(text: str) -> Tuple[bool, List[str]]:
-    """Returns (is_safe, matched_keywords)."""
-    lowered = text.lower()
-    hits = [kw for kw in DESTRUCTIVE_KEYWORDS if kw.lower() in lowered]
+    """Returns (is_safe, matched_keywords).
+
+    270102 AUTONOMY10_APPROVAL_V1: 기본값=자율 실행. 조사·분석·설계·테스트·문서 맥락의
+    단어 언급(삭제 금지 조사·토큰 절감·결제 코드 분석)은 보류하지 않고, 실제 고위험
+    행동(삭제 실행·결제 진행·비밀 전송·핵심 설정 변경·외부 발송)만 사람 승인으로 보낸다.
+    금지 경로·잠금 해제·권한 변경 키워드는 맥락과 무관하게 항상 차단한다.
+    롤백: AUTONOMY10_APPROVAL_V1=0 -> 옛 단어 부분일치 그대로.
+    """
+    lowered = (text or "").lower()
+    raw = [kw for kw in DESTRUCTIVE_KEYWORDS if kw.lower() in lowered]
+    if not raw:
+        return (True, [])
+    if os.environ.get("AUTONOMY10_APPROVAL_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+        return (False, raw)
+    always = [kw for kw in raw if "/" in kw or kw in
+              ("unlock", "chmod 644", "chmod 777", "core_lock", "잠금해제")]
+    try:
+        _td = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools")
+        if _td not in sys.path:
+            sys.path.insert(0, _td)
+        import human_approval_gate as _hag
+    except Exception:
+        return (False, raw)  # 판정기 없으면 옛 방식(안전 정지)
+    hits = list(always)
+    for kw in raw:
+        if kw in always:
+            continue
+        occ = [m.start() for m in re.finditer(re.escape(kw.lower()), lowered)]
+        if any(not _hag.occurrence_is_safe_mention(lowered, s, s + len(kw)) for s in occ):
+            hits.append(kw)
     return (len(hits) == 0, hits)
 
 

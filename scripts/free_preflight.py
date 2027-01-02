@@ -617,10 +617,63 @@ def _pc_nas_cache_put(nc, ok, path=""):
         pass
 
 
+def _c2_skip_missing_target_on():
+    """270102 제안1079(C2 기준선 경로 정규화 오류):
+    맨이름 상대경로 하위폴더 유일 실물 해석 + 실물 없는 CWD 유령 경로·MISSING 기록 제외(기본 ON).
+    롤백(1초): C2_PREFLIGHT_SKIP_MISSING_TARGET_V1=0 → 종전 동작.
+    """
+    return os.getenv("C2_PREFLIGHT_SKIP_MISSING_TARGET_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+_PC_SUBDIR_SKIP_DIRS = (".git", "__pycache__", "node_modules", "backups", ".bak", "_archive", "legacy_unused")
+
+
+def _pc_resolve_subdir_unique(rel):
+    """맨이름 파일('causal_report.py' 등)을 dashboard·scripts 하위(깊이<=2)에서 유일 실물 1건일 때만 찾는다."""
+    if not rel or "/" in rel or "\\" in rel:
+        return ""
+    if not _c2_skip_missing_target_on():
+        return ""
+    if (os.path.abspath(SCRIPTS) == "/home/fred9303/.hermes/scripts"
+            and os.path.abspath(DASHBOARD) == "/home/fred9303/.hermes/services/runtime/dashboard"):
+        try:
+            if SCRIPTS not in sys.path:
+                sys.path.insert(0, SCRIPTS)
+            from zr_modules import queue_index as _qi
+            _got = _qi.resolve_target_name(rel)
+            if _got is not None:
+                if (_got and not _nas_path_blocked(_got)
+                        and not any(seg in _PC_SUBDIR_SKIP_DIRS for seg in _got.split(os.sep))
+                        and os.path.isfile(_got)):
+                    return os.path.abspath(_got)
+                return ""
+        except Exception:
+            pass
+    hits = []
+    for _root_dir in (DASHBOARD, SCRIPTS):
+        if not _root_dir or _nas_path_blocked(_root_dir) or not os.path.isdir(_root_dir):
+            continue
+        _base_depth = _root_dir.rstrip(os.sep).count(os.sep)
+        for _dp, _dn, _fn in os.walk(_root_dir):
+            _dn[:] = [x for x in _dn if x not in _PC_SUBDIR_SKIP_DIRS]
+            if _dp.rstrip(os.sep).count(os.sep) - _base_depth > 2:
+                _dn[:] = []
+                continue
+            if rel in _fn:
+                _cand = os.path.join(_dp, rel)
+                if not _nas_path_blocked(_cand):
+                    hits.append(os.path.realpath(_cand))
+    hits = list(dict.fromkeys(hits))
+    if len(hits) == 1 and os.path.isfile(hits[0]):
+        return os.path.abspath(hits[0])
+    return ""
+
+
 def _pc_resolve(raw):
     """입력 경로 → 실제 경로(존재하면). ~ 확장, 상대경로는 대시보드·scripts/·~/.hermes/ 순 실물 탐색(정본).
     261228 C2-RELPATH: services/runtime/dashboard/(·static/shared)·scripts/(·zr_modules)·~/.hermes/(·state) 순.
-    261228 GHOST-OBS-C2-NASPATH: 로컬에 없는 '공유/...' 만 NAS 공유문서에서 실물 탐색(인우 폴더 절대 차단)."""
+    261228 GHOST-OBS-C2-NASPATH: 로컬에 없는 '공유/...' 만 NAS 공유문서에서 실물 탐색(인우 폴더 절대 차단).
+    270102 제안1079: 6개 기본 위치에 없는 맨이름은 dashboard·scripts 하위(깊이<=2) 유일 실물 1건을 추가 탐색."""
     disp = str(raw).strip().strip('"').strip("'")
     if not disp:
         return disp, disp
@@ -647,6 +700,10 @@ def _pc_resolve(raw):
                 return os.path.abspath(c), disp
         except Exception:
             continue
+    if "/" not in rel and "\\" not in rel:
+        _sub = _pc_resolve_subdir_unique(rel)
+        if _sub:
+            return _sub, disp
     nc = _nas_share_candidate(rel)
     if nc:
         ent = _pc_nas_cache_get(nc)
@@ -1073,12 +1130,43 @@ def _pf_cache_get(key):
     return (body if isinstance(body, str) and body else None), age
 
 
+
+def _pf_cache_file_lock_acquire(path):
+    """270102-176: 캐시 파일 전체 잠금. 키별 잠금만으로는 다른 키 동시 저장이
+    같은 파일을 통째로 덮어 서로의 키를 지운다. 롤백 PF_CACHE_FILE_LOCK_V1=0."""
+    if os.getenv("PF_CACHE_FILE_LOCK_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+        return None
+    try:
+        import fcntl
+        fh = open(path + ".lock", "a+", encoding="utf-8")
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        return fh
+    except Exception:
+        return None
+
+
+def _pf_cache_file_lock_release(fh):
+    if fh is None:
+        return
+    try:
+        import fcntl
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except Exception:
+        pass
+    try:
+        fh.close()
+    except Exception:
+        pass
+
+
 def _pf_cache_put(key, body):
     if not key or not isinstance(body, str) or not body:
         return
     path = _pf_cache_path()
+    _lk = None
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        _lk = _pf_cache_file_lock_acquire(path)
         try:
             with open(path, encoding="utf-8") as fh:
                 d = json.load(fh)
@@ -1104,6 +1192,8 @@ def _pf_cache_put(key, body):
         os.replace(tmp, path)
     except Exception:
         _ = None  # noqa: BLE001,S110 — 261229-612 best-effort(실패해도 본 흐름과 무관함을 명시)
+    finally:
+        _pf_cache_file_lock_release(_lk)
 
 
 def _pf_cache_lock_acquire(key, wait_s=25.0):
@@ -1244,15 +1334,51 @@ def _node_cache_load():
 
 
 def _node_cache_save(d):
+    # 270102-176: d는 호출자가 먼저 읽은 사본이라 그대로 덮으면 그 사이 다른
+    # 프로세스가 넣은 items/node_reuse 키가 사라진다. 파일 잠금 안에서 현재
+    # 파일을 다시 읽어 합친 뒤 원자 교체한다(통계 카운터는 큰 값 유지).
     path = _pf_cache_path()
+    _lk = None
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        _lk = _pf_cache_file_lock_acquire(path)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                cur = json.load(fh)
+        except Exception:
+            cur = {}
+        if not isinstance(cur, dict):
+            cur = {}
+        out = dict(cur)
+        if isinstance(d, dict):
+            if not isinstance(out.get("items"), dict) and isinstance(d.get("items"), dict):
+                out["items"] = d["items"]
+            nr = dict(cur.get("node_reuse") or {}) if isinstance(cur.get("node_reuse"), dict) else {}
+            if isinstance(d.get("node_reuse"), dict):
+                nr.update(d["node_reuse"])
+            if len(nr) > _PF_CACHE_MAX_ITEMS:
+                nr = dict(sorted(nr.items(), key=lambda kv: float((kv[1] or {}).get("ts") or 0), reverse=True)[:_PF_CACHE_MAX_ITEMS])
+            if nr:
+                out["node_reuse"] = nr
+            st = dict(cur.get("node_reuse_stats") or {}) if isinstance(cur.get("node_reuse_stats"), dict) else {}
+            if isinstance(d.get("node_reuse_stats"), dict):
+                for k, v in d["node_reuse_stats"].items():
+                    if isinstance(v, (int, float)) and isinstance(st.get(k), (int, float)):
+                        st[k] = max(st[k], v)
+                    else:
+                        st[k] = v
+            if st:
+                out["node_reuse_stats"] = st
+        out.setdefault("version", 1)
+        out.setdefault("items", {})
         tmp = "%s.tmp.%d.%d" % (path, os.getpid(), int(time.time() * 1000000) % 1000000)
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(d, fh, ensure_ascii=False)
+            json.dump(out, fh, ensure_ascii=False)
         os.replace(tmp, path)
     except Exception:
         pass
+    finally:
+        _pf_cache_file_lock_release(_lk)
 
 
 def _clamp_ctx(text, line, limit_chars):
@@ -1474,7 +1600,9 @@ def build_decision_fingerprint(query_text, ticket="", paths=None, kg_db=None, sw
         "norm_paths": norm_paths,
         "apply_condition": json.dumps(apply_cond, ensure_ascii=False, sort_keys=True),
         "disproof_condition": "evidence_fp_changed|code_changed|d10_switches_changed|dep_node_changed|kg_data_changed",
-        "symptom": ("[%s] %s" % (str(ticket or "preflight").strip(), str(query_text or "").strip()[:100])).strip(),
+        # Store only the ticket label when context starts with YAML or carries preflight output.
+        "symptom": ("[%s] %s" % (str(ticket or "preflight").strip(),
+                    "preflight context" if _decision_cache_payload_is_poison(query_text) else str(query_text or "").strip()[:100])).strip(),
         "kg_db": db_path,
     }, "ok"
 
@@ -1561,11 +1689,26 @@ def decision_cache_lookup(query_text, ticket="", paths=None, kg_db=None, switche
         return {"hit": False, "stale_reuse": 0, "invalidated": False, "reason": "db_err:%s" % type(e).__name__, "fp": fp}
 
 
+
+def _decision_cache_payload_is_poison(text):
+    """Central reject list for ticket/preflight output accidentally saved as a lesson."""
+    s = str(text or '')
+    head = s.lstrip()[:200]
+    upper = s.upper()
+    return (head.startswith('---') or __import__('re').search(r'(?m)^---\s*$', s[:600]) is not None or __import__('re').search(r'(?m)^\[[^]\n]+\]\s+---\s*$', s[:600]) is not None or '[컨베이어' in s or 'READY_TO_PLUG' in upper
+            or '=== SLOT PACK' in upper or '[TICKET FILE:' in upper
+            or '[TICKET QB ' in upper)
+
 def decision_cache_store(fp, fix_text, cost_ms=1, kg_db=None):
     """판단 결과를 kg.db hive_lessons에 근거 지문·적용/반증 조건·의존 노드와 함께 저장/갱신."""
     import sqlite3
 
     if not isinstance(fp, dict) or not fix_text:
+        return False
+    # DECISION_CACHE_POISON_GUARD_V1=0 restores the previous behavior for rollback.
+    _poison_guard = os.getenv("DECISION_CACHE_POISON_GUARD_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+    if _poison_guard and (_decision_cache_payload_is_poison(fix_text) or _decision_cache_payload_is_poison(fp.get("symptom", ""))):
+        print("[DECISION_CACHE] skipped contaminated lesson payload", file=sys.stderr)
         return False
     db_path = _decision_kg_db_path(kg_db or fp.get("kg_db"))
     if not os.path.isfile(db_path) or _node_is_blocked(db_path):
@@ -2147,7 +2290,8 @@ def _c2_disambiguate_ambiguous(raw_files, fm):
 
 def _c2_preflight_rel(abs_path):
     """입력 경로 → 고정 root('/') 기준 상대경로(가드 relative() 규칙: POSIX·'..' 없음).
-    상대경로는 정본 해석기(_pc_resolve: 대시보드·scripts/·~/.hermes/ 순 실물 탐색)로 푼다."""
+    상대경로는 정본 해석기(_pc_resolve: 대시보드·scripts/·~/.hermes/·하위폴더 유일 실물 탐색)로 푼다.
+    270102 제안1079: 상대경로가 어떤 정본 경로에도 실물이 없으면 cwd 파생 유령 경로를 만들지 않고 '' 반환."""
     import pathlib as _pl
     _raw = str(abs_path).strip().strip('"').strip("'")
     if not _raw:
@@ -2156,6 +2300,17 @@ def _c2_preflight_rel(abs_path):
     _p = os.path.abspath(os.path.expanduser(str(_res or _raw).strip()))
     if not _p or ".." in _pl.Path(_p).parts or "\\" in _p:
         return ""
+    if _c2_skip_missing_target_on():
+        _is_rel_input = not os.path.isabs(_raw) and not _raw.startswith("~")
+        if _is_rel_input and not _nas_path_blocked(_p):
+            try:
+                _exists = os.path.exists(_p)
+            except OSError:
+                _exists = False
+            if not _exists:
+                _head = _raw.replace("\\", "/").split("/")[0].strip().lower()
+                if not (not _c2_placeholder_filter_on() and _head in _C2_PLACEHOLDER_SEGS):
+                    return ""
     return _pl.Path(_p).as_posix().lstrip("/")
 
 
@@ -2201,8 +2356,29 @@ def c2_record_approved(t_path, t_body=None, root=None):
     _p10 = _c2_preflight_p10()
     if _p10 is None:
         return None
+    _skip_missing = _c2_skip_missing_target_on()
     _meta = _c2_preflight_meta(t_path, t_body)
-    if not _meta.get("ticket") or not _meta.get("targets"):
+    if not _meta.get("ticket"):
+        return None
+    if not _meta.get("targets"):
+        if _skip_missing:
+            try:
+                _txt0 = ""
+                try:
+                    with open(t_path, encoding="utf-8", errors="ignore") as _fh0:
+                        _txt0 = _fh0.read(65536)
+                except Exception:
+                    _txt0 = t_body or ""
+                _fm0 = _c2_preflight_parse_fm(_txt0)
+                _rf0 = _pc_ticket_paths(_txt0)
+                if not _rf0 and _fm0.get("files"):
+                    _rf0 = _pc_ticket_paths("files: " + _fm0["files"])
+                _rf0 = [_f for _f in _rf0 if not _c2_is_placeholder_token(_f)]
+                if _rf0:
+                    sys.stderr.write("[C2_PREFLIGHT] 대상 실물 없음 — 기준선 기록 건너뜀(%s): %s\n" % (
+                        _meta["ticket"], ", ".join(_rf0[:5])))
+            except Exception:
+                pass
         return None
     _files = {}
     _missing = []
@@ -2213,10 +2389,28 @@ def c2_record_approved(t_path, t_body=None, root=None):
         except Exception:
             if _strict_missing:
                 return None
+            if _skip_missing:
+                # 270102 제안1079: 실물 없는 대상에 MISSING 해시를 넣어 PREFLIGHT_HOLD 를 유발하지 않는다.
+                # 롤백(1초): C2_PREFLIGHT_SKIP_MISSING_TARGET_V1=0 → 종전(261231-231 MISSING 표기).
+                _missing.append(_rel)
+                try:
+                    sys.stderr.write("[C2_PREFLIGHT] 대상 실물 없음 — 기준선 제외(%s): %s\n" % (
+                        _meta["ticket"], _rel))
+                except Exception:
+                    pass
+                continue
             # 261231-231(제안1019): 없는 target_file 예외로 기준선 None → approved_missing 영구 정지 방지.
             # 롤백(1초): C2_PREFLIGHT_MISSING_TARGET_STRICT_V1=1 → 종전(None 반환).
             _files[_rel] = "MISSING"
             _missing.append(_rel)
+    if _skip_missing:
+        if not _files:
+            try:
+                sys.stderr.write("[C2_PREFLIGHT] 실물 대상 0건 — 기준선 기록 건너뜀(%s)\n" % _meta["ticket"])
+            except Exception:
+                pass
+            return None
+        _meta = dict(_meta, targets=sorted(_files))
     # 261228 C2-PREFLIGHT-RECLAIM-REFRESH: 반납 뒤 다시 선점된 티켓은 새 승인 사이클이다.
     #   반납 표지(return_count·returned_at·released_at·block_bounce_count·rework_count)가
     #   기준선 기록 시점과 달라졌으면 그 시점 실물 SHA 로 기준선을 새로 찍는다.
@@ -2235,7 +2429,9 @@ def c2_record_approved(t_path, t_body=None, root=None):
         _old = _state.get(_meta["ticket"])
         _refresh = os.getenv("C2_PREFLIGHT_RECLAIM_REFRESH_V1", "1") != "0"
         if isinstance(_old, dict) and (_old.get("files_sha256") or _old.get("missing_targets")):
-            if not (_refresh and _ret_sig and _old.get("return_sig") != _ret_sig):
+            _old_has_missing = _skip_missing and any(
+                _v == "MISSING" for _v in (_old.get("files_sha256") or {}).values())
+            if not _old_has_missing and not (_refresh and _ret_sig and _old.get("return_sig") != _ret_sig):
                 return _old  # 첫 승인 기준선 보존(같은 승인 사이클)
         _approved = dict(_meta, files_sha256=_files, missing_targets=_missing,
                          return_sig=_ret_sig, recorded_at=int(time.time()))
@@ -2264,6 +2460,7 @@ def c2_refresh_approved(t_path, t_body=None, root=None, reason=""):
     _p10 = _c2_preflight_p10()
     if _p10 is None:
         return None
+    _skip_missing = _c2_skip_missing_target_on()
     _meta = _c2_preflight_meta(t_path, t_body)
     if not _meta.get("ticket") or not _meta.get("targets"):
         return None
@@ -2273,8 +2470,20 @@ def c2_refresh_approved(t_path, t_body=None, root=None, reason=""):
         try:
             _files[_rel] = _c2_nas_sha(_p10, _root, _rel)
         except Exception:
+            if _skip_missing:
+                _missing.append(_rel)
+                try:
+                    sys.stderr.write("[C2_PREFLIGHT] 대상 실물 없음 — 재기준선 제외(%s): %s\n" % (
+                        _meta["ticket"], _rel))
+                except Exception:
+                    pass
+                continue
             _files[_rel] = "MISSING"
             _missing.append(_rel)
+    if _skip_missing:
+        if not _files:
+            return None
+        _meta = dict(_meta, targets=sorted(_files))
     _text = ""
     try:
         with open(t_path, encoding="utf-8", errors="ignore") as _fh:
@@ -2319,6 +2528,7 @@ def c2_preflight_check(t_path, t_body=None, root=None):
         return None
     _root = root or _C2_ROOT
     _p10 = _c2_preflight_p10()
+    _skip_missing = _c2_skip_missing_target_on()
     _meta = _c2_preflight_meta(t_path, t_body)
     _tid = _meta.get("ticket") or ""
     # 261228 C2-PREFLIGHT-NOTARGET-SKIP: 대상 파일이 없는 티켓(files: auto·빈칸)은 c2_record_approved 가
@@ -2330,9 +2540,27 @@ def c2_preflight_check(t_path, t_body=None, root=None):
         return {"ok": False, "hold": True, "ticket": _tid, "errors": ["priority10_guards_missing"]}
     _approved = _c2_preflight_load_state().get(_tid)
     if not isinstance(_approved, dict):
+        if _skip_missing and os.getenv("C2_PREFLIGHT_NOTARGET_STRICT_V1", "0") != "1":
+            def _rel_exists(_rel):
+                _full = os.path.join(_root, _rel)
+                if _nas_path_blocked(_full):
+                    return True
+                try:
+                    return os.path.exists(_full)
+                except OSError:
+                    return False
+            if not any(_rel_exists(_r) for _r in _meta["targets"]):
+                return None
         return {"ok": False, "hold": True, "ticket": _tid, "errors": ["approved_missing"]}
     try:
-        _errs = _p10.preflight(_meta, _approved, _root)
+        _check_meta = _meta
+        if _skip_missing:
+            _app_files = _approved.get("files_sha256") or {}
+            _app_miss = set(_approved.get("missing_targets") or []) - set(_app_files)
+            if _app_miss:
+                _filtered = [t for t in (_meta.get("targets") or []) if t not in _app_miss]
+                _check_meta = dict(_meta, targets=_filtered)
+        _errs = _p10.preflight(_check_meta, _approved, _root)
         _res = {"ok": not _errs, "ticket": _tid, "errors": list(_errs)}
         _miss = _approved.get("missing_targets") or []
         if _miss:

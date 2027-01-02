@@ -27,5 +27,6 @@ def record_model_outcome(*, provider: str, model: str, task: str | None,
         OUTCOMES.parent.mkdir(parents=True, exist_ok=True)
         with OUTCOMES.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
-    except OSError:
-        pass
+    except OSError as _e:  # 270102 kr5: 조용한 실패 제거 — 기록 append 실패를 stderr 1줄로
+        import sys as _sys
+        _sys.stderr.write("[llm_model_outcomes] append failed: %s: %s\n" % (type(_e).__name__, _e))

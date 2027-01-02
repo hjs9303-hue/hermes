@@ -476,6 +476,18 @@ def check_file(p):
         return False, f"{type(exc).__name__}"
 
 
+_qav_check_file_base = check_file
+
+
+def check_file(p):
+    if qav_incremental_skip(p):
+        return True, "증분검증: 내용 동일(지난 통과 해시) — 문법검사 생략"
+    ok, note = _qav_check_file_base(p)
+    if ok:
+        qav_incremental_mark(p, True)
+    return ok, note
+
+
 def _qav_urllib_enabled():
     """QAV_URLLIB_V1=0 이면 기존 curl 서브프로세스 경로 그대로(즉시 롤백)."""
     return os.environ.get("QAV_URLLIB_V1", "1").strip() != "0"
@@ -779,12 +791,145 @@ def _prefilter_finalized(files):
     return keep
 
 
+
+# === 270101-454 흡수 4항목 (2027-01-02 keyring_2) ===
+# 1) 검증실패 사유를 담당자에게 반환(자동 재작업)   롤백 VERIFY_FAIL_REWORK_V1=0
+# 2) 검증예산 상한: 작은 일 1회 · 중요(P0/P1·heavy) 2회   롤백 VERIFY_BUDGET_CAP_V1=0
+# 3) 증분검증 기본값: 내용 해시가 그대로면 문법검사 생략   롤백 QAV_INCREMENTAL_V1=0
+# 4) 무토큰 모듈 교체 표준: 입출력 재생 일치율 100% 함수 qav_replay_equivalence()
+_QAV_STATE_DIR = os.path.join(str(Path.home()), ".hermes", "state")
+_QAV_BUDGET_FILE = os.path.join(_QAV_STATE_DIR, "verify_budget.json")
+_QAV_INC_FILE = os.path.join(_QAV_STATE_DIR, "qav_incremental_cache.json")
+
+
+def _qav_flag(name, default="1"):
+    v = os.environ.get(name, default)
+    return str(v).strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _qav_load_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return {}
+
+
+def _qav_save_json(path, data):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def qav_budget_key(meta, tid):
+    return "%s#e%s" % (tid, str(meta.get("lease_epoch") or "0").strip())
+
+
+def qav_budget_cap(meta):
+    pr = str(meta.get("priority") or "").strip()
+    tier = str(meta.get("tier") or "").strip().lower()
+    return 2 if (pr in ("0", "1") or tier == "heavy") else 1
+
+
+def qav_budget_check(meta, tid):
+    """(allowed, used, cap) — 같은 선점(lease_epoch) 안에서 재검증 횟수를 센다."""
+    cap = qav_budget_cap(meta)
+    st = _qav_load_json(_QAV_BUDGET_FILE)
+    used = int(st.get(qav_budget_key(meta, tid), 0) or 0)
+    return (used < cap), used, cap
+
+
+def qav_budget_bump(meta, tid):
+    st = _qav_load_json(_QAV_BUDGET_FILE)
+    k = qav_budget_key(meta, tid)
+    st[k] = int(st.get(k, 0) or 0) + 1
+    _qav_save_json(_QAV_BUDGET_FILE, st)
+    return st[k]
+
+
+def _qav_file_sha(p):
+    try:
+        import hashlib
+        h = hashlib.sha256()
+        with open(p, "rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()[:32]
+    except Exception:
+        return ""
+
+
+def qav_incremental_skip(p):
+    """증분검증: 지난번 통과 때와 내용 해시가 같으면 문법검사 생략(기본값)."""
+    if not _qav_flag("QAV_INCREMENTAL_V1"):
+        return False
+    c = _qav_load_json(_QAV_INC_FILE)
+    rec = c.get(str(p)) or {}
+    return bool(rec.get("ok")) and rec.get("sha") and rec.get("sha") == _qav_file_sha(p)
+
+
+def qav_incremental_mark(p, ok):
+    if not _qav_flag("QAV_INCREMENTAL_V1"):
+        return
+    c = _qav_load_json(_QAV_INC_FILE)
+    c[str(p)] = {"sha": _qav_file_sha(p), "ok": bool(ok), "at": now_iso()}
+    if len(c) > 4000:
+        c = dict(list(c.items())[-3000:])
+    _qav_save_json(_QAV_INC_FILE, c)
+
+
+def qav_replay_equivalence(old_path, new_path, cases, loader=None):
+    """무토큰 모듈 교체 표준: 같은 입력으로 옛/새 모듈을 재생해 출력 일치율을 잰다.
+    cases: [(args, kwargs), ...] 또는 [callable(module), ...]; 100% 일치여야 교체 완료."""
+    import importlib.util as _ilu
+
+    def _load(path, name):
+        spec = _ilu.spec_from_file_location(name, path)
+        mod = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    a = _load(old_path, "qav_old_mod")
+    b = _load(new_path, "qav_new_mod")
+    fn = loader or "run"
+    match, total, diffs = 0, 0, []
+    for c in cases or []:
+        total += 1
+        try:
+            if callable(c):
+                oa, ob = c(a), c(b)
+            else:
+                args, kwargs = c
+                oa = getattr(a, fn)(*args, **kwargs)
+                ob = getattr(b, fn)(*args, **kwargs)
+            same = json.dumps(oa, sort_keys=True, default=str) == json.dumps(ob, sort_keys=True, default=str)
+        except Exception as e:
+            same = False
+            oa, ob = "exc:" + type(e).__name__, ""
+        if same:
+            match += 1
+        else:
+            diffs.append({"case": total, "old": str(oa)[:120], "new": str(ob)[:120]})
+    return {"match": match, "total": total, "ratio": (match / total if total else 0.0),
+            "ok": total > 0 and match == total, "diffs": diffs[:5]}
+
+
 def verify_ticket(path, dry_run=False, bounce_fake=False, root=ROOT,
                   events_url=None, events_log=EVENTS_LOG):
     meta, body = parse(path)
     tid = meta.get("id", path.stem)
     if meta.get("status") == "최종완료":
         return {"id": tid, "state": "skip", "note": "이미 최종완료"}
+    if _qav_flag("VERIFY_BUDGET_CAP_V1"):
+        _b_ok, _b_used, _b_cap = qav_budget_check(meta, tid)
+        if not _b_ok:
+            return {"id": tid, "state": "skip",
+                    "note": f"검증예산 소진({_b_used}/{_b_cap}) — 같은 선점에서 재검증 생략"}
 
     # 선점 전에 이미 있던 산출물은 새 작업의 증거로 취급하지 않는다.
     _stale_outputs = False
@@ -1036,6 +1181,19 @@ def verify_ticket(path, dry_run=False, bounce_fake=False, root=ROOT,
                     _nr = str(upd.get("no_reclaim") or meta.get("no_reclaim") or "").strip()
                     lock_note = (" · 잠금: ready=false" + (f", no_reclaim={_nr}" if _nr else "")
                                  + " — 결정자가 풀 때까지 자동 재선점·재배정 중단")
+                if _qav_flag("VERIFY_FAIL_REWORK_V1"):
+                    _rw_who = str(meta.get("claimed_by") or meta.get("completed_by") or "").strip()
+                    if _rw_who and cnt < 2:
+                        try:
+                            _rw_n = int(meta.get("rework_count") or 0) + 1
+                        except Exception:
+                            _rw_n = 1
+                        upd["rework_from"] = _rw_who
+                        upd["rework_at"] = now_iso()
+                        upd["rework_count"] = str(_rw_n)
+                        upd["rework_reason"] = summary[:200]
+                        upd["owner"] = _rw_who
+                        lock_note += f" · 재작업 반환: {_rw_who} 에게 사유 반환"
                 meta.update(upd)
                 new_body = (body.rstrip()
                             + f"\n\n- [{now_iso()}] [자동검증] 가짜 완료 감지 → 대기/ 복귀: {summary[:200]}{lock_note}\n")
@@ -1059,6 +1217,8 @@ def verify_ticket(path, dry_run=False, bounce_fake=False, root=ROOT,
                 meta.update(upd)
                 write_meta(path, meta, body)
 
+    if not dry_run and _qav_flag("VERIFY_BUDGET_CAP_V1"):
+        qav_budget_bump(meta, tid)
     return {"id": tid, "state": "pass" if ok_all else "fail", "note": summary}
 
 

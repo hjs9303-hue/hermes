@@ -168,7 +168,7 @@ def _notify_allowed(state_path, bypass_log, ticket_path=None) -> bool:
     return _is_production_run(state_path, bypass_log)
 
 
-def _record_skipped_notify(gate_name: str, cnt: int, state_path, bypass_log) -> None:
+def _record_skipped_notify(gate_name: str, cnt: int, state_path, bypass_log, ticket_path=None, msg: str = "") -> None:
     """시험이라 실제 알림을 보내지 않았음을 따로 남긴다(시험 증거용)."""
     try:
         SKIPPED_LOG.parent.mkdir(parents=True, exist_ok=True)
@@ -179,6 +179,8 @@ def _record_skipped_notify(gate_name: str, cnt: int, state_path, bypass_log) -> 
             "state_path": str(state_path),
             "bypass_log": str(bypass_log),
             "reason": "non-production run: real team alert suppressed",
+            "ticket": Path(str(ticket_path)).name if ticket_path else "",
+            "msg": msg,
         }
         with SKIPPED_LOG.open("a", encoding="utf-8") as fp:
             fp.write(json.dumps(entry, ensure_ascii=False) + "\n")
@@ -359,9 +361,15 @@ def _record_gate_event(gate_name: str, is_fail_or_bypass: bool,
     except Exception:
         pass
     if is_fail_or_bypass and cnt >= 2 and cnt % 2 == 0:
-        msg = f"[GATE1 경고 · #총괄] '{gate_name}' 게이트 실패/우회 {cnt}회 누적 — 규칙 완화/점검 필요"
+        # 완료게이트경고-1: 경고에 차단 티켓 이름을 붙여 오탐/실제 시도를 구분한다.
+        # 판정 로직·임계값 무변경, 문구만 바꾼다. 롤백 GATE1_WARN_TICKET_V1=0.
+        if _flag_enabled("GATE1_WARN_TICKET_V1"):
+            _tname = Path(str(ticket_path)).name if ticket_path else "티켓 미상"
+            msg = f"[GATE1 경고 · #총괄] '{gate_name}' 차단 연속 {cnt}회 누적 · ticket={_tname} — 오탐인지 실제 시도인지 티켓으로 확인 필요"
+        else:
+            msg = f"[GATE1 경고 · #총괄] '{gate_name}' 게이트 실패/우회 {cnt}회 누적 — 규칙 완화/점검 필요"
         if not _notify_allowed(state_path, bypass_log, ticket_path):
-            _record_skipped_notify(gate_name, cnt, state_path, bypass_log)
+            _record_skipped_notify(gate_name, cnt, state_path, bypass_log, ticket_path=ticket_path, msg=msg)
             return False
         _notify_total_team(msg)
         return True
@@ -2151,10 +2159,16 @@ def run_gate_scope_selftest() -> dict:
             repf=tmp/"report.md"; repf.write_text("# 보고서\n",encoding="utf-8")
             ok_a,msgs_a=run(old); _ck("1_옛무관파일_오탐차단없음",ok_a and any("범위" in m for m in msgs_a))
             ok_b,_=run(good); _ck("2_정상통과",ok_b)
+            # 270101 P0-B 이후 선점 뒤 수정된 .md는 정당 산출물이라, 보고서만 차단
+            # 시나리오는 선점 전부터 있던 낡은 보고서로 만든다(시험 자리만 정정).
+            _old_t=time.time()-86400; os.utime(repf,(_old_t,_old_t))
             ok_c,msgs_c=run(repf,vcmd="",summary="결과: 보고서 작성")
             _ck("3_보고서만차단",not ok_c and any("REPORT_ONLY" in m for m in msgs_c))
             _ck("4_차단과통과_동시표시없음",not any("[GATE1 통과]" in m for m in msgs_c))
             _ck("5_사유해제재평가표시",any("해제 조건" in m and "재평가 출구" in m for m in msgs_c))
+            freshdoc=tmp/"deliverable.md"; freshdoc.write_text("# 산출물\n- 결과: 작성 완료\n",encoding="utf-8")
+            ok_d,_=run(freshdoc,vcmd="",summary="결과: 산출물 작성")
+            _ck("10_선점뒤_산출물문서_통과",ok_d)
             ok_f,_=run(freshbad); _ck("6_건드린결함_차단유지",not ok_f)
             bp=tmp/"base.json"; bp.write_text(json.dumps({"routes":{"/":{"issues":["흔들림(CLS=0.010)"]}}}),encoding="utf-8")
             r_ok,_,_=evaluate_ui_ratchet({"canary_ok":True,"routes":{"/":{"issues":["흔들림(CLS=0.010)"]}}},bp)

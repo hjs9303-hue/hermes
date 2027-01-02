@@ -1451,47 +1451,55 @@ def _scan_apps_parallel(apps):
     child_env = dict(os.environ)
     child_env["UIBUG_CHILD"] = "1"
     me = os.path.abspath(__file__)
-    procs = []
+    # 270102 UIBUG_MAX_PARALLEL: 동시에 띄우는 브라우저 수 상한(기본 2). 롤백: UIBUG_MAX_PARALLEL=7
+    try:
+        max_par = int(os.environ.get("UIBUG_MAX_PARALLEL", "2"))
+    except Exception:
+        max_par = 2
+    max_par = max(1, min(max_par, max(1, len(apps))))
     t0 = time.monotonic()
-    for app in apps:
-        try:
-            p = subprocess.Popen([sys.executable, me, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                 text=True, env=child_env)
-            procs.append((app, p, None))
-        except Exception as e:
-            procs.append((app, None, {"err": "spawn_fail:" + str(e)[:60], "fail_screenshot": None}))
     out = {}
-    for app, p, pre in procs:
-        if p is None:
-            out[app] = pre
-            continue
-        left = max(1.0, budget - (time.monotonic() - t0))
-        try:
-            so, se = p.communicate(timeout=left)
-        except Exception:
+    for i in range(0, len(apps), max_par):
+        batch = apps[i:i + max_par]
+        procs = []
+        for app in batch:
             try:
-                p.kill()
-                p.communicate(timeout=5)
+                p = subprocess.Popen([sys.executable, me, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     text=True, env=child_env)
+                procs.append((app, p, None))
+            except Exception as e:
+                procs.append((app, None, {"err": "spawn_fail:" + str(e)[:60], "fail_screenshot": None}))
+        for app, p, pre in procs:
+            if p is None:
+                out[app] = pre
+                continue
+            left = max(1.0, budget - (time.monotonic() - t0))
+            try:
+                so, se = p.communicate(timeout=left)
             except Exception:
-                pass
-            out[app] = {"err": "child_timeout_%ss" % int(budget), "fail_screenshot": None}
-            continue
-        d = None
-        for line in reversed((so or "").splitlines()):
-            line = line.strip()
-            if line.startswith("{"):
                 try:
-                    d = json.loads(line)
+                    p.kill()
+                    p.communicate(timeout=5)
                 except Exception:
-                    d = None
-                break
-        if isinstance(d, dict) and app in d:
-            out[app] = d[app]
-        elif isinstance(d, dict) and len(d) == 1:
-            out[app] = list(d.values())[0]
-        else:
-            out[app] = {"err": "child_parse_fail rc=%s" % p.returncode, "stderr": (se or "")[-120:],
-                        "fail_screenshot": None}
+                    pass
+                out[app] = {"err": "child_timeout_%ss" % int(budget), "fail_screenshot": None}
+                continue
+            d = None
+            for line in reversed((so or "").splitlines()):
+                line = line.strip()
+                if line.startswith("{"):
+                    try:
+                        d = json.loads(line)
+                    except Exception:
+                        d = None
+                    break
+            if isinstance(d, dict) and app in d:
+                out[app] = d[app]
+            elif isinstance(d, dict) and len(d) == 1:
+                out[app] = list(d.values())[0]
+            else:
+                out[app] = {"err": "child_parse_fail rc=%s" % p.returncode, "stderr": (se or "")[-120:],
+                            "fail_screenshot": None}
     return out
 
 

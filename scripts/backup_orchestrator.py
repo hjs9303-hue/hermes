@@ -681,9 +681,10 @@ def _receipt_dry_run():
     return result
 
 
-def _offsite_latest_snapshot(timeout=240):
-    """오프사이트 restic(rclone:jiwoo:) 최신 스냅숏 메타. 실패/없음 → None.
-    주의: `--latest 1` 은 host/paths/tags 그룹별 최신을 주므로 전체 중 가장 늦은 스냅숏을 직접 고른다."""
+def _offsite_snapshots(timeout=240):
+    """오프사이트 restic(rclone:jiwoo:) 스냅숏 메타 목록(최신순). 실패/없음 → [].
+    주의: `--latest 1` 은 host/paths/tags 그룹별 최신을 주므로 전체를 받아 직접 시간으로 정렬한다.
+    270102: 오프사이트에 스냅숏 계열이 둘 이상이다(주간 전체=weekly, 매일 화이트리스트=wave1-core)."""
     try:
         restic = _bin_path("restic")
         env = dict(os.environ, RESTIC_REPOSITORY=OFFSITE_RESTIC_REPO,
@@ -691,11 +692,11 @@ def _offsite_latest_snapshot(timeout=240):
         r = subprocess.run([restic, "snapshots", "--no-lock", "--json"],
                            capture_output=True, text=True, timeout=timeout, env=env)
         if r.returncode != 0:
-            return None
+            return []
         snaps = json.loads(r.stdout or "[]")
         if not isinstance(snaps, list):
-            return None
-        best = None
+            return []
+        out = []
         for sn in snaps:
             if not isinstance(sn, dict) or not sn.get("id") or not sn.get("time"):
                 continue
@@ -705,12 +706,18 @@ def _offsite_latest_snapshot(timeout=240):
                 continue
             if t.tzinfo is None:
                 continue
-            if best is None or t > best["time"]:
-                best = {"id": sn.get("full_id") or sn.get("id"),
-                        "short_id": sn.get("short_id"), "time": t}
-        return best
+            out.append({"id": sn.get("full_id") or sn.get("id"),
+                        "short_id": sn.get("short_id"), "time": t})
+        out.sort(key=lambda x: x["time"], reverse=True)
+        return out
     except Exception:
-        return None
+        return []
+
+
+def _offsite_latest_snapshot(timeout=240):
+    """오프사이트 restic 최신 스냅숏 메타. 실패/없음 → None."""
+    snaps = _offsite_snapshots(timeout=timeout)
+    return snaps[0] if snaps else None
 
 
 def _offsite_verify_file(gen, required_name, snap, timeout=600):
@@ -769,7 +776,8 @@ def build_backup_receipt(tmp_root="/tmp"):
         log("BACKUP_RECEIPT SKIP no_generation")
         return None
     started_iso = _iso_ts()
-    snap = _offsite_latest_snapshot()
+    snaps = _offsite_snapshots()
+    snap = snaps[0] if snaps else None
     dr_guard = _env_on("DR_GUARD_ENABLED")
 
     def _gen_receipt(gen_dir):
@@ -841,19 +849,34 @@ def build_backup_receipt(tmp_root="/tmp"):
         else:
             notes["nas_10tb_nightly"] = {"ok": False, "reason": "copy_missing"}
 
-        # 3) 오프사이트 restic(rclone:jiwoo:) 최신 스냅숏에서 같은 세대를 실제 추출·해시·integrity 실측
-        if snap is None:
+        # 3) 오프사이트 restic(rclone:jiwoo:) 스냅숏에서 같은 세대를 실제 추출·해시·integrity 실측
+        # 270102: 오프사이트 스냅숏이 두 계열(weekly 전체 · wave1-core 화이트리스트)이다. 화이트리스트는
+        #   제외패턴(**/db_backup_integrity) 때문에 그 폴더를 담지 않아, 최신 1개만 보면 실제 사본이
+        #   있는데도 offsite_dump_failed 로 HOLD 가 된다. → 최신부터 세대 이후 스냅숏 최대 3개를 실제로
+        #   dump 해 본다. 롤백: OFFSITE_SNAP_FALLBACK_V1=0 → 예전처럼 최신 1개만.
+        cands = list(snaps) if _env_on("OFFSITE_SNAP_FALLBACK_V1") else ([snap] if snap else [])
+        if not cands:
             notes["offsite_rclone_jiwoo"] = {"ok": False, "reason": "offsite_snapshot_unavailable"}
-        elif snap["time"] < created_dt:
+        elif not any(c["time"] >= created_dt for c in cands[:3]):
             notes["offsite_rclone_jiwoo"] = {
                 "ok": False, "reason": "offsite_snapshot_older_than_generation",
-                "snapshot_time": snap["time"].isoformat(timespec="seconds")}
+                "snapshot_time": cands[0]["time"].isoformat(timespec="seconds")}
         else:
-            ov = _offsite_verify_file(gen, "queue.db", snap)
-            if ov.get("ok") and ov.get("sha256") == req_sha:
+            ov = None
+            for cand in cands[:3]:
+                if cand["time"] < created_dt:
+                    continue
+                res = _offsite_verify_file(gen, "queue.db", cand)
+                if res.get("ok") and res.get("sha256") == req_sha:
+                    ov = res
+                    break
+                if ov is None or ov.get("reason") == "offsite_dump_failed":
+                    ov = res
+            if ov and ov.get("ok") and ov.get("sha256") == req_sha:
                 d3 = {"ok": True, "ts": _iso_ts(), "sha256": ov["sha256"], "integrity": "ok"}
                 _add_copy("offsite_rclone_jiwoo", "offsite", d3, offsite=True)
             else:
+                ov = ov or {}
                 notes["offsite_rclone_jiwoo"] = {
                     "ok": False,
                     "reason": ov.get("reason") or ("hash_mismatch" if ov.get("sha256") else "offsite_verify_failed"),

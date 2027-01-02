@@ -27,6 +27,7 @@
   <div class="hmb-hint" id="hmb-hint" aria-live="polite">투자·투자서재·시스템 카드부터</div>
 </section>
 
+
         <!-- 261223-APP-006: 상단 1초 건강 신호등 (오늘 완료·진행중·대기·치명경보 4칸) -->
         <div id="ops6bar" role="status" aria-label="1초 건강 신호등: 오늘 완료·진행중·대기·치명경보">
             <div class="tl-grid">
@@ -42,6 +43,13 @@
                 <button id="team-chat-btn" type="button" aria-expanded="false" aria-label="팀 대화 열기" style="flex:0 0 auto;border:1px solid var(--border,#ddd);background:var(--card,#fff);color:var(--text,#111);border-radius:999px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer">팀 대화</button>
             </div>
         </div>
+
+<!-- 270102 공용기준: 최근 30분 운영 한 줄 요약 (#home-ops-card ← ops.summary_30m) -->
+<section id="home-ops-card" aria-label="최근 30분 운영 요약" data-load="loading">
+  <span class="hoc-k">최근 30분</span>
+  <span class="hoc-v" id="home-ops-summary">운영 요약을 불러오는 중…</span>
+</section>
+<script src="/static/shared/home_ops_card_270102.js?v=267624c6" defer></script>
 
 <!-- 261220-912 (keyring_4): 오늘 체감 변화 Top 3 + 원클릭 운영 5종 -->
 <section id="ops-quick" aria-label="오늘 체감 변화 Top 3 · 앱 검진">

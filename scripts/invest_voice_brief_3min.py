@@ -41,7 +41,7 @@ DASH = HERMES / "services" / "runtime" / "dashboard"
 STATE = HERMES / "state"
 STATIC_AUDIO = DASH / "static" / "audio"
 STATIC_DATA = DASH / "static" / "data"
-TEMPLATE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/제미나이_함/INVEST_BRIEFING_2026_아침3분_음성브리핑_대본템플릿.md")
+TEMPLATE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함/INVEST_BRIEFING_2026_아침3분_음성브리핑_대본템플릿.md")
 VOICE = "ko-KR-SunHiNeural"
 KST = datetime.timezone(datetime.timedelta(hours=9))
 ROLLBACK_FLAG = "INVEST_VOICE_BRIEF_V1=0"
@@ -226,6 +226,32 @@ def tts_make(text: str, out_mp3: Path):
     return engine, (out_mp3.stat().st_size if out_mp3.exists() else 0)
 
 
+
+def tts_make_edge_boundary(text: str, out_mp3: Path, out_json: Path):
+    """edge-tts 로 합성하면서 WordBoundary 이벤트(단어별 offset/duration)를 JSON 으로 함께 저장한다.
+    자막(ASS/SRT) 타임코드를 단어 경계로 맞출 때 쓴다. 실패하면 예외를 그대로 올린다."""
+    import asyncio
+    import edge_tts
+
+    async def _run():
+        comm = edge_tts.Communicate(text, VOICE, boundary="WordBoundary")
+        events = []
+        with open(out_mp3, "wb") as f:
+            async for ch in comm.stream():
+                if ch.get("type") == "audio":
+                    f.write(ch.get("data") or b"")
+                elif ch.get("type") == "WordBoundary":
+                    events.append({
+                        "offset_ms": round(float(ch.get("offset") or 0) / 1e6, 1),
+                        "duration_ms": round(float(ch.get("duration") or 0) / 1e6, 1),
+                        "text": ch.get("text") or "",
+                    })
+        out_json.write_text(json.dumps({"schema": "wordboundary.v1", "voice": VOICE, "chars": len(text),
+                                        "events": events}, ensure_ascii=False, indent=1), encoding="utf-8")
+        return events
+
+    return asyncio.run(_run())
+
 def ffprobe_seconds(path: Path):
     try:
         r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(path)],
@@ -240,6 +266,7 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true", help="MP3·파일 저장 없이 대본만 출력")
     ap.add_argument("--no-tts", action="store_true", help="대본·매니페스트만 쓰고 TTS 생략")
     ap.add_argument("--force", action="store_true", help="롤백 플래그 무시(시험용)")
+    ap.add_argument("--word-boundary", action="store_true", help="edge-tts WordBoundary 이벤트를 JSON 으로 함께 저장(자막 타임코드)")
     a = ap.parse_args(argv)
 
     if not a.force and os.environ.get("INVEST_VOICE_BRIEF_V1", "1").strip() == "0":
@@ -264,9 +291,26 @@ def main(argv=None):
     mp3_day = STATIC_AUDIO / ("invest_voice_brief_2026_%s.mp3" % day)
     mp3_latest = STATIC_AUDIO / "invest_voice_brief_2026.mp3"
 
+    want_wb = bool(a.word_boundary) or os.environ.get("INVEST_VOICE_WORDBOUNDARY_V1", "0").strip() == "1"
+    wb_path = STATIC_AUDIO / ("invest_voice_brief_2026_%s_wordboundary.json" % day)
+    wb_n = 0
     engine, size = ("", 0)
     if not a.no_tts:
-        engine, size = tts_make(text, mp3_day)
+        if want_wb:
+            try:
+                wb_n = len(tts_make_edge_boundary(text, mp3_day, wb_path))
+                if mp3_day.exists() and mp3_day.stat().st_size > 1024:
+                    engine = "edge-tts"
+                    size = mp3_day.stat().st_size
+            except Exception:
+                engine = ""
+                wb_n = 0
+            if not engine:
+                engine, size = tts_make(text, mp3_day)
+        else:
+            engine, size = tts_make(text, mp3_day)
+        if size <= 1024 and mp3_day.exists():
+            size = mp3_day.stat().st_size
         if size > 1024:
             shutil.copy2(mp3_day, mp3_latest)
     secs = ffprobe_seconds(mp3_day) if mp3_day.exists() else None
@@ -285,6 +329,7 @@ def main(argv=None):
         "url": ("/static/audio/" + mp3_day.name) if size > 1024 else None,
         "url_latest": ("/static/audio/" + mp3_latest.name) if size > 1024 else None,
         "bytes": size,
+        "word_boundary": ({"url": "/static/audio/" + wb_path.name, "events": wb_n} if (want_wb and wb_n) else None),
         "data": d,
         "missing": d["missing"],
         "read_only": True,

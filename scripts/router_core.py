@@ -44,6 +44,7 @@
 """
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -1462,30 +1463,39 @@ def _quota_window(used, resets_epoch, now, threshold):
     return out
 
 
-def _quota_weekly_pace(entry, w7, now, warmup_sec=1800):
+def _quota_weekly_pace(entry, w7, now, warmup_sec=1800, *, state="measured"):
     """최근 1h/6h/24h 소비속도 기반 주간 조기소진 예측(충전 직후 왜곡 방지 포함)."""
     used_7d = w7.get("effective_used_percent")
     rem_7d = w7.get("effective_remaining_percent")
     cd_7d = w7.get("countdown_sec")
     res = {"weekly_eta_exhaust_sec": None, "weekly_early_exhaust_risk": False,
-           "prediction_suppressed_reason": None, "burn_rate_per_hour": None}
-    if used_7d is None or rem_7d is None or cd_7d is None or cd_7d <= 0:
+           "prediction_suppressed_reason": None, "burn_rate_per_hour": None,
+           "burn_rate_source": None, "weekly_prediction_status": "unknown",
+           "weekly_available_percent_per_hour": None}
+    if w7.get("reset_passed"):
+        res["prediction_suppressed_reason"] = "reset_needs_measurement"
         return res
-    elapsed_7d = max(0.0, 604800.0 - float(cd_7d))
-    if w7.get("reset_passed") or elapsed_7d < float(warmup_sec) or used_7d < 5.0:
+    if state != "measured" or used_7d is None or rem_7d is None or cd_7d is None or cd_7d <= 0:
+        res["prediction_suppressed_reason"] = "missing_or_stale_weekly_data"
+        return res
+    measured_at = _quota_parse_iso(entry.get("measured_at"))
+    if measured_at is None or not math.isfinite(measured_at) or measured_at > now:
+        res["prediction_suppressed_reason"] = "missing_or_invalid_measurement_time"
+        return res
+    res["weekly_available_percent_per_hour"] = round(rem_7d * 3600.0 / cd_7d, 3)
+    elapsed_7d = 604800.0 - (w7["resets_at_epoch"] - measured_at)
+    if elapsed_7d < float(warmup_sec) or used_7d < 5.0:
         res["prediction_suppressed_reason"] = "post_reset_warmup"
         return res
     rates = []
     br = entry.get("burn_rates") if isinstance(entry.get("burn_rates"), dict) else {}
     for k in ("1h", "6h", "24h"):
         v = _quota_num(br.get(k))
-        if v is not None and v > 0:
+        if v is not None and math.isfinite(v) and v > 0:
             rates.append(v)
-    if not rates and elapsed_7d > 0:
-        rates.append(used_7d / (elapsed_7d / 3600.0))
-    if not rates:
-        return res
-    peak_rate = max(rates)
+    peak_rate = max(rates) if rates else used_7d * 3600.0 / elapsed_7d
+    res["burn_rate_source"] = "recent" if rates else "cycle_average"
+    res["weekly_prediction_status"] = "estimated"
     res["burn_rate_per_hour"] = round(peak_rate, 3)
     if peak_rate > 0:
         eta_sec = (rem_7d / peak_rate) * 3600.0
@@ -1495,7 +1505,7 @@ def _quota_weekly_pace(entry, w7, now, warmup_sec=1800):
     return res
 
 
-def quota_account_state(entry, now=None, threshold=QUOTA_THRESHOLD_DEFAULT):
+def quota_account_state(entry, now=None, threshold=QUOTA_THRESHOLD_DEFAULT, *, weekly_pace=True):
     """원장 항목 1개 → 한도 상태(measured/stale/unknown)와 유효 잔여율·회피 여부."""
     now = time.time() if now is None else float(now)
     e = entry if isinstance(entry, dict) else {}
@@ -1525,7 +1535,7 @@ def quota_account_state(entry, now=None, threshold=QUOTA_THRESHOLD_DEFAULT):
     rems = [w["effective_remaining_percent"] for w in (w5, w7) if w["effective_remaining_percent"] is not None]
     score = round(min(rems), 2) if rems else None
     exhausted = any(w["exhausted"] is True for w in (w5, w7)) if state != "unknown" else False
-    pace = _quota_weekly_pace(e, w7, now)
+    pace = _quota_weekly_pace(e, w7, now, state=state) if weekly_pace else {}
     needs_recheck = bool(w5["reset_passed"])
     return {
         "account": acct, "provider": provider,
@@ -1576,6 +1586,7 @@ def quota_pick_account(provider, candidates=None, ledger=None, threshold=QUOTA_T
     - measured 안전 → stale 안전 → unknown(안전 폴백, 여유로 계산 안 함) → 한도 초과 순.
     - 5h 또는 7d 사용률 ≥ threshold 인 계정은 회피하고, unknown 만 남으면 unknown 을 고르며 사유를 남긴다.
     - 같은 풀(pool_id)은 후보를 풀 단위로 1번만 세고 잔여를 합산하지 않는다."""
+    now = time.time() if now is None else float(now)
     led = ledger if isinstance(ledger, dict) and "accounts" in ledger else None
     if led is None:
         led, err = _quota_load(path)
@@ -1598,41 +1609,64 @@ def quota_pick_account(provider, candidates=None, ledger=None, threshold=QUOTA_T
     for k, v in accounts.items():
         if isinstance(v, dict) and str(v.get("provider") or "").lower() == provider and k not in names:
             names.append(k)
-    states = []
+    rows = []
     for name in names:
         ent = accounts.get(name) if isinstance(accounts.get(name), dict) else {"account": name, "provider": provider}
-        st = quota_account_state(ent, now=now, threshold=threshold)
+        st = quota_account_state(ent, now=now, threshold=threshold, weekly_pace=False)
         if not st.get("account"):
             st["account"] = name
         if not st.get("provider"):
             st["provider"] = provider
-        states.append(st)
-    states.sort(key=_quota_sort_key)
+        if not st.get("pool_id"):
+            st["pool_id"] = "%s:%s" % (provider, st["account"])
+        rows.append((st, ent))
+    rows.sort(key=lambda row: _quota_sort_key(row[0]))
+    states = [st for st, _ in rows]
     seen_pools = {}
-    order = []
-    picked = None
-    for st in states:
-        pid = st.get("pool_id") or ("%s:%s" % (provider, st.get("account")))
-        if pid in seen_pools:
-            base = seen_pools[pid]
-            base.setdefault("duplicate_accounts", []).append(st.get("account"))
-            for k_used, k_rem in (("primary_5h_used_percent", "primary_5h_remaining_percent"),
-                                  ("secondary_7d_used_percent", "secondary_7d_remaining_percent")):
-                su = st.get(k_used)
-                bu = base.get(k_used)
-                if isinstance(su, (int, float)) and not isinstance(su, bool) and (bu is None or su > bu):
-                    base[k_used] = su
-                    base[k_rem] = st.get(k_rem)
-                    if su >= threshold:
-                        base["exhausted"] = True
-                        base["safe"] = False
-            if st.get("score") is not None and (base.get("score") is None or st["score"] < base["score"]):
-                base["score"] = st["score"]
+    weekly_sources = {}
+    for st, ent in rows:
+        pid = st["pool_id"]
+        if pid not in seen_pools:
+            seen_pools[pid] = st
+            weekly_sources[pid] = (ent, st["state"])
             continue
-        seen_pools[pid] = st
-        order.append(pid)
-        if picked is None:
-            picked = st
+        base = seen_pools[pid]
+        base.setdefault("duplicate_accounts", []).append(st["account"])
+        if st["state"] == "unknown":
+            continue
+        for window in ("primary_5h", "secondary_7d"):
+            used_key = window + "_used_percent"
+            used, base_used = st[used_key], base[used_key]
+            if used is not None and (base_used is None or used > base_used):
+                for field in ("used_percent", "remaining_percent", "resets_at",
+                              "resets_at_epoch", "countdown_sec", "reset_passed"):
+                    key = window + "_" + field
+                    base[key] = st[key]
+                if window == "secondary_7d":
+                    weekly_sources[pid] = (ent, st["state"])
+                if used >= threshold:
+                    base.update(exhausted=True, safe=False)
+        base["needs_ledger_recheck"] = base["primary_5h_reset_passed"]
+        base["recheck_reason"] = "5h_reset_passed" if base["needs_ledger_recheck"] else None
+        if st["score"] is not None and (base["score"] is None or st["score"] < base["score"]):
+            base["score"] = st["score"]
+
+    pool_paces = {}
+    for pid, base in seen_pools.items():
+        ent, state = weekly_sources[pid]
+        w7 = {field: base["secondary_7d_" + output] for field, output in (
+            ("effective_used_percent", "used_percent"),
+            ("effective_remaining_percent", "remaining_percent"),
+            ("resets_at_epoch", "resets_at_epoch"),
+            ("countdown_sec", "countdown_sec"),
+            ("reset_passed", "reset_passed"),
+        )}
+        pool_paces[pid] = _quota_weekly_pace(ent, w7, now, state=state)
+        base.update(pool_paces[pid])
+    for st in states:
+        st.update(pool_paces[st["pool_id"]])
+    order = sorted(seen_pools, key=lambda pid: _quota_sort_key(seen_pools[pid]))
+    picked = seen_pools[order[0]] if order else None
     if picked is None:
         return {"provider": provider, "available": True, "threshold": threshold, "selected": None,
                 "reason": "no_candidates", "account": None, "candidates": [], "pools": [],
@@ -1656,6 +1690,7 @@ def quota_pick_account(provider, candidates=None, ledger=None, threshold=QUOTA_T
                       "remaining_7d_percent": st.get("secondary_7d_remaining_percent"),
                       "primary_5h_resets_at": st.get("primary_5h_resets_at"),
                       "secondary_7d_resets_at": st.get("secondary_7d_resets_at"),
+                      **pool_paces[pid],
                       "note": "같은 풀 잔여는 합산하지 않음(대표 1개만 계산)"})
     return {"provider": provider, "available": True, "threshold": threshold,
             "selected": picked.get("account"), "reason": reason, "account": picked,
@@ -2338,7 +2373,11 @@ def dyn_loop(q, ctx=None, recs=None, collab=None, quota=None, perf=None, usage=N
             conserve = bool(low_quota and simple)      # ④ 단순 작업에서 회피(기회비용)
             preserve = bool(low_quota and not simple)  # ④ 중요 작업에 보존
             samples = int((p or {}).get("done") or 0)
-            exploration = bool(p is None or samples < DYN_MIN_SAMPLES)
+            # 270102 DYN-RECORD: 성과 원장에 없는 계정(codex_auto*)도 실행 원장 표본이
+            # 충분하면 탐색 대상이 아니다. 예전엔 usage_n 36건이어도 영구 exploration 이었다.
+            usage_n = int(u.get("n") or 0)
+            samples_effective = max(samples, usage_n)
+            exploration = bool(samples_effective < DYN_MIN_SAMPLES)
             uncertain_important = bool(exploration and not simple)  # ③ 표본 부족 후보는 중요 작업에서 감점(배제는 아님)
             score = base - (DYN_CONSERVE_PENALTY if conserve else 0.0) - (DYN_UNCERTAIN_PENALTY if uncertain_important else 0.0)
             exhausted = bool(st.get("exhausted")) or (used_eff is not None and used_eff >= QUOTA_THRESHOLD_DEFAULT)
@@ -2346,19 +2385,22 @@ def dyn_loop(q, ctx=None, recs=None, collab=None, quota=None, perf=None, usage=N
                 "worker": wl, "account": acct, "provider": str(st.get("provider") or ""),
                 "model": u.get("top_model") or ((_ent or {}).get("model") if isinstance(_ent, dict) else None),
                 "score": round(max(0.0, score), 1), "base_score": round(base, 1), "breakdown": breakdown,
-                "samples": samples, "usage_n": int(u.get("n") or 0),
+                "samples": samples, "usage_n": usage_n, "samples_effective": samples_effective,
                 "exploration": exploration, "uncertain_important": uncertain_important,
                 "conserve": conserve, "preserve": preserve, "low_quota": low_quota,
                 "exhausted": exhausted, "quota_selected": bool(st.get("quota_selected")),
                 "quota_state": st.get("state"), "remaining_5h": st.get("primary_5h_remaining_percent"),
                 "remaining_7d": st.get("secondary_7d_remaining_percent"),
+                "resets_5h_at": st.get("primary_5h_resets_at"), "resets_7d_at": st.get("secondary_7d_resets_at"),
+                "countdown_5h_sec": st.get("primary_5h_countdown_sec"), "countdown_7d_sec": st.get("secondary_7d_countdown_sec"),
+                "quota_age_sec": st.get("age_sec"), "burn_rate_per_hour": st.get("burn_rate_per_hour"),
                 "perf_score": (p or {}).get("perf_score"), "ok_rate": u.get("ok_rate"),
                 "avg_min": (p or {}).get("avg_min"), "tokens_avg": u.get("tokens_avg"),
                 "rework_pct": (p or {}).get("rework_pct"),
             })
     cands.sort(key=lambda c: (-c["score"], 0 if c["quota_selected"] else 1, c["worker"]))
     healthy = [c for c in cands if not c["exhausted"]]
-    explore_pool = [c for c in healthy if c["exploration"] and not c["conserve"]]
+    explore_pool = [c for c in healthy if c["exploration"] and not c["conserve"] and c.get("quota_state") == "measured"]  # 270102: stale/unknown 한도 계정은 탐색 배정 제외(기록은 후보에 남음)
     # ③ 표본 부족 후보는 저위험 작업에서만, 3회 중 1회(키 해시 회전) 탐색 기회
     key = ticket_key or str(q or "")
     due = bool(low_risk and explore_pool and int(hashlib.sha256(key.encode("utf-8")).hexdigest()[:8], 16)
@@ -2396,7 +2438,7 @@ def dyn_loop(q, ctx=None, recs=None, collab=None, quota=None, perf=None, usage=N
             effort = retry["effort_after"]
     cand_keys = ("worker", "account", "provider", "model", "score", "breakdown", "samples", "usage_n",
                  "exploration", "uncertain_important", "conserve", "preserve", "exhausted", "quota_state", "remaining_5h",
-                 "remaining_7d", "perf_score", "ok_rate", "avg_min", "tokens_avg", "rework_pct")
+                 "remaining_7d", "resets_5h_at", "resets_7d_at", "countdown_5h_sec", "countdown_7d_sec", "quota_age_sec", "burn_rate_per_hour", "samples_effective", "perf_score", "ok_rate", "avg_min", "tokens_avg", "rework_pct")
     return {
         "version": DYN_VERSION, "zero_token": True, "enabled": True,
         "difficulty": {"level": level, "label": (COLLAB_LEVELS.get(level) or {}).get("label"),
@@ -3147,6 +3189,40 @@ def selftest():
                 _gpools[0].get("counted_once") is True and _gpools[0].get("shared") is True and
                 "sum" not in _gpools[0] and "added_remaining_percent" not in _gpools[0],
                 {"pools": [(p.get("pool_id"), p.get("members")) for p in _gpools], "selected": _qgem.get("selected")})
+            # 270102-177) burn_rates 없음 → 추정(cycle_average)/미확인 명시를 숨기지 않는지
+            _np_now = time.time()
+            _np_base = {"account": "gemini_pro", "provider": "gemini", "pool_id": "gemini:pool:same",
+                        "measured_at": _quota_iso(_np_now),
+                        "primary_5h_used_percent": 11.0,
+                        "primary_5h_resets_at_epoch": int(_np_now + 3600),
+                        "secondary_7d_used_percent": 40.0,
+                        "secondary_7d_resets_at_epoch": int(_np_now + 432000)}
+            _np_w7 = _quota_window(_np_base.get("secondary_7d_used_percent"),
+                                   _np_base.get("secondary_7d_resets_at_epoch"), _np_now,
+                                   QUOTA_THRESHOLD_DEFAULT)
+            _np_pace_noburn = _quota_weekly_pace(_np_base, _np_w7, _np_now)
+            _np_pace_burn = _quota_weekly_pace(dict(_np_base, burn_rates={"1h": 1.5, "6h": 0.8}),
+                                               _np_w7, _np_now)
+            _np_st_unknown = quota_account_state(
+                {"account": "gemini_pro", "provider": "gemini", "measured_at": _quota_iso(_np_now),
+                 "primary_5h_used_percent": 11.0,
+                 "primary_5h_resets_at_epoch": int(_np_now + 3600)}, now=_np_now)
+            rec("quota_burnrate_missing_marked_estimated",
+                _np_pace_noburn.get("burn_rate_source") == "cycle_average"
+                and _np_pace_noburn.get("weekly_prediction_status") == "estimated"
+                and (_np_pace_noburn.get("weekly_available_percent_per_hour") or 0) > 0
+                and _np_pace_noburn.get("weekly_eta_exhaust_sec") is not None
+                and _np_pace_burn.get("burn_rate_source") == "recent"
+                and abs((_np_pace_burn.get("burn_rate_per_hour") or 0) - 1.5) < 1e-9
+                and _np_st_unknown.get("weekly_prediction_status") == "unknown"
+                and _np_st_unknown.get("weekly_available_percent_per_hour") is None,
+                {"noburn_src": _np_pace_noburn.get("burn_rate_source"),
+                 "noburn_status": _np_pace_noburn.get("weekly_prediction_status"),
+                 "noburn_pace": _np_pace_noburn.get("weekly_available_percent_per_hour"),
+                 "burn_src": _np_pace_burn.get("burn_rate_source"),
+                 "burn_rate": _np_pace_burn.get("burn_rate_per_hour"),
+                 "unknown_status": _np_st_unknown.get("weekly_prediction_status"),
+                 "unknown_pace": _np_st_unknown.get("weekly_available_percent_per_hour")})
             _qled2 = {"schema": QUOTA_SCHEMA, "accounts": {
                 "codex_auto": _qe("codex_auto", "codex", "codex:a", 97.0, 10.0, _nowiso),
                 "codex_auto_2": _qe("codex_auto_2", "codex", "codex:b", None, None, None)}}
@@ -3488,6 +3564,13 @@ def selftest():
                 {"ctx_self": _b2.get("context"), "ctx_other": _b1.get("context"),
                  "cost_other": _b1.get("cost"), "ok_rate_2": (_cc.get("codex_auto_2") or {}).get("ok_rate"),
                  "tokens_1": (_cc.get("codex_auto") or {}).get("tokens_avg")})
+            # 270102 DYN-RECORD: reset fields + usage samples exploration
+            _c3rec = (_cc.get("codex_auto") or {})
+            rec("dyn_record_reset_and_samples",
+                "resets_5h_at" in _c3rec and "countdown_7d_sec" in _c3rec
+                and _c3rec.get("samples_effective") == max(_c3rec.get("samples") or 0, _c3rec.get("usage_n") or 0)
+                and (_cc.get("codex_auto_2") or {}).get("exploration") is False,
+                {"usage_n_2": (_cc.get("codex_auto_2") or {}).get("usage_n")})
         except Exception as e:  # noqa: BLE001
             rec("dynloop_exception", False, "%s: %s" % (type(e).__name__, e))
         finally:
@@ -3664,6 +3747,10 @@ def main(argv=None):
                 _a.get("primary_5h_remaining_percent"), _a.get("secondary_7d_remaining_percent"),
                 _a.get("primary_5h_resets_at"), _a.get("secondary_7d_resets_at")))
             for _pl in _r.get("pools") or []:
+                _pace = _pl["weekly_available_percent_per_hour"]
+                _status = "추정" if _pl["weekly_prediction_status"] == "estimated" else "미확인"
+                print("    풀 %s · 주간 시간당 가용량 %s · 소진 예측 %s" % (
+                    _pl["pool_id"], "미확인" if _pace is None else "%g%%p/h" % _pace, _status))
                 if _pl.get("shared"):
                     print("    같은 풀(합산 안 함): %s · 대표 %s" % (", ".join(_pl.get("members") or []), _pl.get("representative")))
             for _c in _r.get("candidates") or []:
@@ -3691,8 +3778,191 @@ def main(argv=None):
             print("SELFTEST %s %d/%d" % ("PASS" if res["ok"] else "FAIL", res["passed"], res["total"]))
         return 0 if res["ok"] else 4
 
+    if cmd == "--vq":
+        print(json.dumps(vq_report(), ensure_ascii=False))
+        return 0
+    if cmd == "--vq-selftest":
+        r = vq_selftest()
+        print(json.dumps(r, ensure_ascii=False))
+        return 0 if r["ok"] else 4
+
     print("ERROR: 알 수 없는 명령 %r (--route | --exec | --net-gain | --axes | --selftest)" % cmd, file=sys.stderr)
     return 2
+
+
+
+# ── 270102-102 단일 작업시장 · 모델별 가상 대기열 (VIRTUAL_QUEUE_V1=0 롤백) ──
+# 5개 속성(owner · model · effort · account · scope)을 섞지 않고 따로 읽는다.
+# 새 DB·물리 대기열 없이 queue.db 티켓 메타 + quota_ledger 로 그때그때 계산한다.
+VQ_MODES = ("STRICT", "PREFER", "AUTO")
+VQ_RETRY_CAP = 3
+
+
+def vq_enabled():
+    return os.environ.get("VIRTUAL_QUEUE_V1", "1").strip() != "0"
+
+
+def vq_provider_of(model):
+    m = str(model or "").lower()
+    if "gemini" in m:
+        return "gemini"
+    if any(k in m for k in ("gpt", "codex", "o3", "o4", "openai")):
+        return "codex"
+    return None
+
+
+def vq_attrs(meta):
+    """티켓 메타에서 5개 속성을 따로 읽는다. owner=any 는 '누가 잡아도 된다'일 뿐
+    모델 예약(model_mode STRICT/PREFER + model_requested)을 해제하지 않는다."""
+    m = meta or {}
+    owner = str(m.get("owner") or "").strip()
+    if owner.lower() in ("any", "미정", "none", "null"):
+        owner = ""
+    model = str(m.get("model_requested") or m.get("model") or "").strip()
+    effort = str(m.get("reasoning_effort_requested") or m.get("reasoning_effort") or "").strip()
+    account = str(m.get("account") or m.get("model_account") or "").strip()
+    scope = str(m.get("scope") or "").strip()
+    mode = str(m.get("model_mode") or "auto").strip().upper()
+    if mode not in VQ_MODES:
+        mode = "AUTO"
+    return {"owner": owner, "model": model, "effort": effort, "account": account,
+            "scope": scope, "mode": mode}
+
+
+def vq_model_state(attrs, ledger=None, now=None):
+    """예약 모델/계정의 지금 잔여 상태. 한도가 돌아오면 다음 계산에서 바로 다시 통과한다."""
+    acc = str(attrs.get("account") or "").strip()
+    prov = vq_provider_of(attrs.get("model"))
+    if not prov and acc:
+        prov = "gemini" if acc.startswith("gemini") else ("codex" if acc.startswith("codex") else None)
+    if not prov:
+        return {"known": False, "available": True, "provider": None, "reason": "provider_unknown"}
+    cands = [acc] if acc else None
+    r = quota_pick_account(prov, candidates=cands, ledger=ledger, now=now)
+    sel = r.get("selected")
+    st = r.get("account") or {}
+    ok = bool(sel) and not st.get("exhausted")
+    return {"known": True, "provider": prov, "available": ok, "selected": sel,
+            "exhausted": bool(st.get("exhausted")), "reason": r.get("reason"),
+            "resets_at": st.get("primary_5h_resets_at") or st.get("secondary_7d_resets_at")}
+
+
+def vq_best_provider(ledger=None, now=None, exclude=None):
+    best = None
+    for prov in sorted(QUOTA_CANDIDATES.keys()):
+        if prov == exclude:
+            continue
+        r = quota_pick_account(prov, ledger=ledger, now=now)
+        st = r.get("account") or {}
+        if r.get("selected") and not st.get("exhausted"):
+            score = st.get("score")
+            cand = (score if isinstance(score, (int, float)) else 0.0, prov, r.get("selected"))
+            if best is None or cand[0] > best[0]:
+                best = cand
+    if not best:
+        return None
+    return {"provider": best[1], "account": best[2]}
+
+
+def vq_admit(meta, worker=None, ledger=None, now=None):
+    """배정 직전 한 줄 판정. allow=False 면 지금은 잡지 않고 대기열에 그대로 둔다(보존)."""
+    if not vq_enabled():
+        return {"allow": True, "reason": "vq_off", "mode": "OFF"}
+    a = vq_attrs(meta)
+    try:
+        rc = int((meta or {}).get("pingpong_strikes") or 0)
+    except Exception:
+        rc = 0
+    if rc >= VQ_RETRY_CAP:
+        return {"allow": False, "reason": "vq_retry_cap", "attrs": a, "pingpong_strikes": rc}
+    if not a["model"] and not a["account"]:
+        return {"allow": True, "reason": "vq_unreserved", "attrs": a}
+    st = vq_model_state(a, ledger=ledger, now=now)
+    if a["mode"] == "STRICT":
+        if st.get("available"):
+            return {"allow": True, "reason": "vq_strict_ok", "attrs": a, "model_state": st}
+        return {"allow": False, "reason": "vq_strict_quota_parked", "attrs": a, "model_state": st}
+    if a["mode"] == "PREFER":
+        if st.get("available"):
+            return {"allow": True, "reason": "vq_prefer_reserved", "attrs": a, "model_state": st}
+        alt = vq_best_provider(ledger=ledger, now=now, exclude=st.get("provider"))
+        return {"allow": True, "reason": "vq_prefer_fallback", "attrs": a, "model_state": st, "fallback": alt}
+    return {"allow": True, "reason": "vq_auto", "attrs": a, "model_state": st}
+
+
+def vq_report(root=None, ledger=None, now=None):
+    """대기 폴더를 모델별 가상 대기열로 묶어 지금 잡을 수 있는지 센다(읽기 전용)."""
+    import glob as _g, pathlib as _pl
+    root = root or os.path.expanduser("~/.hermes/local_queue/백로그_큐")
+    out = {"enabled": vq_enabled(), "checked": 0, "queues": {}, "parked": []}
+    for f in sorted(_g.glob(os.path.join(root, "대기", "*.md"))):
+        meta = {}
+        try:
+            head = _pl.Path(f).read_text(encoding="utf-8", errors="replace").split("\n---\n", 1)[0]
+            for line in head.splitlines():
+                if ":" in line and not line.startswith("#"):
+                    k, _, v = line.partition(":")
+                    meta[k.strip()] = v.strip().strip('"')
+        except Exception:
+            continue
+        a = vq_attrs(meta)
+        key = a["model"] or "(무예약)"
+        d = vq_admit(meta, ledger=ledger, now=now)
+        q = out["queues"].setdefault(key, {"model": a["model"], "mode": a["mode"], "waiting": 0, "admissible": 0})
+        q["waiting"] += 1
+        if d.get("allow"):
+            q["admissible"] += 1
+        else:
+            out["parked"].append({"id": meta.get("id"), "reason": d.get("reason")})
+        out["checked"] += 1
+    return out
+
+
+def vq_selftest():
+    import copy as _copy
+    led, err = _quota_load()
+    tests = []
+
+    def T(name, ok, detail=""):
+        tests.append({"test": name, "ok": bool(ok), "detail": detail})
+
+    now = time.time()
+    # 1) owner=any 가 모델 예약을 풀지 않는다
+    a = vq_attrs({"owner": "any", "model_requested": "gemini-4-hydrogen-low", "model_mode": "STRICT"})
+    T("owner_any_keeps_reservation", a["owner"] == "" and a["mode"] == "STRICT" and a["model"] != "", a)
+    # 2) 5개 속성 분리
+    a2 = vq_attrs({"owner": "keyring", "model_requested": "gemini-4-x", "reasoning_effort_requested": "python_sql",
+                   "account": "gemini_2", "scope": "jiwoo_private", "model_mode": "prefer"})
+    T("five_attrs_split", (a2["owner"], a2["model"], a2["effort"], a2["account"], a2["scope"], a2["mode"])
+      == ("keyring", "gemini-4-x", "python_sql", "gemini_2", "jiwoo_private", "PREFER"), a2)
+    # 3) 한도 소진 STRICT → 보존(park), 회복되면 재개
+    if isinstance(led, dict) and led.get("accounts"):
+        hot = _copy.deepcopy(led)
+        for k, v in hot.get("accounts", {}).items():
+            v["primary_5h_used_percent"] = 99.0
+            v["secondary_7d_used_percent"] = 99.0
+            v["measured_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+        m = {"owner": "any", "model_requested": "gemini-4-hydrogen-low", "model_mode": "STRICT", "pingpong_strikes": 0}
+        d_hot = vq_admit(m, ledger=hot, now=now)
+        d_ok = vq_admit(m, ledger=led, now=now)
+        T("strict_parked_when_exhausted", d_hot.get("allow") is False and d_hot.get("reason") == "vq_strict_quota_parked", d_hot.get("reason"))
+        T("strict_resumes_after_recovery", d_ok.get("allow") is True, d_ok.get("reason"))
+        m2 = dict(m, model_mode="PREFER")
+        d_pref = vq_admit(m2, ledger=hot, now=now)
+        T("prefer_falls_back", d_pref.get("allow") is True and d_pref.get("reason") == "vq_prefer_fallback", d_pref.get("reason"))
+        m3 = dict(m, model_mode="AUTO")
+        T("auto_always_allows", vq_admit(m3, ledger=hot, now=now).get("allow") is True)
+    # 4) 무한 재시도 방지
+    d_cap = vq_admit({"owner": "any", "model_requested": "gemini-4-hydrogen-low", "model_mode": "STRICT", "pingpong_strikes": 3}, ledger=led, now=now)
+    T("retry_cap_blocks", d_cap.get("allow") is False and d_cap.get("reason") == "vq_retry_cap", d_cap.get("reason"))
+    # 5) 롤백 스위치
+    os.environ["VIRTUAL_QUEUE_V1"] = "0"
+    T("rollback_switch_off", vq_admit({"model_requested": "gemini-4-x", "model_mode": "STRICT", "pingpong_strikes": 9}).get("reason") == "vq_off")
+    os.environ.pop("VIRTUAL_QUEUE_V1", None)
+    # 6) 예약 없는 티켓은 그대로 통과
+    T("unreserved_passes", vq_admit({"owner": "keyring"}).get("reason") == "vq_unreserved")
+    passed = sum(1 for t in tests if t["ok"])
+    return {"ok": passed == len(tests), "passed": passed, "total": len(tests), "tests": tests}
 
 
 if __name__ == "__main__":

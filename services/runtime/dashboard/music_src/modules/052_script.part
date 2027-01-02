@@ -1,1 +1,1 @@
-<script>if(new URLSearchParams(location.search).get('ui')!=='dna')document.write("\u003cscript src=\"/static/shared/primo-v4/ss6_map.js?v=2cc90629">\u003c/script>")</script>
+<script>if(new URLSearchParams(location.search).get('ui')!=='dna')document.write('<script src="/static/shared/primo-v4/ss6_map.js?v=2cc90629"><\/script>')</script>

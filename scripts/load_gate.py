@@ -463,6 +463,13 @@ def decide_band(load1, d_count, iowait_pct=0.0, prev_band="NORMAL", hhmm=None, s
         return "HIGH", False, "high_band"
     if prev_band == "HIGH" and not (load1 <= BAND_HIGH_EXIT and iowait_pct < 18.0 and d_count <= D_LOW):
         return "HIGH", False, "high_hysteresis"
+    # 261227-453 (2027-01-02 muse_1): SURGE/NIGHT_IO 회복은 한 단계씩(->HIGH->NORMAL).
+    # sticky 층은 그렇게 설계됐으나 AIMD 적용 경로에서는 sticky 가 건너뛰어져
+    # load<=BAND_SURGE_EXIT(12.5) 순간 NORMAL(레인10)로 점프했다. 진입 엄격·유지 관대:
+    # 기존 작업은 막지 않되(blocked=False) 새 진입 레인은 HIGH(6)까지만 연다.
+    # 롤백: LOAD_GATE_SURGE_STEPDOWN_V1=0
+    if prev_band in ("SURGE", "NIGHT_IO") and load1 > BAND_HIGH_EXIT and os.environ.get("LOAD_GATE_SURGE_STEPDOWN_V1", "1") != "0":
+        return "HIGH", False, "stepdown_hysteresis"
     return "NORMAL", False, "ok"
 
 
@@ -1480,6 +1487,107 @@ def _herd_write_snap(now_ts, payload, dyn_v2):
         return True
     except Exception:
         return False
+
+
+
+
+# ══════════════ 270102 PARALLEL_UNBLOCK_C_V1: 단일 동시성 읽기 경로(read-only) ══════════════
+#   auto_assign(_intake_limit/_assign_budget) · ticket_wake_core(_wake_quota_from_gate) ·
+#   gemini_worker_2(_aimd_allow_gw) · state_wake(drain width) · qb_claim(ONE_TICKET/차선) 이
+#   각자 계산하던 '새로 시작할 칸'을 이 함수 하나로 읽는다. 새 모듈·새 파일·쓰기 0.
+#   롤백(1초): PARALLEL_CONCURRENCY_VIEW_V1=0 → 소비자들이 옛 계산으로 그대로 돌아간다.
+def concurrency_view(gate=None, who=None, state_dir=None, env=None):
+    """동시성 정본 읽기(read-only). gate(dict)가 있으면 그 판정을, 없으면 state/load_state.json 을 읽는다.
+    반환 키: ok, source, band, allowed, blocked, budget(=allowed_wip), active_leases, new_starts,
+              ai_valid, ai_reason, capacity, waiting_hint, heavy_cap, express_lanes,
+              adaptive_state, heavy_allow, worker, worker_cap, worker_cap_source. 예외 없음."""
+    _env = env if env is not None else os.environ
+    _sd = state_dir or os.path.expanduser("~/.hermes/state")
+    out = {"ok": False, "source": "none", "band": None, "allowed": None, "blocked": None,
+           "budget": 0, "active_leases": None, "new_starts": 0, "ai_valid": False, "ai_reason": "",
+           "capacity": None, "waiting_hint": None, "heavy_cap": None, "express_lanes": None,
+           "adaptive_state": None, "heavy_allow": None, "worker": who,
+           "worker_cap": 1, "worker_cap_source": "default"}
+    try:
+        if isinstance(gate, dict) and gate:
+            g = gate; out["source"] = "gate"
+        else:
+            with open(os.path.join(_sd, "load_state.json"), encoding="utf-8") as fh:
+                g = json.load(fh)
+            out["source"] = "load_state.json"
+        ra = g.get("resource_aimd_v1") if isinstance(g.get("resource_aimd_v1"), dict) else {}
+        out["band"] = g.get("band")
+        out["allowed"] = g.get("allowed")
+        out["blocked"] = g.get("blocked")
+        _b = ra.get("budget") if type(ra.get("budget")) is int else g.get("allowed_wip")
+        out["budget"] = int(_b) if type(_b) is int and _b >= 0 else 0
+        out["active_leases"] = ra.get("active_leases") if type(ra.get("active_leases")) is int else None
+        out["capacity"] = ra.get("capacity") if type(ra.get("capacity")) is int else None
+        out["waiting_hint"] = ra.get("waiting_hint") if type(ra.get("waiting_hint")) is int else None
+        out["ai_valid"] = ra.get("valid") is True
+        out["hard_blocked"] = ra.get("hard_blocked") is True
+        out["ai_reason"] = str(ra.get("reason") or "")
+        _ns = ra.get("new_starts")
+        out["new_starts"] = max(0, int(_ns)) if (out["ai_valid"] and type(_ns) is int and g.get("allowed") is not False) else 0
+        out["heavy_cap"] = g.get("heavy_cap") if type(g.get("heavy_cap")) is int else None
+        out["express_lanes"] = g.get("express_lanes") if type(g.get("express_lanes")) is int else None
+        out["ok"] = True
+    except Exception as exc:
+        out["error"] = type(exc).__name__
+        g = None
+    try:
+        if out["heavy_cap"] is None and isinstance(g, dict):
+            import lane_cap as _lc_cv
+            _caps = _lc_cv.two_lane_caps(g=g) or {}
+            if _caps.get("enabled"):
+                out["heavy_cap"] = _caps.get("heavy_cap")
+                if out["express_lanes"] is None:
+                    out["express_lanes"] = _caps.get("light_cap")
+    except Exception:
+        pass
+    try:
+        with open(os.path.join(_sd, "adaptive_sched_shadow.json"), encoding="utf-8") as fh:
+            _st = json.load(fh)
+        out["adaptive_state"] = _st.get("state")
+        _al = _st.get("allow") if isinstance(_st.get("allow"), dict) else {}
+        if _al:
+            out["heavy_allow"] = {"heavy_cpu": int(_al.get("heavy_cpu") or 0), "heavy_io": int(_al.get("heavy_io") or 0)}
+    except Exception:
+        pass
+    try:
+        out["worker_cap"], out["worker_cap_source"] = worker_concurrency_cap(who, state_dir=_sd, env=_env)
+    except Exception:
+        pass
+    return out
+
+
+def worker_concurrency_cap(who, state_dir=None, env=None):
+    """작업자 1명이 동시에 쥘 수 있는 '검증된 실행기' 수. workers_registry.json.concurrency_limit 만 믿는다.
+    없음·1미만 → 1(직렬). 상한 PARALLEL_WORKER_CAP_MAX(기본 2)로 티켓 독점(hoarding)을 막는다."""
+    _env = env if env is not None else os.environ
+    w = str(who or "").strip().lower()
+    if not w:
+        return 1, "no_who"
+    try:
+        _p = os.path.join(state_dir or os.path.expanduser("~/.hermes/state"), "workers_registry.json")
+        with open(_p, encoding="utf-8") as fh:
+            reg = json.load(fh)
+        workers = reg.get("workers") if isinstance(reg, dict) else {}
+        ent = (workers or {}).get(w) or (workers or {}).get(str(who).strip())
+        if not isinstance(ent, dict):
+            for _nm, _e in (workers or {}).items():
+                if isinstance(_e, dict) and w in [str(x).lower() for x in (_e.get("aliases") or [])]:
+                    ent = _e; break
+        cl = ent.get("concurrency_limit") if isinstance(ent, dict) else None
+        if type(cl) is int and cl >= 1:
+            try:
+                mx = max(1, int(_env.get("PARALLEL_WORKER_CAP_MAX", "2")))
+            except Exception:
+                mx = 2
+            return min(cl, mx), "registry.concurrency_limit"
+    except Exception:
+        pass
+    return 1, "default"
 
 
 def check(persist=True, load1=None, d_count=None, rng=None, iowait_pct=None, hhmm=None,

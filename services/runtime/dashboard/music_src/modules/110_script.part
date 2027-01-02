@@ -1,6 +1,13 @@
-<script>
-/* muse2 auto skip v43: 못 가져온 곡은 자동으로 다음 곡으로 */
+<script id="mw-provider-policy-v1">
+/* 261229-246: 정책 정본은 shared/music-app-browse_play.js·music-app-player_extras.js. 기본 ON 시 구형 무한 자동 스킵 차단, MW_PROVIDER_POLICY_V1=0 롤백 시에만 구형 최소 폴백 허용 */
 (function(){
+  try {
+    if (window.MW_PROVIDER_POLICY && window.MW_PROVIDER_POLICY.isPolicyEnabled()) return;
+    var off = (window.MW_PROVIDER_POLICY_V1 === 0 || window.MW_PROVIDER_POLICY_V1 === "0")
+      || /[?&]MW_PROVIDER_POLICY_V1=0(?:&|$)/i.test(location.search || "")
+      || (window.localStorage && localStorage.getItem("MW_PROVIDER_POLICY_V1") === "0");
+    if (!off) return;
+  } catch(e){ return; }
   var fails=0,lastTitle='';
   setInterval(function(){
     var st=document.querySelector('.pstatus');
@@ -11,7 +18,7 @@
       if(title===lastTitle)return;
       lastTitle=title; fails++;
       st.textContent='이 곡은 건너뛰고 다음 곡을 틀게요';
-      var _skipTitle=title,_skipFails=fails; // 261220-MD2126A 예약한 곡이 그대로일 때만 넘겨요
+      var _skipTitle=title,_skipFails=fails;
       setTimeout(function(){
         var _nowTitle=(document.getElementById('fTitle')||{}).textContent||'';
         var _nowSt=document.querySelector('.pstatus');
@@ -24,7 +31,7 @@
     }else if(txt===''||/찾는 중/.test(txt)){
       if(title!==lastTitle){lastTitle=title;}
     }
-    if(txt===''||(txt&&!/건너뛰고|가져오지 못했어요|시간이 너무 걸려요|틀 수 없어요|찾는 중/.test(txt)))fails=0; // 261220-MD2126A 정상 재생이 끼면 실패 횟수를 풀어요
+    if(txt===''||(txt&&!/건너뛰고|가져오지 못했어요|시간이 너무 걸려요|틀 수 없어요|찾는 중/.test(txt)))fails=0;
   },800);
 })();
 </script>

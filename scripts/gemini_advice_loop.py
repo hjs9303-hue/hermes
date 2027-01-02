@@ -510,6 +510,36 @@ def process_asks(
             out["skipped"].append({"ask_id": aid, "reason": "baseline"})
             continue
 
+        # 1b) 동일 내용 해시 중복 자문 방지: 파일명만 바꿔 복사된 ASK 는
+        # 기존 verified 회신을 연결하고 LLM 을 재호출하지 않는다.
+        # 롤백: GEMINI_ADVICE_HASH_DEDUP_V1=0
+        if (not force_ask and meta["lane"] == "free_api"
+                and os.environ.get("GEMINI_ADVICE_HASH_DEDUP_V1", "1") != "0"):
+            dup = next(
+                (r for k, r in req_map.items()
+                 if k != aid and isinstance(r, dict)
+                 and r.get("content_sha256") == meta["content_sha256"]
+                 and r.get("status") in ("replied", "verified")
+                 and r.get("reply_path")
+                 and pathlib.Path(str(r["reply_path"])).exists()),
+                None)
+            if dup is not None:
+                rec.update({
+                    "ask_id": aid, "file": meta["file"], "dir": meta["dir"],
+                    "content_sha256": meta["content_sha256"],
+                    "lane": meta["lane"], "goal": meta["goal"],
+                    "input_chars": meta["input_chars"],
+                    "status": "verified",
+                    "reply_path": str(dup["reply_path"]),
+                    "dedup_of": dup.get("ask_id", ""),
+                    "attempts": int(rec.get("attempts") or 0),
+                    "updated_at": _now(),
+                })
+                req_map[aid] = rec
+                out["skipped"].append({"ask_id": aid, "reason": "duplicate_content_hash",
+                                       "dedup_of": dup.get("ask_id", "")})
+                continue
+
         # 2) 수동 웹 / 민감 차단 레인 분리
         if meta["lane"] != "free_api":
             rec.update(

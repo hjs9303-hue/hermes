@@ -152,8 +152,9 @@ if _MASTER_MAP_PATH.exists():
             _master_data = json.load(_f)
             _t2k = _master_data.get("ticker_to_korean", {})
             TICKER_TO_KOREAN.update(_t2k)
-    except Exception:
-        pass
+    except Exception as _e:  # 270102 kr5: 조용한 실패 제거 — 마스터맵 로드 실패를 stderr 1줄로
+        import sys as _sys
+        _sys.stderr.write("[chart_engine_v3] master_ticker_map load failed: %s: %s\n" % (type(_e).__name__, _e))
 
 # 6자리 국내 종목코드 및 확장자 없는 티커 대응
 for _k, _v in list(TICKER_TO_KOREAN.items()):

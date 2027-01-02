@@ -1145,7 +1145,8 @@ def bundle_summary(report: dict) -> dict | None:
             art_s = " · 산출물 %s(%sB)" % (os.path.basename(art), os.path.getsize(art))
         except OSError:
             art_s = " · 산출물 %s(없음)" % os.path.basename(art)
-    ok = bool(v.get("ok")) and not failed and gate_s != "불통과"
+    # 270102 오푸스 감사: 완료 기준 충족(통과/이미충족)까지 확인
+    ok = bool(v.get("ok")) and not failed and gate_s != "불통과" and crit in ("통과", "이미충족")
     verdict = "PASS" if ok else ("BLOCKED" if (checks or v.get("reason")) else "EMPTY")
     ticket = str(r.get("ticket") or r.get("query") or "-")
     line = "[묶음검증] %s | %s | 검증 %d/%d%s | 완료기준 %s · rc게이트 %s | 실행 %s | 상태 %s / %s%s" % (

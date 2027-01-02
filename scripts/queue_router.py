@@ -87,11 +87,51 @@ def _get_queue_router_ssot():
 _QR_SSOT = _get_queue_router_ssot()
 
 
-# HUMAN_APPROVAL_GATE (#12 n8n): require explicit approval on irreversible actions
-HUMAN_APPROVAL_WORDS = ('삭제', '결제', '발송', '재시작', 'delete', 'payment', 'restart')
+# HUMAN_APPROVAL_GATE (#12 n8n): 사전 승인은 고위험 예외만 (2027-01-02 전 코어 자율 실행 10원칙 §20)
+# 기본값 = 자율 실행. 조사·코드수정·문서·티켓발급·테스트는 승인 없이 진행한다.
+# 롤백: AUTONOMY10_APPROVAL_V1=0 → 옛 단어 목록(삭제·결제·발송·재시작) 그대로.
+AUTONOMY10_APPROVAL = os.getenv("AUTONOMY10_APPROVAL_V1", "1") != "0"
+HUMAN_APPROVAL_WORDS = ('삭제', '결제', '발송', '재시작', 'delete', 'payment', 'restart')  # 옛 목록(롤백용)
+APPROVAL_EXCEPTION_KINDS = {
+    "삭제": ("삭제", "영구삭제", "영구 삭제", "delete", "rm -rf", "rm -r "),
+    "결제": ("결제", "payment", "유료 구매", "충전"),
+    "비밀정보": ("비밀번호", "비밀정보", "비밀값", "secret", "api_key", "api key", "access token",
+              "자격증명", "credential", "토큰 발급", "키 발급"),
+    "핵심설정": ("핵심 설정", "핵심설정", "systemd", "재시작", "restart", "config.yaml", "방화벽", "포트 변경"),
+    "외부전송": ("발송", "공개 게시", "외부 전송", "외부전송", "push 알림"),
+}
+def approval_exception_kind(text: str) -> str:
+    # 270102: 단어 언급(삭제 금지 조사·결제 코드 분석)은 승인 대상이 아니다.
+    # 중앙 판정기(human_approval_gate.classify)와 같은 안전 맥락 규칙을 쓴다.
+    t = (text or "").lower()
+    try:
+        import sys as _sys
+        _td = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools")
+        if _td not in _sys.path: _sys.path.insert(0, _td)
+        import human_approval_gate as _hag
+        _cats = _hag.classify(t)
+        if _cats:
+            return {"비밀": "비밀정보", "발송": "외부전송", "재시작": "핵심설정"}.get(_cats[0], _cats[0])
+        for kind, words in APPROVAL_EXCEPTION_KINDS.items():
+            for w in words:
+                _start = 0
+                while True:
+                    _i = t.find(w, _start)
+                    if _i < 0: break
+                    if not _hag.occurrence_is_safe_mention(t, _i, _i + len(w)):
+                        return kind
+                    _start = _i + len(w)
+        return ""
+    except Exception:
+        for kind, words in APPROVAL_EXCEPTION_KINDS.items():
+            if any(w in t for w in words):
+                return kind
+        return ""
 def needs_human_approval(text: str) -> bool:
-    t = (text or '').lower()
-    return any(w in t for w in HUMAN_APPROVAL_WORDS)
+    if not AUTONOMY10_APPROVAL:
+        t = (text or '').lower()
+        return any(w in t for w in HUMAN_APPROVAL_WORDS)
+    return bool(approval_exception_kind(text))
 _APPROVAL_GATE_READY = needs_human_approval('삭제') is True
 
 

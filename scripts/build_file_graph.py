@@ -117,6 +117,15 @@ def main():
     OUT_MD.write_text("\n".join(lines), encoding="utf-8")
     print(f"filled_doing={filled_doing} filled_wait={filled_wait} nodes={len(nodes)} locked={sum(1 for n in nodes if n['locked'])}")
 
+    # GF-OSS-WIRE Wave 1 (270101-423) — 롤백: GF_OSS_WIRE_V1=0
+    if os.environ.get("GF_OSS_WIRE_V1", "1") != "0":
+        try:
+            import gf_oss_wire
+            w1 = gf_oss_wire.run_wave1_incremental()
+            print(f"gf_oss_wire={json.dumps(w1, ensure_ascii=False)}")
+        except Exception as exc:
+            print(f"gf_oss_wire_err={exc}")
+
 
 if __name__ == "__main__":
     main()

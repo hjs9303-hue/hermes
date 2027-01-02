@@ -59,11 +59,39 @@ def _eapproval_add_guard_on():
     return str(os.environ.get("QB_EAPPROVAL_ADD_GUARD_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
 
 
+def _normalize_bare_target_file(a):
+    """261231-791 2단계 입구계약: --file 맨이름이 알려진 뿌리에서 유일하게 실재하면
+    절대경로로 바꿔 신규 맨이름 유입을 막는다. 모호·없음·쉼표목록은 그대로 둔다.
+    롤백: QB_BARE_TARGET_ABS_V1=0"""
+    if str(os.environ.get("QB_BARE_TARGET_ABS_V1", "1")).strip().lower() in ("0", "false", "off", "no"):
+        return a
+    try:
+        name = str(getattr(a, "file", "") or "").strip()
+        if not name or "/" in name or "," in name or " " in name:
+            return a
+        roots = [os.path.expanduser("~/.hermes/scripts"),
+                 os.path.expanduser("~/.hermes/services/runtime/dashboard/static")]
+        hits = []
+        for root in roots:
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = [d for d in dirnames if d not in ("__pycache__", "_archive", "backups", "node_modules")]
+                if name in filenames:
+                    hits.append(os.path.join(dirpath, name))
+                    if len(hits) > 1:
+                        return a
+        if len(hits) == 1:
+            a.file = hits[0]
+    except Exception:
+        pass
+    return a
+
 def cmd_add(*args, **kwargs):  # QB_STRANGLER_V1
     import sys as _s
     from qb_modules import qb_add as _m
     _qb_mod = _s.modules[__name__]
     _a = args[0] if args else kwargs.get("a")
+    if _a is not None:
+        _normalize_bare_target_file(_a)
     _is_eapproval = (
         _eapproval_add_guard_on()
         and _a is not None
@@ -207,7 +235,7 @@ _COMMENT_SECTION = "## 댓글 / 의견"
 # queue.db filename(색인)을 root 와 단순 결합하면 절대경로·../·심링크로 root 밖 파일을 읽을 수 있다.
 # 허용: 상대경로 + 첫 칸 대기/진행중/보류/완료/제안함/취소 + ..·dot·.bak 금지
 #       + 구성요소 심링크 거부 + resolve() 가 rootp 안. 롤백: COMMENT_SCOPE_GUARD_V1=0.
-_COMMENT_SAFE_TOPDIRS = ("대기", "진행중", "보류", "완료", "제안함", "취소")
+_COMMENT_SAFE_TOPDIRS = ("대기", "진행중", "보류", "완료", "제안함", "취소", "결정대기", "시간대기")  # 2027-01-02 3칸 편입
 
 
 def _comment_scope_guard_on():
@@ -315,7 +343,7 @@ def _comment_find_ticket(root, tid):
                 raise LookupError("comment_ticket_not_indexed")
         except Exception:
             pass  # queue.db 조회 불가 시 기존 rglob 경로로 폴백
-    dirs = [_qb_Path(root) / d for d in ("대기", "진행중", "보류", "완료")]
+    dirs = [_qb_Path(root) / d for d in ("대기", "진행중", "보류", "완료", "결정대기", "시간대기")]  # 2027-01-02 3칸 편입
     cands, others = [], []
     for d in dirs:
         if not d.exists():
@@ -572,7 +600,44 @@ def create_from_pool(root, who, no_event=False):
 _qbr_orig_cmd_next = cmd_next
 
 
+def _claim_meta_backfill_throttled():
+    # 261231-791 stage1: direct-created waiting tickets bypass write_fm refresh and
+    # daily backfill leaves claimable/prereq stale up to a day (2027-01-02: missing 10/3,
+    # claimable=true while ready=false 1). Reuse existing backfill, throttled 10min,
+    # fail-open. Rollback: CLAIM_META_BACKFILL_NEXT_V1=0.
+    try:
+        if str(os.environ.get("CLAIM_META_BACKFILL_NEXT_V1", "1")).strip() == "0":
+            return
+        import time as _t791
+        _stamp = Path.home() / ".hermes" / "state" / "claim_meta_backfill_next_last"
+        _now = _t791.time()
+        try:
+            if _now - _stamp.stat().st_mtime < 600:
+                return
+        except Exception:
+            pass
+        _stamp.parent.mkdir(parents=True, exist_ok=True)
+        _stamp.write_text(str(int(_now)), encoding="utf-8")
+        import subprocess as _sp791
+        # 2027-01-02 15:43 실측: 백필 실소요 11.48초 > timeout 10초라 중간 종료되고
+        # 선행 스탬프가 10분 재시도를 막아 claimable없음이 재발했다. 제한을 30초로
+        # 늘리고, 실패·시간초과 때는 스탬프를 지워 다음 claim/next에서 바로 재시도한다.
+        try:
+            _r791 = _sp791.run([sys.executable, str(Path.home() / ".hermes" / "scripts" / "queue_claim_meta_backfill.py"), "--quiet"],
+                       stdout=_sp791.DEVNULL, stderr=_sp791.DEVNULL, timeout=30, check=False)
+            if _r791.returncode != 0:
+                _stamp.unlink(missing_ok=True)
+        except Exception:
+            try:
+                _stamp.unlink(missing_ok=True)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
 def cmd_next(a):
+    _claim_meta_backfill_throttled()
     try:
         _rn_who = str(getattr(a, "who", "") or "").strip().lower()
         if _qb_role_filter_on() and _qb_worker_status_role(_rn_who) == "design_only":
@@ -652,6 +717,11 @@ def _hc_v1_resume(a, rc):
 
 def cmd_claim(a):
     """QB_ROLE_FILTER_V1: design_only·role 불일치를 claim 입구에서 먼저 막는다."""
+    # 261231-791 stage1: direct-created tickets bypass write_fm and cmd_next-only
+    # backfill left claimable missing again within an hour (2027-01-02 07:30: 6).
+    # Refresh display meta on the claim write path too (same 10min throttle,
+    # fail-open, rollback CLAIM_META_BACKFILL_NEXT_V1=0).
+    _claim_meta_backfill_throttled()
     if getattr(a, "receipt", ""):
         os.environ["QB_RECEIPT_RUN_ID"] = str(a.receipt).strip()
     try:  # 261228 WORK_CORE_SOURCE_CLOSE_V1: 원천 마감 대기 티켓은 선점 대신 source_close 대상
@@ -674,6 +744,22 @@ def cmd_claim(a):
     except Exception:
         pass
     _rc_claim = _qbr_orig_cmd_claim(a)
+    # 261231-791 stage1: blocked claim paths return None like success, so
+    # sys.exit(None)=0 faked success (measured 2027-01-02: missing ticket
+    # printed blocked yet rc=0). Distinguish by actual state: only a ticket
+    # now in progress under this worker is success; anything else is rc=2.
+    # Rollback: CLAIM_RC_HONEST_V1=0 restores the old None return.
+    if _rc_claim is None and str(os.environ.get("CLAIM_RC_HONEST_V1", "1")).strip() != "0":
+        _rc_ok = False
+        try:
+            _rc_p, _rc_m = find_ticket(_qb_Path(a.root), getattr(a, "id", "") or "")
+            _rc_who = str(getattr(a, "who", "") or "").strip()
+            if _rc_p is not None and "진행중" in _rc_p.parts:
+                _rc_holder = str((_rc_m or {}).get("claimed_by") or (_rc_m or {}).get("leased_by") or "").strip()
+                _rc_ok = (not _rc_who) or _rc_holder == _rc_who or _rc_p.parent.name == _rc_who
+        except Exception:
+            _rc_ok = False
+        _rc_claim = 0 if _rc_ok else 2
     _hc_v1_resume(a, _rc_claim)  # 261229 HANDOFF_CHECKPOINT_V1: 있으면 바로 이어 달리게 안내
     return _rc_claim
 
@@ -1620,6 +1706,16 @@ def main():
             if _wc_v.get("verdict") != "MATCH":
                 print(f"[HOLD work_core] {_wc_tid} 직접 done 영수증 대조 실패 — {_wc_v.get('reason')} (fail-closed 차단)", file=sys.stderr)
                 return 2
+        # 270102-131: 06 종료훅 — run_close_gate 배선(거짓 완료 차단). 롤백: CLOSE_GATE_WIRE_V1=0
+        if a.cmd == "done" and str(os.environ.get("CLOSE_GATE_WIRE_V1", "1")).strip() != "0":
+            try:
+                import unified_health_quota_0tok as _uhq_cg
+                _cg = _uhq_cg.run_close_gate(report_text=str(getattr(a, "summary", "") or ""), safe_followup_remaining=0)
+                if not _cg.get("allowed"):
+                    print(f"[CLOSE_GATE] {getattr(a, 'id', '')} 완료 차단 — {','.join(_cg.get('blocked_reasons') or [])}", file=sys.stderr)
+                    return 2
+            except Exception as _cg_exc:
+                print(f"[CLOSE_GATE] 검사 예외 {type(_cg_exc).__name__} — 통과", file=sys.stderr)
         if _board_opt and a.cmd in _fine_locked_cmds:
             if _lm is None:
                 return _fn(a)

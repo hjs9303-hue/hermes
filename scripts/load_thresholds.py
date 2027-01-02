@@ -9,6 +9,11 @@
   선점(queue_board)      load1>10 일반 선점 차단        — 레인상한 off 구간과 동일(옛 12 폐기: 레인상한에 가려 발동 불가였음)
   무거운작업(server_lock) load1>=10 신규 시작 연기       — 선점 상한과 동일선
   동적워커(dynamic)      base15를 메모리/iowait로 8~22 조정 — 이미 도는 워커의 주기 건너뜀(신규 깨우기와 다름)
+  2027-01-02 TOP②: 동적 상한 정본 DYNAMIC_LIMIT_POLICY + 권장 동시 작업 수 모의 계산 simulate_recommended_concurrency()
+  (롤백: LOAD_LIMIT_SIM_V1=0 → 정본 참조·모의 계산 비활성, dynamic_load_limit 은 옛 식 그대로)
+  2027-01-02 SEC③: DYNAMIC_LIMIT_POLICY['hysteresis'] + dynamic_load_limit_hysteresis()
+  — 부하 악화(상한 하락)는 즉시, 회복(상한 상승)은 여유 마진을 넘을 때만 허용
+  (롤백: LOAD_HYST_V1=0 → prev_limit 가 있어도 기존 식 그대로)
 
 발동 기록: ~/.hermes/state/load_gate_events.jsonl (전환·차단만, 매 검사마다 쌓지 않음)
 fail-open 금지: 부하를 못 읽으면 통과가 아니라 차단 쪽으로 판정하고 기록한다.
@@ -38,6 +43,243 @@ CLAIM_MAX = float(os.environ.get("LOAD_CLAIM_MAX", "28"))         # = LANE_HALF_
 HEAVY_MIN = float(os.environ.get("LOAD_HEAVY_MIN", "24"))
 DYNAMIC_BASE = 15.0
 EVENTS = Path.home() / ".hermes/state/load_gate_events.jsonl"
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 270102 TOP② (LOAD_LIMIT_SIM_V1): 분산/하드코딩된 동적 부하 임계값을 이 한 곳으로 모은다.
+#   - DYNAMIC_LIMIT_POLICY: dynamic_load_limit.get_load_limit 이 참조하는 정본
+#   - SIM_CONCURRENCY_POLICY + simulate_recommended_concurrency(): CPU load·PSI·RAM 여유 기반
+#     권장 동시 작업 수 모의 계산(읽기 전용·상태 무변경, CLI `--simulate`)
+#   - 롤백: LOAD_LIMIT_SIM_V1=0 → dynamic_load_limit 이 옛 하드코딩 식 그대로 동작, 모의 계산 비활성
+# ══════════════════════════════════════════════════════════════════════════════
+
+def load_limit_sim_enabled(env=None):
+    """270102 TOP② 스위치. LOAD_LIMIT_SIM_V1=0 이면 정본 참조·모의 계산을 끈다(1초 롤백)."""
+    _env = env if env is not None else os.environ
+    return str(_env.get("LOAD_LIMIT_SIM_V1", "1")).strip() != "0"
+
+# 2027-01-02 이전 dynamic_load_limit.get_load_limit 식 그대로(순서대로 첫 일치 적용).
+DYNAMIC_LIMIT_POLICY = {
+    "base": DYNAMIC_BASE,
+    "min": 8.0,
+    "max": 22.0,
+    "note": "mem/iowait 조건 순서대로 첫 일치 적용 · floor/ceil 적용 후 반환",
+    "tiers": (
+        {"name": "penalty_low", "match": "any", "mem_below_gb": 2.0, "iowait_above_pct": 30.0, "delta": -5.0, "floor": 8.0, "ceil": None},
+        {"name": "penalty_mid", "match": "any", "mem_below_gb": 3.0, "iowait_above_pct": 20.0, "delta": -3.0, "floor": 10.0, "ceil": None},
+        {"name": "bonus_high", "match": "all", "mem_at_least_gb": 5.0, "iowait_below_pct": 10.0, "delta": 6.0, "floor": None, "ceil": 22.0},
+        {"name": "bonus_warm", "match": "all", "mem_at_least_gb": 4.0, "iowait_below_pct": 15.0, "delta": 4.0, "floor": None, "ceil": 20.0},
+    ),
+    # 270102 SEC③: 부하 상승(악화) vs 회복(완화) 임계값 분리.
+    #   회복 판정은 메모리 여유를 recovery_mem_factor 만큼, iowait 를 recovery_iowait_factor 만큼 불리하게 본다.
+    "hysteresis": {
+        "enabled": True,
+        "recovery_mem_factor": 0.80,
+        "recovery_iowait_factor": 1.25,
+        "note": "악화(하락)는 즉시 · 회복(상승)은 여유 마진을 넘을 때만 · LOAD_HYST_V1=0 롤백",
+    },
+}
+
+SIM_CONCURRENCY_POLICY = {
+    "max_concurrency": 10,      # load_gate NORMAL 밴드 레인 상한과 같은 눈금
+    "psi_cpu_soft_pct": 30.0,
+    "psi_cpu_hard_pct": 60.0,
+    "psi_mem_soft_pct": 10.0,
+    "psi_mem_hard_pct": 30.0,
+    "mem_min_mb": 512.0,        # 바닥선(3트랙 가드 floor 와 동일)
+    "mem_tight_mb": 1024.0,
+    "mem_low_mb": 2048.0,
+}
+
+
+def _tier_matches(tier, mem_gb, iowait_pct):
+    checks = []
+    if tier.get("mem_below_gb") is not None:
+        checks.append(mem_gb < float(tier["mem_below_gb"]))
+    if tier.get("mem_at_least_gb") is not None:
+        checks.append(mem_gb >= float(tier["mem_at_least_gb"]))
+    if tier.get("iowait_above_pct") is not None:
+        checks.append(iowait_pct > float(tier["iowait_above_pct"]))
+    if tier.get("iowait_below_pct") is not None:
+        checks.append(iowait_pct < float(tier["iowait_below_pct"]))
+    if not checks:
+        return False
+    if str(tier.get("match") or "all") == "any":
+        return any(checks)
+    return all(checks)
+
+
+def load_hyst_enabled(env=None):
+    """270102 SEC③ 히스테리시스 스위치. LOAD_HYST_V1=0 이면 회복 마진 없이 기존 식 그대로(1초 롤백)."""
+    _env = env if env is not None else os.environ
+    return str(_env.get("LOAD_HYST_V1", "1")).strip() != "0"
+
+
+def _dynamic_load_limit_raw(base=None, mem_gb=None, iowait_pct=None):
+    """DYNAMIC_LIMIT_POLICY 단일 임계값 식(히스테리시스 없는 원 계산)."""
+    pol = DYNAMIC_LIMIT_POLICY
+    b = float(pol["base"] if base is None else base)
+    if mem_gb is None or iowait_pct is None:
+        return b
+    for tier in pol["tiers"]:
+        if _tier_matches(tier, float(mem_gb), float(iowait_pct)):
+            v = round(b + float(tier["delta"]), 1)
+            if tier.get("floor") is not None:
+                v = max(float(tier["floor"]), v)
+            if tier.get("ceil") is not None:
+                v = min(float(tier["ceil"]), v)
+            return float(v)
+    return b
+
+
+def dynamic_load_limit_hysteresis(base=None, mem_gb=None, iowait_pct=None, prev_limit=None):
+    """히스테리시스(부하 상승 vs 회복 임계값 분리) — 읽기 전용 순수 계산.
+
+    - 악화(계산값이 직전 상한보다 낮아짐)는 즉시 반영한다.
+    - 회복(계산값이 직전 상한보다 높아짐)은 메모리/iowait 에 회복 마진을 적용해 한 번 더 계산하고,
+      그 값도 직전 상한을 넘을 때만 올린다. 못 넘으면 직전 상한을 유지한다.
+    - prev_limit 가 None 이면 상태가 없으므로 기존 식 그대로(첫 계산).
+    - LOAD_HYST_V1=0 이면 prev_limit 가 있어도 기존 식 그대로(롤백).
+    """
+    raw = _dynamic_load_limit_raw(base=base, mem_gb=mem_gb, iowait_pct=iowait_pct)
+    if prev_limit is None or mem_gb is None or iowait_pct is None or not load_hyst_enabled():
+        return raw
+    prev = float(prev_limit)
+    if raw <= prev:
+        return raw  # 악화·동일은 즉시 반영
+    hyst = DYNAMIC_LIMIT_POLICY.get("hysteresis") or {}
+    rec_mem = float(mem_gb) * float(hyst.get("recovery_mem_factor", 0.80))
+    rec_iow = float(iowait_pct) * float(hyst.get("recovery_iowait_factor", 1.25))
+    raw_on_recovery = _dynamic_load_limit_raw(base=base, mem_gb=rec_mem, iowait_pct=rec_iow)
+    if raw_on_recovery > prev:
+        return raw  # 회복 마진까지 통과해야 상한을 올린다
+    return prev  # 회복 보류(직전 상한 유지)
+
+
+def dynamic_load_limit_value(base=None, mem_gb=None, iowait_pct=None, prev_limit=None):
+    """정본 DYNAMIC_LIMIT_POLICY 로 동적 부하 상한을 계산한다(2027-01-02 load 통일).
+    dynamic_load_limit.get_load_limit 이 이 함수를 부른다. 못 계산하면 base.
+    prev_limit 를 주면 히스테리시스(악화 즉시·회복 완만) 적용(LOAD_HYST_V1=0 롤백)."""
+    return dynamic_load_limit_hysteresis(base=base, mem_gb=mem_gb, iowait_pct=iowait_pct, prev_limit=prev_limit)
+
+
+def hysteresis_thresholds():
+    """부하 상승(진입) vs 회복(해제) 임계값을 표로 돌려준다(진단·단위테스트용, 읽기 전용)."""
+    hyst = DYNAMIC_LIMIT_POLICY.get("hysteresis") or {}
+    mf = float(hyst.get("recovery_mem_factor", 0.80))
+    wf = float(hyst.get("recovery_iowait_factor", 1.25))
+    out = {}
+    for t in DYNAMIC_LIMIT_POLICY["tiers"]:
+        d = {}
+        if t.get("mem_below_gb") is not None:
+            d["enter_mem_below_gb"] = float(t["mem_below_gb"])
+            d["exit_mem_at_least_gb"] = round(float(t["mem_below_gb"]) / mf, 2)
+        if t.get("iowait_above_pct") is not None:
+            d["enter_iowait_above_pct"] = float(t["iowait_above_pct"])
+            d["exit_iowait_at_most_pct"] = round(float(t["iowait_above_pct"]) / wf, 2)
+        if t.get("mem_at_least_gb") is not None:
+            d["enter_mem_at_least_gb"] = float(t["mem_at_least_gb"])
+            d["exit_mem_below_gb"] = round(float(t["mem_at_least_gb"]) * mf, 2)
+        if t.get("iowait_below_pct") is not None:
+            d["enter_iowait_below_pct"] = float(t["iowait_below_pct"])
+            d["exit_iowait_at_least_pct"] = round(float(t["iowait_below_pct"]) * wf, 2)
+        out[t["name"]] = d
+    return out
+
+
+def _read_psi_some_avg10(kind):
+    """ /proc/pressure/{kind} 의 some avg10(%). 없거나 못 읽으면 None(읽기 전용). """
+    try:
+        with open("/proc/pressure/%s" % kind, "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("some "):
+                    for tok in line.split():
+                        if tok.startswith("avg10="):
+                            return float(tok.split("=", 1)[1])
+    except Exception:
+        return None
+    return None
+
+
+def simulate_recommended_concurrency(*, load=None, mem_mb=None, cpu_psi=None, mem_psi=None,
+                                      io_psi=None, limit=None):
+    """현재 CPU load·PSI·RAM 여유로 권장 동시 작업 수를 모의 계산한다(읽기 전용·상태 무변경).
+
+    - 롤백: LOAD_LIMIT_SIM_V1=0 → 계산하지 않고 enabled=False 반환.
+    - load/mem_mb/cpu_psi/mem_psi/io_psi 를 주면 그 값으로 계산(단위테스트용), None 이면 현재값 측정.
+    - CPU load 는 정본 깨우기 상한 WAKE_HIGH 대비 비율로 축소, CPU·메모리 PSI 와 RAM 여유로 추가 축소.
+    - 부하/메모리를 못 읽으면 fail-closed(권장 0). PSI 는 못 읽으면 그 항목만 건너뛴다.
+    """
+    if not load_limit_sim_enabled():
+        return {"enabled": False, "ok": False, "read_only": True, "recommended": None,
+                "reason": "LOAD_LIMIT_SIM_V1=0 (롤백)"}
+    pol = SIM_CONCURRENCY_POLICY
+    if load is None:
+        load = load_value()
+    if mem_mb is None:
+        mem_mb = mem_available_mb()
+    if cpu_psi is None:
+        cpu_psi = _read_psi_some_avg10("cpu")
+    if mem_psi is None:
+        mem_psi = _read_psi_some_avg10("memory")
+    if io_psi is None:
+        io_psi = _read_psi_some_avg10("io")
+    lim = float(WAKE_HIGH if limit is None else limit)
+    steps = []
+    out = {
+        "enabled": True, "ok": False, "read_only": True, "recommended": None,
+        "max_concurrency": int(pol["max_concurrency"]),
+        "inputs": {
+            "load": None if load is None else round(float(load), 2),
+            "load_limit": round(lim, 2),
+            "cpu_psi_avg10": cpu_psi, "mem_psi_avg10": mem_psi, "io_psi_avg10": io_psi,
+            "mem_available_mb": mem_mb,
+        },
+        "steps": steps, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+    if load is None or mem_mb is None:
+        out["reason"] = "load_unreadable_fail_closed" if load is None else "mem_unreadable_fail_closed"
+        out["recommended"] = 0
+        return out
+    load = float(load)
+    mem_mb = float(mem_mb)
+    cap = int(pol["max_concurrency"])
+    steps.append("base=%d" % cap)
+    if lim <= 0 or load >= lim:
+        cap = 0
+        steps.append("load %g>=%g -> 0" % (load, lim))
+    else:
+        scaled = int(round(pol["max_concurrency"] * (1.0 - load / lim)))
+        cap = max(1, min(cap, scaled))
+        steps.append("load %g/%g -> %d" % (load, lim, cap))
+    if cpu_psi is not None:
+        cpu_psi = float(cpu_psi)
+        if cpu_psi >= float(pol["psi_cpu_hard_pct"]):
+            cap = min(cap, 1)
+            steps.append("cpu_psi %g>=%g -> %d" % (cpu_psi, pol["psi_cpu_hard_pct"], cap))
+        elif cpu_psi >= float(pol["psi_cpu_soft_pct"]):
+            cap = min(cap, max(1, cap // 2))
+            steps.append("cpu_psi %g>=%g -> %d" % (cpu_psi, pol["psi_cpu_soft_pct"], cap))
+    if mem_psi is not None:
+        mem_psi = float(mem_psi)
+        if mem_psi >= float(pol["psi_mem_hard_pct"]):
+            cap = min(cap, 1)
+            steps.append("mem_psi %g>=%g -> %d" % (mem_psi, pol["psi_mem_hard_pct"], cap))
+        elif mem_psi >= float(pol["psi_mem_soft_pct"]):
+            cap = min(cap, max(1, cap // 2))
+            steps.append("mem_psi %g>=%g -> %d" % (mem_psi, pol["psi_mem_soft_pct"], cap))
+    if mem_mb < float(pol["mem_min_mb"]):
+        cap = 0
+        steps.append("mem %g<%gMB -> 0" % (mem_mb, pol["mem_min_mb"]))
+    elif mem_mb < float(pol["mem_tight_mb"]):
+        cap = min(cap, 1)
+        steps.append("mem %g<%gMB -> %d" % (mem_mb, pol["mem_tight_mb"], cap))
+    elif mem_mb < float(pol["mem_low_mb"]):
+        cap = min(cap, 2)
+        steps.append("mem %g<%gMB -> %d" % (mem_mb, pol["mem_low_mb"], cap))
+    out["ok"] = True
+    out["recommended"] = max(0, min(int(pol["max_concurrency"]), int(cap)))
+    out["reason"] = "ok"
+    return out
 
 def load1():
     """(값, 오류). 못 읽으면 (None, 사유) — 호출부는 차단 쪽으로 판정한다. 261227: load_gate 정본."""
@@ -93,7 +335,7 @@ def table():
         ("레인상한 lane_cap", f"<={LANE_FULL_MAX} 전원 / ~{LANE_HALF_MAX} 절반 / >{LANE_HALF_MAX} 긴급만"),
         ("선점 queue_board", f">{CLAIM_MAX} 일반 차단 (prio0/1 통과)"),
         ("무거운작업 server_lock", f">={HEAVY_MIN} 신규 시작 연기"),
-        ("동적워커 dynamic_load_limit", f"base{DYNAMIC_BASE} 메모리/iowait 조정 8~22"),
+        ("동적워커 dynamic_load_limit", f"base{DYNAMIC_BASE} 메모리/iowait 조정 {DYNAMIC_LIMIT_POLICY['min']:g}~{DYNAMIC_LIMIT_POLICY['max']:g}"),
     ]
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -425,6 +667,10 @@ def guard_status():
 
 
 if __name__ == "__main__":
+    import sys
+    if "--simulate" in sys.argv:
+        print(json.dumps(simulate_recommended_concurrency(), ensure_ascii=False, indent=2))
+        raise SystemExit(0)
     l, err = load1()
     print(f"load1={l} {err}")
     for k, v in table():

@@ -48,8 +48,8 @@ ORDER_MATCH_FLAG_ENV = "ORDER_DELIVERY_MATCH_V1"   # 1=발주↔납품 현황 �
 LIVE_CLAIMS_FLAG_ENV = "BOARD_LIVE_CLAIMS_V1"
 PACK_TXT_PREFIXES = ("CODEPACK_", "REVIEW_ONLY_")
 DEFAULT_CONTENT_DIRS = (
-    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/코덱스_함",
-    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/제미나이_함",
+    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함",
+    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함",
     "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/총괄_함",
 )
 REF_NAME_PREFIXES = ("ASK_", "REQ_", "GUIDE_", "NEED_", "REVIEW_ONLY_")

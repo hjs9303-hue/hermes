@@ -1212,9 +1212,15 @@ def _tb_rt_select(payload, t, subs, source, summary, ticket, msg_id):
     try:
         subs_l = [str(w) for w in (subs or []) if str(w or "").strip()]
         _max = _rt.impact_wake_max()
-        if payload.get("force_all") is True or _rt.is_emergency(t, summary, payload):
+        _broadcast = False
+        try:
+            _broadcast = _rt.is_broadcast_announcement(t, summary, payload)
+        except Exception:
+            _broadcast = False
+        if payload.get("force_all") is True or _broadcast or _rt.is_emergency(t, summary, payload):
             _sel = {"override": True, "applied": False,
-                    "mode": ("force_all" if payload.get("force_all") is True else "emergency"),
+                    "mode": ("force_all" if payload.get("force_all") is True
+                             else "broadcast_all" if _broadcast else "emergency"),
                     "targets": subs_l, "skipped": [], "explicit": [], "impacted": [],
                     "notify_count": 0, "max": _max}
             _rt.remember_selection(msg_id, _sel)

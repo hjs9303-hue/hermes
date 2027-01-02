@@ -11,6 +11,7 @@
       <a class="app-tab" href="/patchnotes.html" data-nav="patchnotes">패치노트</a>
     </nav>
 
+
         <!-- 실시간 파이프라인 진행 상태 알림 영역 -->
         <div id="pipeline-jobs-banner" style="display: none; margin-bottom: 16px;"></div>
 
@@ -164,3 +165,5 @@
 
 <!-- 홈 · 중요한 것만 바로가기 도식으로 (2026-12-13) -->
 <div id="tab-home" class="view-content active">
+<!-- 261231 슬롯1: neon_ss_261231 히어로·배너 드롭인 (롤백 ?neon_assets=0 / /shared/neon_hero_261231.js NEON_ENABLED=false) --><script src="/shared/neon_hero_261231.js?v=261231" data-neon-hero="app_01_dashboard_home" data-neon-anchor="inline"></script>
+

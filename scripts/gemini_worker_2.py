@@ -499,6 +499,11 @@ def find_tickets() -> list[Path]:
                 if not _rtg.acquire_claim_lock(p.stem, WHO, 30): continue
             except Exception:
                 pass
+            try:
+                import agent_state as _ast
+                _ast.set_state(WHO, "busy", ticket=str(meta.get("id") or p.stem))
+            except Exception:
+                pass
             out.append(p)
     return out
 
@@ -524,6 +529,27 @@ def _with_five(meta, body, report, failure="없었음, 보고서가 만들어져
     except Exception:
         return body
 
+def _gf_prepacket(title, body, files_raw=""):
+    """270101-411: 사전조사 패킷(조사지도 TOP3·부품맵·영향도) 자동주입.
+    기존 free_preflight.find_core_kit_context 재사용, 1500자 상한, 실패 시 빈 문자열.
+    롤백 GF_PREPACKET_V1=0."""
+    if os.environ.get("GF_PREPACKET_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+        return ""
+    try:
+        _sd = os.path.dirname(os.path.abspath(__file__))
+        if _sd not in sys.path:
+            sys.path.insert(0, _sd)
+        import free_preflight as _fp
+        _paths = [x.strip().strip('"').strip("'") for x in str(files_raw or "").replace(";", ",").split(",")]
+        _paths = [x for x in _paths if x and x.lower() not in ("auto", "any", "none")]
+        _lines = _fp.find_core_kit_context((str(title or "") + "\n" + str(body or "")[:400]).strip(), paths=_paths) or []
+        _txt = "\n".join(str(x) for x in _lines if str(x).strip()).strip()
+        if not _txt:
+            return ""
+        return "\n\n[사전조사 패킷 — 이미 조사된 것, 다시 조사하지 말고 재사용]\n" + _txt[:1500] + "\n"
+    except Exception:
+        return ""
+
 def build_prompt(meta: dict, body: str) -> str:
     title = meta.get("title", "")
     tid = meta.get("id", "")
@@ -532,7 +558,8 @@ def build_prompt(meta: dict, body: str) -> str:
         "관리자 임무: 총괄팀 업무 전반을 맡아. 구조를 파악하고 개선점을 제안하고, 완료 보고를 증거로 검수하고, 가짜 완료를 걸러내고, 막힌 일의 뿌리 원인을 5Why로 따지고, 다음 담당자와 순서를 제안하고, 제안함 의견을 판정해. "
         "돈 쓰기, 지우기, 비밀번호, 보안, 큰 구조 변경은 혼자 결정하지 말고 총괄팀에 올려. 자기 일은 자기가 검수하지 마.\n"
         f"티켓: {tid} {title}\n\n"
-        f"{body}\n\n"
+        f"{body}\n"
+        f"{_gf_prepacket(title, body, meta.get('files') or meta.get('target_file') or '')}\n"
         "규칙:\n"
         "- 작업 폴더는 /home/fred9303/work_staging/gemini_2 이야. 먼저 여기서 일하고, 결과 파일을 NAS 경로로 옮겨.\n"
         "- 결과물은 순수 UTF-8 마크다운으로 써. JSON으로 감싸지 마.\n"
@@ -1502,6 +1529,7 @@ def run_codex_auto_cycle(worker_id: str = "codex_auto") -> int:
         f"티켓 {tid}: {title}\n"
         f"규칙: 비밀 파일(.env, auth.json, *.key) 읽기 금지, /mnt/nas_10tb/인우/ 접근 금지, 유료 결제/API키 사용 금지.\n\n"
         f"{cbody[:3000]}"
+        f"{_gf_prepacket(title, cbody, cmeta.get('files') or cmeta.get('target_file') or '')}"
     )
     # 270101 DYNLOOP-WIRE: router_core dyn_loop 결정(강도·단계·교차검증·재시도·배정 추천)을
     # 실제 실행기에 전달한다. 배정 추천은 기록만 한다(작업권은 이미 이 슬롯이 선점함 — 재배정 금지).
@@ -1771,6 +1799,21 @@ def main() -> int:
     def _aimd_allow_gw():
         if os.environ.get("GEMINI_WORKER_AIMD_GATE_V1", "1") == "0":
             return True, ""
+        if os.environ.get("PARALLEL_CONCURRENCY_VIEW_V1", "1") != "0":
+            try:
+                _sd_g = os.path.dirname(os.path.abspath(__file__))
+                if _sd_g not in sys.path:
+                    sys.path.insert(0, _sd_g)
+                import load_gate as _lgg
+                _cv_g = _lgg.concurrency_view()
+                if _cv_g.get("ok"):
+                    if _cv_g.get("allowed") is False or _cv_g.get("ai_valid") is not True or _cv_g.get("hard_blocked"):
+                        return False, "AIMD 레인 여유 없음(진행중 %s/%s)" % (_cv_g.get("active_leases"), _cv_g.get("budget"))
+                    if int(_cv_g.get("new_starts") or 0) <= 0:
+                        return False, "AIMD 레인 여유 없음(진행중 %s/%s)" % (_cv_g.get("active_leases"), _cv_g.get("budget"))
+                    return True, ""
+            except Exception:
+                pass
         try:
             _sd_g = os.path.dirname(os.path.abspath(__file__))
             if _sd_g not in sys.path:

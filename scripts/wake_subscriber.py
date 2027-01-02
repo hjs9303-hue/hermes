@@ -11,6 +11,45 @@ try:
 except Exception:
     is_pickle1 = lambda n: str(n or "").strip().lower() in ("pickle", "pickle_1")
     decide_wake = lambda rec, name="pickle": {"allow": True, "reason": "gate 없음", "route": None}
+# 270102: 0토큰 깨우기 쿨다운 가드 연결 (wake_cooldown_guard_0tok.py)
+# 롤백: WAKE_GUARD_0TOK=0 → 가드 내부 pass-through. import/호출 실패해도 깨우기 루프는 그대로 돈다.
+try:
+    from wake_cooldown_guard_0tok import (
+        before_wake as _wg_before_wake,
+        record_failure as _wg_record_failure,
+        record_success as _wg_record_success,
+    )
+except Exception as _wg_imp_exc:
+    _wg_before_wake = _wg_record_failure = _wg_record_success = None
+    print("wake_guard_import_fallback", str(_wg_imp_exc)[:80], flush=True)
+
+
+def _wake_guard_before(who):
+    if _wg_before_wake is None:
+        return {"allow": True, "action": "import_fallback"}
+    try:
+        return _wg_before_wake(who)
+    except Exception as _wg_exc:
+        print("wake_guard_before_error", str(_wg_exc)[:80], flush=True)
+        return {"allow": True, "action": "guard_error_fallback"}
+
+
+def _wake_guard_failure(who, reason):
+    if _wg_record_failure is None:
+        return
+    try:
+        _wg_record_failure(who, reason)
+    except Exception as _wg_exc:
+        print("wake_guard_failure_record_error", str(_wg_exc)[:80], flush=True)
+
+
+def _wake_guard_success(who):
+    if _wg_record_success is None:
+        return
+    try:
+        _wg_record_success(who)
+    except Exception as _wg_exc:
+        print("wake_guard_success_record_error", str(_wg_exc)[:80], flush=True)
 # 261220-1051: 인자가 있으면 상시 대기에 들어가지 않는다(도움말 확인하다 중복 기동 방지)
 if __name__ == "__main__" and len(sys.argv) > 1:
     if sys.argv[1] in ("-h", "--help"):
@@ -457,8 +496,15 @@ def _nerve_tick():
             if not target or target in SKIP_WHO:
                 nb.ack(ev.get("event_id"), "wake_subscriber", stream_id=ev.get("stream_id"))
                 continue
+            _gd = _wake_guard_before(target)
+            if not _gd.get("allow", True):
+                record_wake_fail(target, "wake_guard_block:" + str(_gd.get("action") or "blocked"))
+                _wlog("wake_guard_block %s nerve:%s %s" % (target, etype, _gd.get("action")))
+                nb.ack(ev.get("event_id"), "wake_subscriber", stream_id=ev.get("stream_id"))
+                continue
             if _lock_held(target):
                 record_wake_fail(target, "nerve_lock_held")
+                _wake_guard_failure(target, "nerve_lock_held")
                 nb.ack(ev.get("event_id"), "wake_subscriber", stream_id=ev.get("stream_id"))
                 continue
             if not nb.acquire_inflight(target, ev.get("event_id")):
@@ -479,11 +525,13 @@ def _nerve_tick():
                 )
                 r.hset("q:team:woken", target, now_ts)
                 r.hdel("q:team:wake_fail", target)
+                _wake_guard_success(target)
                 _wk_record("nerve:" + etype.lower())
                 nb.ack(ev.get("event_id"), "wake_subscriber", stream_id=ev.get("stream_id"))
                 print("nerve_wake", etype, target, ev.get("ticket") or "", flush=True)
             except Exception as exc:  # noqa: BLE001
                 record_wake_fail(target, "nerve_spawn_error:%s" % str(exc)[:80])
+                _wake_guard_failure(target, "nerve_spawn_error:%s" % str(exc)[:80])
     except Exception as exc:  # noqa: BLE001
         print("nerve_tick_error", str(exc)[:120], flush=True)
 
@@ -608,10 +656,17 @@ def main():
             continue
         if _why.startswith("gate->muse"):
             print("pickle1 gate -> 총괄팀(muse)에게 넘김:", _why, flush=True)
+        # 270102: 0토큰 깨우기 쿨다운 가드 — 실패 반복 대상의 중복 재시도 차단(스킵, 재큐잉 없음)
+        _gd = _wake_guard_before(who)
+        if not _gd.get("allow", True):
+            record_wake_fail(who, "wake_guard_block:" + str(_gd.get("action") or "blocked"))
+            _wlog("wake_guard_block %s %s" % (who, _gd.get("action")))
+            continue
         now = time.time()
         cd = PICKLE1_COOLDOWN if is_pickle1(who) else COOLDOWN
         if now - last.get(who, 0) < cd:
             record_wake_fail(who, "cooldown_skip")  # 261220-WAKE2
+            _wake_guard_failure(who, "cooldown_skip")
             _enqueue_retry(who, payload, "cooldown_skip")
             continue
         # 이미 티켓 들고 있으면 깨우지 않음
@@ -628,6 +683,7 @@ def main():
             if not _g.get("allowed", True) and not (_bypass and _mem_ok):
                 _lgr = "load_gate_skip:" + str(_g.get("reason") or "")
                 record_wake_fail(who, _lgr)  # 261220-WAKE2
+                _wake_guard_failure(who, _lgr)
                 _enqueue_retry(who, payload, _lgr)
                 continue
         except Exception:
@@ -635,6 +691,7 @@ def main():
         # 261220-WAKE2: flock 잠금 중이면 기동해도 무반응인데 woken 으로 오기록하던 구멍 차단
         if _lock_held(who):
             record_wake_fail(who, "lock_held")
+            _wake_guard_failure(who, "lock_held")
             _enqueue_retry(who, payload, "lock_held")
             continue
         try:
@@ -663,6 +720,7 @@ def main():
                 r.hdel("q:team:wake_fail", who)
             except Exception:
                 pass
+            _wake_guard_success(who)  # 270102: 깨우기 성공 → 가드 상태 초기화
             if _real_ack_v1():
                 # 261226-224: Popen 직후 가짜 ACK 중단 — '실행' 상태만 남기고 실제 입력/실행 증거는 agent_wake_run.py가 갱신
                 _set_msg_state(who, _eid, "실행", pid=_proc.pid)
@@ -673,6 +731,7 @@ def main():
                 _auto_ack_delivered(who, _eid)  # 261225-87탄: 배달 성공 = 자동 ack
         except Exception as e:
             record_wake_fail(who, "spawn_error:" + str(e)[:80])
+            _wake_guard_failure(who, "spawn_error:" + str(e)[:80])
             _enqueue_retry(who, payload, "spawn_error:" + str(e)[:80])
 
 if __name__ == "__main__":

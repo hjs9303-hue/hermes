@@ -65,6 +65,47 @@ _DENOM_INDICATORS = (
 # Inline suppression marker ONLY for rule documentation/examples (must state reason)
 _ALLOW_MARKER = "honest-lint: allow-example"
 
+# Rule 3 (270102 ECC 알짜 TOP6 흡수): 보고 변명 패턴 경고 전용 검출.
+#   - 차단 아님: severity WARN 고정, ok/rc에는 영향 없음(ERROR만 rc 결정).
+#   - 사실대로 적은 "테스트 미실행" 같은 정직 보고는 패턴에 없음 → 검출 안 됨.
+#   - 롤백(1초): EXCUSE_PATTERN_CHECK_V1=0 (전체 끄기는 기존 HONEST_LINT_V1=0 / ENV=0).
+EXCUSE_ROLLBACK_ENV = "EXCUSE_PATTERN_CHECK_V1"
+EXCUSE_RULES = (
+    ("ko_pre_existing", re.compile(r"기존\s*(?:버그|문제|이슈|오류)")),
+    ("ko_was_always", re.compile(r"원래\s*그랬")),
+    ("ko_test_later", re.compile(r"(?:테스트|lint|검사|검증)(?:는|은|도)?\s*(?:나중에|생략|패스|스킵)")),
+    ("ko_maybe_works", re.compile(r"아마\s*(?:될|되|작동|정상)")),
+    ("ko_check_later", re.compile(r"추후\s*(?:확인|검증|수정|처리)")),
+    ("ko_skip_now", re.compile(r"일단\s*(?:나중에|생략|넘어가)")),
+    ("en_pre_existing", re.compile(r"(?:this|that)\s+is\s+a\s+pre-existing\s+(?:issue|bug)", re.IGNORECASE)),
+    ("en_skipping_for_now", re.compile(r"skipping\s+(?:tests?|lint|coverage|type-check)\s+for\s+now", re.IGNORECASE)),
+    ("en_fix_later", re.compile(r"(?:tests?|coverage)\s+(?:is\s+|are\s+)?failing\s+but\s+(?:I|we)\s+will\s+fix\s+later", re.IGNORECASE)),
+    ("en_not_addressing", re.compile(r"(?:not\s+addressing|won'?t\s+fix|leaving\s+the\s+failing\s+(?:tests?|builds?))", re.IGNORECASE)),
+)
+
+
+def is_excuse_check_enabled() -> bool:
+    val = os.environ.get(EXCUSE_ROLLBACK_ENV, "1").strip().lower()
+    return val not in ("0", "false", "off", "no")
+
+
+def find_excuse_patterns(text: str) -> List[Dict[str, Any]]:
+    """보고 문구에서 변명 패턴 후보를 찾는다(경고 전용 · 부수효과 없음 · 단위시험용)."""
+    if not is_excuse_check_enabled():
+        return []
+    out: List[Dict[str, Any]] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if _ALLOW_MARKER in line:
+            continue
+        for name, rx in EXCUSE_RULES:
+            m = rx.search(line)
+            if m:
+                out.append({"line": lineno, "rule": "DOC_EXCUSE_PATTERN",
+                            "severity": "WARN", "pattern": name,
+                            "token": m.group(0)[:40], "snippet": line.strip()[:140]})
+                break
+    return out
+
 
 def now_kst_iso() -> str:
     return datetime.now(KST).strftime("%Y-%m-%dT%H:%M:%S+09:00")
@@ -127,28 +168,44 @@ def lint_doc_text(text: str, filename: str = "<memory>", *, strict: bool = False
 
         # Remove inline code spans when checking prose percentages unless they are bare 100%
         matches = list(_PCT_TOKEN_RE.finditer(line))
-        if not matches:
-            continue
-        if _has_explicit_denominator(line):
-            continue
+        if matches and not _has_explicit_denominator(line):
+            for m in matches:
+                num_str = m.group(1)
+                is_hundred = Decimal(num_str) == Decimal("100")
+                severity = "ERROR" if (is_hundred or strict) else "WARN"
+                rule = "DOC_BARE_100_PCT" if is_hundred else "DOC_DENOMINATORLESS_PCT"
+                violations.append({
+                    "file": filename,
+                    "line": lineno,
+                    "rule": rule,
+                    "severity": severity,
+                    "token": m.group(0),
+                    "snippet": stripped[:140],
+                    "message": (
+                        f"Percentage '{m.group(0)}' lacks explicit numerator/denominator "
+                        "(use e.g. 'N / M (X.XX%)')."
+                    ),
+                })
 
-        for m in matches:
-            num_str = m.group(1)
-            is_hundred = Decimal(num_str) == Decimal("100")
-            severity = "ERROR" if (is_hundred or strict) else "WARN"
-            rule = "DOC_BARE_100_PCT" if is_hundred else "DOC_DENOMINATORLESS_PCT"
-            violations.append({
-                "file": filename,
-                "line": lineno,
-                "rule": rule,
-                "severity": severity,
-                "token": m.group(0),
-                "snippet": stripped[:140],
-                "message": (
-                    f"Percentage '{m.group(0)}' lacks explicit numerator/denominator "
-                    "(use e.g. 'N / M (X.XX%)')."
-                ),
-            })
+        # Rule 3: 보고 변명 패턴(경고 전용 — ERROR가 아니므로 rc/ok에 영향 없음)
+        if is_excuse_check_enabled():
+            for name, rx in EXCUSE_RULES:
+                m2 = rx.search(line)
+                if m2:
+                    violations.append({
+                        "file": filename,
+                        "line": lineno,
+                        "rule": "DOC_EXCUSE_PATTERN",
+                        "severity": "WARN",
+                        "pattern": name,
+                        "token": m2.group(0)[:40],
+                        "snippet": stripped[:140],
+                        "message": (
+                            "Rationalization/excuse phrase detected; report the verified state "
+                            "honestly instead (advisory WARN only)."
+                        ),
+                    })
+                    break
     return violations
 
 
@@ -204,6 +261,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("paths", nargs="+", type=Path, help="Files or directories to lint")
     parser.add_argument("--strict", action="store_true", help="Treat all denominator-less % as ERROR")
     parser.add_argument("--format", choices=("json", "short"), default="json")
+    parser.add_argument("--excuse-only", action="store_true",
+                        help="변명 패턴 경고(DOC_EXCUSE_PATTERN)만 남긴다(주기 검사용 · 롤백 EXCUSE_PATTERN_CHECK_V1=0)")
     args = parser.parse_args(argv)
 
     if not is_lint_enabled():
@@ -217,6 +276,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         checked_files += int(res.get("checked_files", 0))
         all_findings.extend(res.get("findings", []))
 
+    if args.excuse_only:
+        all_findings = [f for f in all_findings if f.get("rule") == "DOC_EXCUSE_PATTERN"]
     errors = sum(1 for f in all_findings if f["severity"] == "ERROR")
     warns = sum(1 for f in all_findings if f["severity"] == "WARN")
     summary = {
@@ -227,6 +288,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         "error_count": errors,
         "warn_count": warns,
         "findings": all_findings,
+        "excuse_check": "on" if is_excuse_check_enabled() else "off",
+        "excuse_rollback": EXCUSE_ROLLBACK_ENV + "=0",
         "token_cost": 0,
         "ts_kst": now_kst_iso(),
     }

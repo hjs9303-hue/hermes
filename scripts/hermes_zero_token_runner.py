@@ -40,6 +40,23 @@ if os.environ.get("L0_RECIPE_PROMOTE_JOB_V1", "1").strip() != "0":
     _l0_args = ["--input", str(_l0_hist), "--min-success", "3"] if _l0_hist.exists() else ["--min-success", "3"]
     JOBS.append(("L0자동승격", "neon_gaps/l0_recipe_promoter.py", 60, _l0_args))
 
+# 270102-KR1: 한도 잠금 자동 회복 프로브 연결(0토큰 판정·30분 1건 쿨다운은 worker_verdict 내부).
+#   그전에는 CLI 로만 불려 아무도 잠금을 풀지 않아 4시간 상한 잠금이 굳었다. 롤백: LIMIT_PROBE_JOB_V1=0
+if os.environ.get("LIMIT_PROBE_JOB_V1", "1").strip() != "0":
+    JOBS.append(("한도프로브회복", "worker_verdict.py", 30, ["probe-limit"]))
+
+# 270102 D34 ④-3: 미확인 중요 연락만 제한 재전송(30분 주기 · 같은 메시지 24시간 1회 · tray 최대 3건).
+#   기존 team_bus_comms_rt 의 ack_wait·receipt·team:log 를 재사용(새 DB·데몬 0). 롤백: COMM_UNACKED_RESEND_V1=0
+if os.environ.get("COMM_UNACKED_RESEND_V1", "1").strip() != "0":
+    JOBS.append(("미확인연락재전송", "zr_modules/team_bus_comms_rt.py", 30, ["--resend-unacked"]))
+
+# 270102 D34 ③: 검사(검사) 5종 통합 점검 1시간 주기(읽기전용 · 결과 state/gate_d34_inspect.json · VIOLATION 시 rc 1).
+#   기존 zero_guards_top10 의 옵트인 --inspect-gate 만 호출(다른 동작 불변). 롤백: GATE_D34_INSPECT_JOB_V1=0
+if os.environ.get("GATE_D34_INSPECT_JOB_V1", "1").strip() != "0":
+    JOBS.append(("검사D34점검", "zero_guards_top10.py", 60,
+                 ["--inspect-gate", "--report", str(HOME / ".hermes" / "state" / "gate_d34_inspect.json")]))
+
+
 def counts():
     out = {}
     for name in ("대기", "보류", "제안함"):

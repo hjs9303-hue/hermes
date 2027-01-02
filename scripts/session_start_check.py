@@ -8,7 +8,15 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-PROFILE = Path('/home/fred9303/.hermes/profiles/jiwoo_hermes_bot')
+# 2027-01-02: 은퇴 프로필(jiwoo_hermes_bot) 하드코딩이 빈 폴더를 재생성하던 문제 → 활성 프로필 사용
+_AP = Path('/home/fred9303/.hermes/active_profile')
+try:
+    _pname = _AP.read_text(encoding='utf-8').strip() or 'supervisor_bot'
+except Exception:
+    _pname = 'supervisor_bot'
+PROFILE = Path('/home/fred9303/.hermes/profiles') / _pname
+if not PROFILE.exists():
+    PROFILE = Path('/home/fred9303/.hermes/profiles/supervisor_bot')
 SESSION_RESUME = PROFILE / 'SESSION_RESUME.md'
 HANDOFF = Path('/home/fred9303/.hermes/runtime/continuity') / PROFILE.name / 'handoff.json'
 WORKLOG = Path('/home/fred9303/.hermes/runtime/continuity') / PROFILE.name / 'session_worklog.md'

@@ -1374,6 +1374,9 @@ def _token_unknown_breakdown(home: Path, limit: int = 800):
     out = {"scanned": 0, "unknown": 0, "no_perf_tokens": 0, "no_attribution": 0,
            "no_ticket_rows": 0, "completeness_unverified": 0, "other_reason": 0,
            "blocked_measured_calls": 0}
+    if stats_token_state_norm_on():
+        out["legacy_verify_only"] = 0
+        out["current_unknown"] = 0
     for f in runs:
         try:
             d = json.loads(f.read_text(encoding="utf-8"))
@@ -1387,6 +1390,14 @@ def _token_unknown_breakdown(home: Path, limit: int = 800):
             continue
         out["unknown"] += 1
         perf = d.get("perf") if isinstance(d.get("perf"), dict) else {}
+        au = perf.get("actual_use") if isinstance(perf.get("actual_use"), dict) else {}
+        is_legacy_vo = (str(au.get("mode") or "") == "verify_only"
+                        and str(d.get("token_missing_reason") or "") == "no_ticket_rows")
+        if stats_token_state_norm_on():
+            if is_legacy_vo:
+                out["legacy_verify_only"] += 1
+            else:
+                out["current_unknown"] += 1
         tk = perf.get("tokens") if isinstance(perf.get("tokens"), dict) else None
         if not tk:
             out["no_perf_tokens"] += 1
@@ -1475,6 +1486,9 @@ def _llm_usage_24h(home: Path, hours: float = 24.0, tail_bytes: int = 6_000_000,
     oldest = None
     newest = None
     tok_in = tok_out = tok_cached = 0
+    tok_uncached_in = tok_uncached = 0
+    sidecar_map = load_agy_token_sidecar(home) if stats_token_state_norm_on() else {}
+    sidecar_joined = 0
     by_source = {}
     by_provider = {}
     by_model = {}
@@ -1502,12 +1516,22 @@ def _llm_usage_24h(home: Path, hours: float = 24.0, tail_bytes: int = 6_000_000,
         _in = r.get("input_tokens") if isinstance(r.get("input_tokens"), int) and not isinstance(r.get("input_tokens"), bool) else r.get("in")
         _out = r.get("output_tokens") if isinstance(r.get("output_tokens"), int) and not isinstance(r.get("output_tokens"), bool) else r.get("out")
         _c = r.get("cached_input_tokens") if isinstance(r.get("cached_input_tokens"), int) and not isinstance(r.get("cached_input_tokens"), bool) else r.get("cached")
+        if (_in is None and _out is None) and sidecar_map:
+            _sc = sidecar_map.get(str(r.get("run_ref") or ""))
+            if isinstance(_sc, dict):
+                _in = _sc.get("input_tokens")
+                _out = _sc.get("output_tokens")
+                _c = _sc.get("cache_read_tokens")
+                sidecar_joined += 1
         _in = _in if isinstance(_in, int) and not isinstance(_in, bool) else 0
         _out = _out if isinstance(_out, int) and not isinstance(_out, bool) else 0
         _c = _c if isinstance(_c, int) and not isinstance(_c, bool) else 0
         tok_in += _in
         tok_out += _out
         tok_cached += _c
+        _uin = max(0, _in - min(_in, max(0, _c)))  # 행별 캐시제외 입력(사이드카 캐시가 입력보다 클 수 있어 행에서 자른다)
+        tok_uncached_in += _uin
+        tok_uncached += _uin + _out
         for bucket, key in ((by_source, str(r.get("source") or r.get("provider") or "unknown")),
                             (by_provider, str(r.get("provider") or "unknown")),
                             (by_model, str(r.get("model") or "unknown"))):
@@ -1519,6 +1543,8 @@ def _llm_usage_24h(home: Path, hours: float = 24.0, tail_bytes: int = 6_000_000,
     out = {
         "window_hours": hours, "rows": rows, "bad_rows": bad, "source_path": "logs/llm-usage.jsonl",
         "tokens_in": tok_in, "tokens_out": tok_out, "tokens_total": tok_in + tok_out, "cached_tokens": tok_cached,
+        "uncached_input_tokens": tok_uncached_in, "uncached_tokens": tok_uncached,
+        "sidecar_joined": sidecar_joined,
         "oldest_ts": _iso(oldest) if oldest else None, "newest_ts": _iso(newest) if newest else None,
         "file_mtime": _iso(path.stat().st_mtime),
         "by_source": {k: v for k, v in sorted(by_source.items(), key=lambda kv: (-kv[1]["calls"], kv[0]))[:8]},
@@ -1527,6 +1553,65 @@ def _llm_usage_24h(home: Path, hours: float = 24.0, tail_bytes: int = 6_000_000,
                        for k, v in sorted(by_model.items(), key=lambda kv: (-kv[1]["tokens"], -kv[1]["calls"], kv[0]))[:max(1, int(top_n))]],
     }
     return out
+
+
+# ───────── 270103-08: 토큰 1h 경보를 캐시제외 실토큰 기준으로 분리 + r84 낡음 표시 ─────────
+# 이전: r84_token_guard.json 의 tokens_1h(캐시 포함)가 15,000 을 넘으면 상시 경보 — codex 1호출보다 작다.
+# 지금: r84 값의 나이(age_sec)를 재고 1시간을 넘으면 '낡음'으로 표시하며, 경보 판정은
+#       logs/llm-usage.jsonl 최근 1시간의 캐시제외 실토큰(비캐시 입력+출력)으로 따로 본다.
+# 롤백(1초): STATS_TOKEN_ALERT_V2=0 → 새 notes 키·표시를 붙이지 않고 예전 15,000 기준 그대로.
+TOKEN_ALERT_V2_FLAG = "STATS_TOKEN_ALERT_V2"
+TOKEN_1H_UNCACHED_ALERT_ENV = "STATS_TOKEN_UNCACHED_1H_ALERT"
+TOKEN_1H_UNCACHED_ALERT_DEFAULT = 500000
+TOKEN_R84_STALE_SEC = 3600
+
+
+def token_alert_v2_on() -> bool:
+    return _truthy(TOKEN_ALERT_V2_FLAG, "1")
+
+
+def token_1h_uncached_alert_threshold() -> int:
+    """캐시제외 실토큰 1h 경보 문턱(기본 500,000). 24h 실측 시간당 비캐시 중앙값 172,518 · p90 ~529,118 기준."""
+    try:
+        v = int(float(os.environ.get(TOKEN_1H_UNCACHED_ALERT_ENV, TOKEN_1H_UNCACHED_ALERT_DEFAULT)))
+        return v if v > 0 else TOKEN_1H_UNCACHED_ALERT_DEFAULT
+    except Exception:
+        return TOKEN_1H_UNCACHED_ALERT_DEFAULT
+
+
+def token_guard_1h_meta(r84, now=None) -> dict:
+    """r84_token_guard.json 값의 나이(초)·낡음(1시간 초과) 판정."""
+    ts = r84.get("ts") if isinstance(r84, dict) else None
+    try:
+        ts_f = float(ts)
+    except (TypeError, ValueError):
+        return {"age_sec": None, "stale": None, "ts": None}
+    if ts_f <= 0:
+        return {"age_sec": None, "stale": None, "ts": None}
+    now = time.time() if now is None else float(now)
+    age = int(max(0.0, now - ts_f))
+    return {"age_sec": age, "stale": bool(age > TOKEN_R84_STALE_SEC), "ts": ts_f}
+
+
+def _llm_usage_1h_uncached(home: Path):
+    """최근 1시간 원장에서 캐시제외 실토큰(비캐시 입력+출력)을 센다. 원장 없으면 None."""
+    try:
+        lu1 = _llm_usage_24h(home, hours=1.0)
+    except Exception:
+        return None
+    if not isinstance(lu1, dict):
+        return None
+    tin = int(lu1.get("tokens_in") or 0)
+    tout = int(lu1.get("tokens_out") or 0)
+    cached = int(lu1.get("cached_tokens") or 0)
+    unc_in = lu1.get("uncached_input_tokens")
+    unc_tot = lu1.get("uncached_tokens")
+    return {
+        "tokens_in": tin, "tokens_out": tout, "cached_tokens": cached,
+        "uncached_input": int(unc_in) if unc_in is not None else None,
+        "uncached_total": int(unc_tot) if unc_tot is not None else None,
+        "rows": lu1.get("rows"),
+    }
 
 
 def build_tokens(home: Path, top_n: int = 10):
@@ -1548,11 +1633,32 @@ def build_tokens(home: Path, top_n: int = 10):
         fllm_by_ep[(r or {}).get("endpoint") or "?"] += 1
     entries = []
     tok1h = int(r84.get("tokens_1h") or 0) if isinstance(r84, dict) else 0
+    _tokv2 = token_alert_v2_on()
+    _r84_meta = token_guard_1h_meta(r84) if _tokv2 else {"age_sec": None, "stale": None, "ts": None}
+    _unc1h = _llm_usage_1h_uncached(home) if _tokv2 else None
+    tok1h_uncached = _unc1h.get("uncached_total") if isinstance(_unc1h, dict) else None
+    _unc_thr = token_1h_uncached_alert_threshold()
+    _unc_over = bool(tok1h_uncached is not None and tok1h_uncached > _unc_thr)
+    over = False
     if r84:
-        over = tok1h > 15000
-        entries.append((100000 if over else 50, "전체 토큰 1시간(비용감시)", "tokens:1h", tok1h, "토큰",
-                        "경보기준 15,000 %s · 빈에이전트 24h %s · r84_token_guard(유료·무료 합산)" % (
-                            "⚠초과" if over else "이하", r84.get("empty_agent_24h", "-"))))
+        over = _unc_over if (_tokv2 and tok1h_uncached is not None) else (tok1h > 15000)
+        if _tokv2:
+            _age = _r84_meta.get("age_sec")
+            _age_txt = ("나이 %d초" % _age) if isinstance(_age, int) else "나이 ?"
+            _stale_txt = " ⚠낡음" if _r84_meta.get("stale") else ""
+            _unc_txt = ("캐시제외 1h %s %s(기준 %s)" % (
+                format(tok1h_uncached, ","), "⚠초과" if _unc_over else "이하", format(_unc_thr, ","))
+                if tok1h_uncached is not None else "캐시제외 1h ?(원장 없음)")
+            entries.append((100000 if over else 50,
+                            "전체 토큰 1시간(비용감시)" + (" ⚠낡음" if _r84_meta.get("stale") else ""),
+                            "tokens:1h", tok1h, "토큰",
+                            "r84 값 %s · %s%s · %s · 빈에이전트 24h %s · r84_token_guard(캐시 포함)" % (
+                                format(tok1h, ","), _age_txt, _stale_txt, _unc_txt,
+                                r84.get("empty_agent_24h", "-"))))
+        else:
+            entries.append((100000 if over else 50, "전체 토큰 1시간(비용감시)", "tokens:1h", tok1h, "토큰",
+                            "경보기준 15,000 %s · 빈에이전트 24h %s · r84_token_guard(유료·무료 합산)" % (
+                                "⚠초과" if over else "이하", r84.get("empty_agent_24h", "-"))))
     open_provs = []
     for p, v in provs.items():
         v = v if isinstance(v, dict) else {}
@@ -1604,6 +1710,11 @@ def build_tokens(home: Path, top_n: int = 10):
                         "runs %s · ok %s · 429 %s · 503 %s · timeout %s" % (
                             d.get("runs"), d.get("ok"), d.get("e429"), d.get("e503"), d.get("timeout"))))
     # 270101 배선②: 옛 zero_token_24h_report.json(12-28 정지)만 보지 않고 최근 24h llm-usage.jsonl 실사용을 함께 센다.
+    if stats_token_state_norm_on():
+        try:
+            sync_agy_token_sidecar(home)
+        except Exception:
+            pass
     lu24 = None
     try:
         lu24 = _llm_usage_24h(home)
@@ -1630,11 +1741,28 @@ def build_tokens(home: Path, top_n: int = 10):
         "fllm_requests_by_endpoint": dict(fllm_by_ep),
         "report_generated_at": zt.get("generated_at") if isinstance(zt, dict) else None,
     }
+    if _tokv2:
+        notes.update({
+            "tokens_1h_age_sec": _r84_meta.get("age_sec"),
+            "tokens_1h_stale": _r84_meta.get("stale"),
+            "tokens_1h_source_ts": _iso(_r84_meta["ts"]) if _r84_meta.get("ts") else None,
+            "tokens_1h_uncached": tok1h_uncached,
+            "tokens_1h_uncached_alert_threshold": _unc_thr,
+            "tokens_1h_uncached_over": _unc_over,
+            "tokens_1h_uncached_detail": _unc1h,
+            "tokens_1h_alert_basis": "uncached_1h" if tok1h_uncached is not None else "r84_tokens_1h",
+            "tokens_1h_alert_v2": True,
+        })
     if isinstance(lu24, dict):
         notes["llm_usage_24h"] = lu24
     if os.environ.get("STATS_TOKEN_UNKNOWN_V1", "1").strip().lower() not in ("0", "false", "off", "no", ""):
         try:
             notes["token_unknown_breakdown"] = _token_unknown_breakdown(home)
+        except Exception:
+            pass
+    if stats_token_state_norm_on():
+        try:
+            notes["token_ledger_norm_500"] = _token_ledger_norm_500(home, limit=500)
         except Exception:
             pass
     # 261230 STRUCT_AUDIT_10GAPS g01: 토큰 계측 4상태 커버리지(관측 전용 · 실패해도 통계 무영향 · ENV=0/STRUCT_10GAPS_V1=0 롤백)
@@ -1644,9 +1772,18 @@ def build_tokens(home: Path, top_n: int = 10):
             notes["token_telemetry_coverage"] = _t10
     except Exception:
         pass
-    summary = "%s 호출 %s(차단 %s) · 1h 토큰 %s%s · 회로 OPEN %s · 쿼터 최저 %s" % (
-        win_name or "?", win.get("total_calls", "?"), win.get("total_skipped", "?"), tok1h,
-        "⚠" if tok1h > 15000 else "", ",".join(open_provs) or "없음", notes["quota_min"])
+    if _tokv2:
+        _sum_stale = " 낡음" if _r84_meta.get("stale") else ""
+        _sum_unc = (" · 캐시제외 1h %s%s" % (format(tok1h_uncached, ","), "⚠" if _unc_over else "")
+                    if tok1h_uncached is not None else "")
+        summary = "%s 호출 %s(차단 %s) · 1h 토큰 %s%s%s%s · 회로 OPEN %s · 쿼터 최저 %s" % (
+            win_name or "?", win.get("total_calls", "?"), win.get("total_skipped", "?"), tok1h,
+            _sum_stale, "⚠" if over else "", _sum_unc,
+            ",".join(open_provs) or "없음", notes["quota_min"])
+    else:
+        summary = "%s 호출 %s(차단 %s) · 1h 토큰 %s%s · 회로 OPEN %s · 쿼터 최저 %s" % (
+            win_name or "?", win.get("total_calls", "?"), win.get("total_skipped", "?"), tok1h,
+            "⚠" if tok1h > 15000 else "", ",".join(open_provs) or "없음", notes["quota_min"])
     if isinstance(lu24, dict) and lu24.get("rows"):
         summary += " · 원장 24h %d회/%d토큰" % (lu24.get("rows") or 0, lu24.get("tokens_total") or 0)
     return _cat("tokens", summary, items, notes)
@@ -1876,6 +2013,225 @@ TOKEN_LEDGER_EXACT_FLAG = "TOKEN_LEDGER_EXACT_V1"
 
 def token_ledger_exact_on() -> bool:
     return os.environ.get(TOKEN_LEDGER_EXACT_FLAG, "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+# 270102-33 STATS_TOKEN_STATE_NORM_V1: agy 대화록 복원 사이드카(run_ref 고유키 · 원본 무수정) + 옛 숫자(pre-contract) 분리.
+# 롤백(1초): STATS_TOKEN_STATE_NORM_V1=0 또는 ENV=0 → 사이드카 조인 및 정규화 분류 비활성.
+STATS_TOKEN_STATE_NORM_FLAG = "STATS_TOKEN_STATE_NORM_V1"
+
+
+def stats_token_state_norm_on() -> bool:
+    if os.environ.get("ENV", "").strip() == "0":
+        return False
+    return os.environ.get(STATS_TOKEN_STATE_NORM_FLAG, "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _agy_transcript_files(home: Path):
+    base = home.parent
+    pats = [
+        base / ".gemini-homes",
+        base / ".gemini" / "antigravity-cli" / "brain",
+        base / ".gemini" / "antigravity" / "brain",
+    ]
+    out = []
+    gh = pats[0]
+    if gh.is_dir():
+        for p in gh.glob("*/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript_full.jsonl"):
+            out.append(p)
+    for b in pats[1:]:
+        if b.is_dir():
+            for p in b.glob("*/.system_generated/logs/transcript_full.jsonl"):
+                out.append(p)
+    return out
+
+
+def load_agy_token_sidecar(home: Path) -> dict:
+    if not stats_token_state_norm_on():
+        return {}
+    sc_path = home / "state" / "agy_token_sidecar.jsonl"
+    if not sc_path.is_file():
+        return {}
+    out = {}
+    try:
+        for ln in sc_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                rec = json.loads(ln)
+            except Exception:
+                continue
+            if isinstance(rec, dict) and rec.get("run_ref"):
+                out[str(rec["run_ref"])] = rec
+    except Exception:
+        return {}
+    return out
+
+
+def sync_agy_token_sidecar(home: Path, limit=None) -> dict:
+    """llm-usage.jsonl 원본 무수정 · agy_cli 미측정 행을 agy 대화록(transcript_full.jsonl)과 run_ref로 복원."""
+    if not stats_token_state_norm_on():
+        return {"enabled": False, "rollback": "STATS_TOKEN_STATE_NORM_V1=0"}
+    usage_path = home / "logs" / "llm-usage.jsonl"
+    if not usage_path.is_file():
+        return {"enabled": True, "scanned": 0, "added": 0, "total": 0}
+    existing = load_agy_token_sidecar(home)
+    try:
+        raw_lines = usage_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except Exception:
+        return {"enabled": True, "scanned": 0, "added": 0, "total": len(existing)}
+    if limit:
+        raw_lines = raw_lines[-int(limit):]
+    pending = []
+    for ln in raw_lines:
+        if '"agy_cli"' not in ln:
+            continue
+        try:
+            r = json.loads(ln)
+        except Exception:
+            continue
+        if not isinstance(r, dict) or r.get("source") != "agy_cli":
+            continue
+        ref = str(r.get("run_ref") or "").strip()
+        if not ref or ref in existing:
+            continue
+        if r.get("input_tokens") is not None and r.get("output_tokens") is not None:
+            continue
+        pending.append(r)
+    if not pending:
+        return {"enabled": True, "scanned": 0, "added": 0, "total": len(existing)}
+
+    # 필요한 경우에만 transcript_full.jsonl 스캔 (2027-01-01 이후 수정분 우선)
+    t_index = []
+    min_started = None
+    for r in pending:
+        ts_p = _parse_iso(r.get("started_at") or r.get("ts"))
+        if ts_p is not None:
+            ep = ts_p.timestamp()
+            min_started = ep if min_started is None else min(min_started, ep)
+    cutoff_mtime = (min_started - 3600.0) if min_started is not None else 0.0
+    for tp in _agy_transcript_files(home):
+        try:
+            if cutoff_mtime > 0 and tp.stat().st_mtime < cutoff_mtime:
+                continue
+            first = None
+            in_tok = out_tok = cache_tok = steps = 0
+            for ln in tp.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if not ln.strip():
+                    continue
+                d = json.loads(ln)
+                if first is None:
+                    first = d
+                if d.get("type") == "PLANNER_RESPONSE":
+                    it = d.get("input_tokens")
+                    ot = d.get("output_tokens")
+                    ct = d.get("cache_read_tokens")
+                    in_tok += int(it) if isinstance(it, int) and not isinstance(it, bool) else 0
+                    out_tok += int(ot) if isinstance(ot, int) and not isinstance(ot, bool) else 0
+                    cache_tok += int(ct) if isinstance(ct, int) and not isinstance(ct, bool) else 0
+                    steps += 1
+            if first and steps > 0:
+                fts = _parse_iso(first.get("created_at"))
+                if fts is not None:
+                    t_index.append((fts.timestamp(), str(first.get("content") or "")[:500],
+                                    in_tok, out_tok, cache_tok, steps, tp.parent.parent.parent.name))
+        except Exception:
+            continue
+
+    added = 0
+    for r in pending:
+        ref = str(r.get("run_ref") or "").strip()
+        st_dt = _parse_iso(r.get("started_at") or r.get("ts"))
+        if st_dt is None:
+            continue
+        st_ep = st_dt.timestamp()
+        tid = str(r.get("ticket_id") or "").strip()
+        best = None
+        for ts_ep, content, it, ot, ct, steps, conv_id in t_index:
+            if abs(ts_ep - st_ep) <= 30.0 and (not tid or tid in content or tid.split("_")[0] in content):
+                best = (it, ot, ct, steps, conv_id, "ticket_and_time")
+                break
+        if best is None:
+            cands = [x for x in t_index if abs(x[0] - st_ep) <= 10.0]
+            if len(cands) == 1:
+                x = cands[0]
+                best = (x[2], x[3], x[4], x[5], x[6], "unique_time_10s")
+        if best is None:
+            continue  # 억지 0 치환 금지
+        existing[ref] = {
+            "run_ref": ref,
+            "ticket_id": tid,
+            "worker_id": r.get("worker_id"),
+            "source": "agy_cli",
+            "input_tokens": best[0],
+            "output_tokens": best[1],
+            "cache_read_tokens": best[2],
+            "steps": best[3],
+            "conv_id": best[4],
+            "match_rule": best[5],
+            "status": "SIDECAR_RESTORED",
+            "restored_at": _iso(time.time()),
+        }
+        added += 1
+
+    if added > 0:
+        sc_path = home / "state" / "agy_token_sidecar.jsonl"
+        sc_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = str(sc_path) + f".tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            for k in sorted(existing.keys()):
+                fh.write(json.dumps(existing[k], ensure_ascii=False) + "\n")
+        os.replace(tmp, str(sc_path))
+    return {"enabled": True, "scanned": len(pending), "added": added, "total": len(existing)}
+
+
+def _token_ledger_norm_500(home: Path, limit: int = 500) -> dict:
+    """최근 500건 원장 정규화: agy 사이드카 복원 연결 + 옛 숫자(pre-contract) 분리 + 형식실패 분리."""
+    usage_path = home / "logs" / "llm-usage.jsonl"
+    out = {
+        "window": limit, "total_valid": 0, "format_failures": 0,
+        "measured": 0, "true_zero": 0,
+        "agy_sidecar_restored": 0, "agy_unrestored": 0,
+        "legacy_pre_contract": 0, "legacy_separated_from_savings": True,
+        "restored_tokens_in": 0, "restored_tokens_out": 0, "restored_tokens_cached": 0,
+        "current_unmeasured": 0,
+    }
+    if not usage_path.is_file():
+        return out
+    sidecar = load_agy_token_sidecar(home)
+    lines = usage_path.read_text(encoding="utf-8", errors="ignore").splitlines()[-int(limit):]
+    for ln in lines:
+        if not ln.strip():
+            continue
+        try:
+            r = json.loads(ln)
+        except Exception:
+            out["format_failures"] += 1
+            continue
+        if not isinstance(r, dict):
+            out["format_failures"] += 1
+            continue
+        out["total_valid"] += 1
+        st = str(r.get("token_usage_state") or r.get("usage_state") or "").strip().upper()
+        if st in ("EXACT", "MEASURED"):
+            out["measured"] += 1
+        elif st == "TRUE_ZERO":
+            out["true_zero"] += 1
+        elif r.get("source") == "agy_cli" or st == "UNAVAILABLE":
+            ref = str(r.get("run_ref") or "").strip()
+            sc = sidecar.get(ref) if ref else None
+            if isinstance(sc, dict):
+                out["agy_sidecar_restored"] += 1
+                out["restored_tokens_in"] += int(sc.get("input_tokens") or 0)
+                out["restored_tokens_out"] += int(sc.get("output_tokens") or 0)
+                out["restored_tokens_cached"] += int(sc.get("cache_read_tokens") or 0)
+            else:
+                out["agy_unrestored"] += 1
+                out["current_unmeasured"] += 1
+        else:
+            # token_usage_state 계약 이전 옛 행(현재 절감 실적에서 분리)
+            out["legacy_pre_contract"] += 1
+    return out
 
 
 # ══════ 261230 STATS_OVERWRITE_UNKNOWN_V1: 낡은 UNKNOWN 고정(setdefault) 해제 ══════

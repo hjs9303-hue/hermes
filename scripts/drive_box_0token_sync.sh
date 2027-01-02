@@ -180,8 +180,8 @@ if ! mountpoint -q /mnt/nas_10tb; then
   exit 1
 fi
 
-G_DST="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/제미나이_함"
-C_DST="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/코덱스_함"
+G_DST="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함"
+C_DST="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함"
 mkdir -p "$G_DST" "$C_DST"
 
 # === 0) gitleaks 드라이브 업로드 보안 게이트 (2026-12-27) — 롤백: DRIVE_GITLEAKS_GATE_V1=0 ===
@@ -500,7 +500,7 @@ if os.environ.get("ZERO_TOKEN_POLL_REPLACE_V1", "1").strip() == "0":
     sys.exit(0)
 
 G_DST = pathlib.Path(os.environ.get("ASK_FILTER_GEMINI_DIR",
-                                    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/제미나이_함"))
+                                    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함"))
 FLAG = pathlib.Path(os.environ.get("ASK_FILTER_FLAG",
                                    "/home/fred9303/.hermes/state/zero_poll_ask_pending.json"))
 RCLONE = os.environ.get("RCLONE_BIN", "/home/fred9303/.local/bin/rclone")
@@ -628,7 +628,7 @@ def _now():
 
 
 def _run():
-    g_dst = pathlib.Path(os.environ.get("TRIAGE_GUARD_DIR", "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/제미나이_함"))
+    g_dst = pathlib.Path(os.environ.get("TRIAGE_GUARD_DIR", "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함"))
     state_p = pathlib.Path(os.environ.get("TRIAGE_GUARD_STATE", "/home/fred9303/.hermes/state/triage_token_guard_reply_state.json"))
     ledger_p = pathlib.Path(os.environ.get("TRIAGE_GUARD_LEDGER", "/home/fred9303/.hermes/state/triage_token_guard_reply_seen.json"))
     module_p = os.environ.get("TRIAGE_GUARD_MODULE", "/home/fred9303/.hermes/scripts/triage_token_guard.py")
@@ -746,7 +746,7 @@ REMOTE = os.environ.get("BDQ_REMOTE", "jiwoo:")
 BOX_ID = os.environ.get("BDQ_BOX_ID", "1csHJugUeLUau4l4JrQ0CEsNRB30UslVS")
 DEST_NAME = os.environ.get("BDQ_DEST_NAME", "보관_오류·구판")
 DEST_ID = os.environ.get("BDQ_DEST_ID", "1VMfIfslbPHdu15CyuL0ud-M9h9wyleGD")
-NAS_DIR = pathlib.Path(os.environ.get("BDQ_NAS_DIR", "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/코덱스_함"))
+NAS_DIR = pathlib.Path(os.environ.get("BDQ_NAS_DIR", "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함"))
 STATE_P = pathlib.Path(os.environ.get("BDQ_STATE", "/home/fred9303/.hermes/state/bad_doc_quarantine_v1.json"))
 TEAM_BUS = os.environ.get("BDQ_TEAM_BUS", "/home/fred9303/.hermes/scripts/team_bus.py")
 ALERT = str(os.environ.get("BDQ_ALERT", "1")).strip().lower() not in ("0", "false", "off", "no")
@@ -964,7 +964,7 @@ fi
 # === 2) PATCH_* 및 ACCEPT 포함 제미나이 문서 자동 파싱 -> P1 큐 직행 (0토큰) ===
 python3 - << 'PYPATCH' >> "$LOG" 2>&1 || true
 import json, os, pathlib, re, subprocess
-g_dst = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/제미나이_함")
+g_dst = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함")
 seen_p = pathlib.Path("/home/fred9303/.hermes/state/patch_intake_seen.json")
 import hashlib, fcntl
 _id_on = os.getenv("ENV") != "0" and os.getenv("ID_CONTEXT_SLIM_V1","0") == "1"
@@ -1052,7 +1052,8 @@ for f in sorted(g_dst.iterdir()):
     if f.suffix.lower() not in (".txt", ".md") or f.name.startswith(("ASK_", "00_", "N100_", "README")):
         continue
     raw = f.read_bytes() if _id_on else b""
-    body = (raw.decode("utf-8", errors="replace") if _id_on else f.read_text(encoding="utf-8", errors="replace"))[:4000]
+    _full_body = raw.decode("utf-8", errors="replace") if _id_on else f.read_text(encoding="utf-8", errors="replace")
+    body = _full_body[:4000]
     if _ar_on:
         _ar_head = "\n".join(body.splitlines()[:8])
         _ar_m = _ar_name_re.search(f.name) or _ar_head_re.search(_ar_head)
@@ -1066,38 +1067,91 @@ for f in sorted(g_dst.iterdir()):
     if not f.name.startswith("PATCH_") and ("ACCEPT" not in body and "수정안" not in body and "패치" not in body and "개선" not in body):
         seen.add(f.name)
         continue
-    # 261227-492 (제안 965): PICKUP_HANDLER: 같은 메타 줄을 대상으로 잡지 않는다. 대상 파일 줄 우선.
-    m_file = re.search(r"(?:대상\s*파일|target_file)\s*[:：]\s*([A-Za-z0-9_./-]+\.(?:py|sh|html|json))", body)
-    if not m_file:
-        for _ln in body.splitlines():
-            if re.match(r"\s*[A-Z][A-Z0-9_]{2,}\s*[:：]", _ln):
-                continue
-            m_file = re.search(r"([A-Za-z0-9_./-]+\.(?:py|sh|html|json))", _ln)
-            if m_file:
-                break
-    if _safe and not m_file:
-        print(f"AUTO_INTAKE_SKIP_NO_TARGET: {f.name}")   # 대상 없는 패치안을 core_kit.py 기본값으로 넘기지 않는다
-        seen.add(f.name)
-        continue
-    target_file = m_file.group(1) if m_file else "scripts/zr_modules/core_kit.py"
-    # 261228 AUTO_INTAKE_RELPATH_V1(=0 롤백): 'scripts/...' 상대경로를 ~/.hermes(_scripts_dir.parent) 기준으로 먼저 푼다 — scripts/scripts 이중접두 방지
+    # 261227-492 (제안 965): PICKUP_HANDLER 등 메타 줄 제외 · 대상 파일 줄에서만 추출 · ~/ 확장 · 경로 미확인 WIRE 먼저 보류 (롤백: AUTO_INTAKE_TARGET_STRICT_V1=0)
+    _strict_target = os.environ.get("AUTO_INTAKE_TARGET_STRICT_V1", "1").strip() != "0"
     _relfix = os.environ.get("AUTO_INTAKE_RELPATH_V1", "1").strip() != "0"
-    if _safe and _relfix and not os.path.isabs(target_file):
-        _cands = ([str(_scripts_dir.parent / target_file), str(_scripts_dir / target_file)]
-                  if target_file.startswith("scripts/") else [str(_scripts_dir / target_file)])
-        target_file = next((c for c in _cands if os.path.exists(c)), _cands[0])
-    if _safe and not os.path.isabs(target_file) and (_scripts_dir / target_file).exists():
-        target_file = str(_scripts_dir / target_file)
-    if _safe:
+    if _safe and _strict_target:
+        _scan_body = _full_body[:32000]
+        if re.search(r"정확\s*경로\s*[:：]\s*미확인", _scan_body):
+            print(f"AUTO_INTAKE_SKIP_UNCONFIRMED: {f.name} (WIRE 경로 미확인 — 총괄팀 보류)")
+            seen.add(f.name)
+            continue
+        _fname_re = re.compile(r"(~?[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.(?:py|sh|html|json))")
+        _hdr_re = re.compile(r"(?:대상\s*파일|target_file)\s*\*{0,2}\s*[:：]\s*(.*)$", re.I)
+        _scan_lines = _scan_body.splitlines()
+        _found_target = ""
+        for _idx, _ln in enumerate(_scan_lines):
+            if re.match(r"^\s*[A-Z][A-Z0-9_]{2,}\s*[:：]", _ln) and not re.match(r"^\s*TARGET_FILE\s*[:：]", _ln, re.I):
+                continue
+            _hm = _hdr_re.search(_ln)
+            if not _hm:
+                continue
+            _rest = _hm.group(1).strip()
+            if _rest:
+                _fm = _fname_re.search(_rest)
+                if _fm:
+                    _found_target = _fm.group(1)
+                    break
+            else:
+                for _sub in _scan_lines[_idx + 1:_idx + 6]:
+                    if not _sub.strip() or not re.match(r"^\s*(?:[-*•]|\d+[.)])\s+", _sub):
+                        break
+                    _fm = _fname_re.search(_sub)
+                    if _fm:
+                        _found_target = _fm.group(1)
+                        break
+                if _found_target:
+                    break
+        if not _found_target:
+            print(f"AUTO_INTAKE_SKIP_NO_TARGET: {f.name}")   # 대상 파일 줄이 없으면 본문 임의 폴백·기본값 넘김 차단
+            seen.add(f.name)
+            continue
+        target_file = _found_target
+        if target_file.startswith("~/"):
+            _hcands = [str(_scripts_dir.parent.parent / target_file[2:]), os.path.expanduser(target_file)]
+            target_file = next((c for c in _hcands if os.path.exists(c)), _hcands[0])
+        elif _relfix and not os.path.isabs(target_file):
+            _cands = ([str(_scripts_dir.parent / target_file), str(_scripts_dir / target_file)]
+                      if target_file.startswith("scripts/") else [str(_scripts_dir / target_file)])
+            target_file = next((c for c in _cands if os.path.exists(c)), _cands[0])
+        if not os.path.isabs(target_file) and (_scripts_dir / target_file).exists():
+            target_file = str(_scripts_dir / target_file)
         _abs_t = target_file if os.path.isabs(target_file) else str(_scripts_dir / target_file)
         if not os.path.exists(_abs_t):
             print(f"AUTO_INTAKE_SKIP_TARGET_MISSING: {f.name} -> {target_file}")
             seen.add(f.name)
             continue
-        if "정확 경로: 미확인" in body:
-            print(f"AUTO_INTAKE_SKIP_UNCONFIRMED: {f.name} (WIRE 경로 미확인 — 총괄팀 보류)")
+    else:
+        m_file = re.search(r"(?:대상\s*파일|target_file)\s*[:：]\s*([A-Za-z0-9_./-]+\.(?:py|sh|html|json))", body)
+        if not m_file:
+            for _ln in body.splitlines():
+                if re.match(r"\s*[A-Z][A-Z0-9_]{2,}\s*[:：]", _ln):
+                    continue
+                m_file = re.search(r"([A-Za-z0-9_./-]+\.(?:py|sh|html|json))", _ln)
+                if m_file:
+                    break
+        if _safe and not m_file:
+            print(f"AUTO_INTAKE_SKIP_NO_TARGET: {f.name}")   # 대상 없는 패치안을 core_kit.py 기본값으로 넘기지 않는다
             seen.add(f.name)
             continue
+        target_file = m_file.group(1) if m_file else "scripts/zr_modules/core_kit.py"
+        # 261228 AUTO_INTAKE_RELPATH_V1(=0 롤백): 'scripts/...' 상대경로를 ~/.hermes(_scripts_dir.parent) 기준으로 먼저 푼다 — scripts/scripts 이중접두 방지
+        if _safe and _relfix and not os.path.isabs(target_file):
+            _cands = ([str(_scripts_dir.parent / target_file), str(_scripts_dir / target_file)]
+                      if target_file.startswith("scripts/") else [str(_scripts_dir / target_file)])
+            target_file = next((c for c in _cands if os.path.exists(c)), _cands[0])
+        if _safe and not os.path.isabs(target_file) and (_scripts_dir / target_file).exists():
+            target_file = str(_scripts_dir / target_file)
+        if _safe:
+            _abs_t = target_file if os.path.isabs(target_file) else str(_scripts_dir / target_file)
+            if not os.path.exists(_abs_t):
+                print(f"AUTO_INTAKE_SKIP_TARGET_MISSING: {f.name} -> {target_file}")
+                seen.add(f.name)
+                continue
+            if "정확 경로: 미확인" in body:
+                print(f"AUTO_INTAKE_SKIP_UNCONFIRMED: {f.name} (WIRE 경로 미확인 — 총괄팀 보류)")
+                seen.add(f.name)
+                continue
     title = f"[P1] 감리자동인계: {f.stem[:55]}"
     if _id_on:
         origin=_source(f,raw,index.get(f.name,[]))
@@ -1937,8 +1991,8 @@ python3 /home/fred9303/.hermes/scripts/n100_diag_snapshot.py >> "$LOG" 2>&1 || t
 # === 4) 제미나이 30분 무응답 시 코덱스 + 뮤즈(muse) 깊은 추론 대리 감리 ===
 python3 - << 'PYFB' >> "$LOG" 2>&1 || true
 import json, pathlib, shutil, subprocess, time
-g_dst = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/제미나이_함")
-c_dst = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/코덱스_함")
+g_dst = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함")
+c_dst = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함")
 fb_p = pathlib.Path("/home/fred9303/.hermes/state/ask_fallback_seen.json")
 seen = set(json.loads(fb_p.read_text(encoding="utf-8")).get("seen", [])) if fb_p.is_file() else set()
 now = time.time()
@@ -1978,8 +2032,8 @@ seen_p = H / "state/idea_harvest_seen.json"
 
 seen = json.loads(seen_p.read_text(encoding="utf-8")) if seen_p.is_file() else {}
 dirs = [
-    ("제미나이_함", pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/제미나이_함")),
-    ("코덱스_함", pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/코덱스_함")),
+    ("제미나이_함", pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함")),
+    ("코덱스_함", pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함")),
 ]
 
 # Candidate discovery only: canonical DB identity, not fuzzy filenames or any
@@ -2470,7 +2524,7 @@ if [ "${CONVEYOR_TXT_PATTERN_V1:-1}" != "0" ]; then
 python3 - << 'PYALIAS' >> "$LOG" 2>&1 || true
 import datetime, os, pathlib, shutil, sys
 
-BOX = pathlib.Path(os.environ.get("CONVEYOR_TXT_BOX", "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/코덱스_함"))
+BOX = pathlib.Path(os.environ.get("CONVEYOR_TXT_BOX", "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함"))
 ALIAS_PREFIX = "CODEPACK_ENV_"
 TXT_PEEK_BYTES = 4096
 MAX_TXT = 2 * 1024 * 1024

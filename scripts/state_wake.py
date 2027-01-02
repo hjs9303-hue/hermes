@@ -43,8 +43,8 @@ HARVEST_BOARD = os.path.join(STATE_DIR, "harvest_board.json")
 HARVEST_BOARD_MD = os.path.join(STATE_DIR, "harvest_board.md")
 HARVEST_SUFFIX = (".patch", ".zip", ".py")
 HARVEST_DEFAULT_DIRS = (
-    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/코덱스_함",
-    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/제미나이_함",
+    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함",
+    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함",
     "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/총괄_함",
 )
 
@@ -108,6 +108,32 @@ if _autoassign_link_on():
     for _aa_stage in ("add", "넘김", "반납", "done", "완료"):
         if "auto_assign" not in STAGE_TARGETS[_aa_stage]:
             STAGE_TARGETS[_aa_stage] = STAGE_TARGETS[_aa_stage] + ["auto_assign"]
+
+
+# 270102 EVENT_TRIGGER_LINK_V1 (사건→다음행동): 실제 생산자가 내는 '차단'(qb_close 비완료
+#   마감)과 실패/유휴/충전/신규기술 단계가 STAGE_TARGETS 에 없어 emit 이 대상 0건으로
+#   조용히 사라지던 끊김 연결. 새 스크립트·타이머·DB 0개, 기존 대상만 깨운다.
+#   생산자 없는 단계(유휴/충전/신규기술)는 받는 쪽만 먼저 연결 — 보내는 쪽은 후속.
+#   롤백(1초): EVENT_TRIGGER_LINK_V1=0 → 아래 단계가 모두 사라져 이전과 같다.
+if os.environ.get("EVENT_TRIGGER_LINK_V1", "1").strip() != "0":
+    _EVENT_STAGE_TARGETS = {
+        "차단": ["assign", "auto_assign", "supervise", "render", "wstatus", "grafana"],
+        "blocked": ["assign", "auto_assign", "supervise", "render", "wstatus", "grafana"],
+        "실패": ["assign", "auto_assign", "supervise", "render", "wstatus", "grafana"],
+        "fail": ["assign", "auto_assign", "supervise", "render", "wstatus", "grafana"],
+        "failed": ["assign", "auto_assign", "supervise", "render", "wstatus", "grafana"],
+        "유휴": ["assign", "auto_assign", "render", "grafana"],
+        "idle": ["assign", "auto_assign", "render", "grafana"],
+        "충전": ["assign", "auto_assign", "supervise", "render", "grafana"],
+        "한도해제": ["assign", "auto_assign", "supervise", "render", "grafana"],
+        "charge": ["assign", "auto_assign", "supervise", "render", "grafana"],
+        "limit_reset": ["assign", "auto_assign", "supervise", "render", "grafana"],
+        "신규기술": ["prepare", "ahead", "assign", "auto_assign", "render", "grafana"],
+        "discovery": ["prepare", "ahead", "assign", "auto_assign", "render", "grafana"],
+        "tech": ["prepare", "ahead", "assign", "auto_assign", "render", "grafana"],
+    }
+    for _ev_stage, _ev_targets in _EVENT_STAGE_TARGETS.items():
+        STAGE_TARGETS[_ev_stage] = [t for t in _ev_targets if t in TARGETS]
 
 
 def _log(msg):
@@ -484,8 +510,23 @@ def drain(force=False, only=None, dry=False):
                         ran.append(_run_one(n, sg, st))
                     if rest:
                         from concurrent.futures import ThreadPoolExecutor
-                        _load = os.getloadavg()[0]
-                        _width = 1 if _load > 9 else (2 if _load > 6 else 3)
+                        _width = None
+                        try:
+                            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                            import load_gate as _lg
+                            if os.environ.get("PARALLEL_CONCURRENCY_VIEW_V1", "1") != "0":
+                                _cv_sw = _lg.concurrency_view()
+                                if _cv_sw.get("ok"):
+                                    _width = 1 if _cv_sw.get("allowed") is False else max(1, min(3, int(_cv_sw.get("new_starts") or 0)))
+                        except Exception:
+                            _width = None
+                        if _width is None:
+                            try:
+                                import load_gate as _lg2
+                                _load = _lg2.raw_loads()[1]  # load5 정본 경유(FW-004·L9): 직접 getloadavg 금지
+                            except Exception:
+                                _load = 7.0  # 정본 실패 시 보수적 폭 2
+                            _width = 1 if _load > 9 else (2 if _load > 6 else 3)
                         with ThreadPoolExecutor(max_workers=min(_width, len(rest))) as ex:
                             ran.extend(ex.map(lambda t: _run_one(t[0], t[1], t[2]), rest))
                 else:

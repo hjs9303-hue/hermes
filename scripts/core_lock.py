@@ -1337,6 +1337,51 @@ def _wc3_pick_ticket(who, holders):
     return str(pick.get("id") or "").strip()
 
 
+# 270103 CORE_LOCK_TRACE_V1: 누가 어느 티켓으로 열었나 + 거절된 시도를 기존 잠금 기록에 남긴다(기록만 · 차단 없음).
+#  거절 줄은 점유 기록(RESERVATIONS_LOG)에 쓴다. core_lock_log 에 쓰면 impact_valid_gate 가 마지막 줄만 보고
+#  '열린 파일'을 닫힌 것으로 읽는다. 롤백(1초): CORE_LOCK_TRACE_V1=0
+def _trace_enabled():
+    return os.getenv("CORE_LOCK_TRACE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _trace_ticket(who, holders=None):
+    """연 사람의 진행 중 티켓 → {"ticket", "ticket_src"}. src: env | file(이 파일을 쥔 티켓) | active(다른 진행 중) | none."""
+    try:
+        t = (os.getenv("WORK_CORE_TICKET") or "").strip()
+        if t:
+            return {"ticket": t, "ticket_src": "env"}
+        w = str(who or "").strip()
+        mine = [str(h.get("id") or "") for h in (holders or []) if w and w in (h.get("owner"), h.get("claimed_by"))]
+        src = "file"
+        if not any(mine):
+            src, mine = "active", []
+            root = QUEUE_ROOT / "진행중"
+            for f in (sorted(root.glob("*/*.md")) + sorted(root.glob("*.md"))) if w else []:
+                with f.open("rb") as fh:
+                    head = fh.read(4096).decode("utf-8", "ignore")
+                m = {k: v.strip().strip('"') for k, v in re.findall(r"(?m)^(id|claimed_by):[ \t]*(.*)$", head)}
+                if m.get("id") and w == (m.get("claimed_by") or (f.parent.name if f.parent != root else "")):
+                    mine.append(m["id"])
+        mine = [x for x in dict.fromkeys(mine) if x]
+        if mine:
+            return {"ticket": ",".join(mine[:3]), "ticket_src": src}
+        return {"ticket": "티켓 없음", "ticket_src": "none"}
+    except Exception:
+        return {"ticket": "확인 실패", "ticket_src": "error"}
+
+
+def _trace_denied(path, who, why, code, holder="", holders=None):
+    """거절된 열기 시도 1줄. 실패해도 원래 거절 결과에는 영향이 없다."""
+    if not _trace_enabled():
+        return
+    try:
+        _res_log(dict({"action": "denied", "file": _norm(path), "who": str(who or "unknown"),
+                       "why": str(why or "").strip()[:200], "code": code, "holder": str(holder or "")},
+                      **_trace_ticket(who, holders)))
+    except Exception:
+        pass
+
+
 def _wc3_pre_edit_hook(path, who, why="", holders=None):
     """unlock 직결 — work_core_3stage_v1.hook('pre_edit') 실행 결과 요약(경고·백업 전용, 예외 안전)."""
     if not _wc3_hook_enabled():
@@ -1604,6 +1649,7 @@ def unlock(path, who, why, minutes, force=False, lease_token="", epoch=None, con
         _held_alt = ("python3 ~/.hermes/scripts/core_lock.py status --json  # 보유자 확인%s → "
                      "본인 일이면 --who <보유자>, 아니면 해제 만료 후 재시도") % (
                          (" (지금 보유자: %s)" % _owner) if _owner else "")
+        _trace_denied(p, who, why, "FILE_HELD", _owner, holders)
         return _with_safe_alt(
             {"ok": False, "error": "FILE_HELD: 다른 일꾼이 이 파일을 쥐고 있어요. 본인 일이면 --who를 맞추고, 정말 열어야 하면 --force를 붙이세요",
              "file": _norm(p), "holders": others}, _held_alt)
@@ -1636,6 +1682,7 @@ def unlock(path, who, why, minutes, force=False, lease_token="", epoch=None, con
             else:
                 _err = ("TOKEN_GUARD: 잠금 보유 티켓의 토큰/세대가 일치하지 않아 해제하지 않았어요 (%s) "
                         "— --lease-token·--epoch 를 맞추거나 관리자는 --force --why" % _code)
+            _trace_denied(p, who, why, "TOKEN_GUARD:%s" % _code, "", holders)
             return _with_safe_alt(
                 {"ok": False, "error": _err, "code": _code, "token_guard": _tg,
                  "file": _norm(p), "state_changed": False},
@@ -1644,6 +1691,7 @@ def unlock(path, who, why, minutes, force=False, lease_token="", epoch=None, con
     if expect_sha:
         _ex_rej = _expect_sha_gate(p, expect_sha, "unlock")
         if _ex_rej:
+            _trace_denied(p, who, why, "EXPECT_SHA", "", holders)
             return _with_safe_alt(_ex_rej, _expect_sha_alt(p))
     _exp_norm = normalize_expect_sha(expect_sha) if (expect_sha and expect_sha_enabled()) else ""
     # 261227 IDEA-2 (CORE_LOCK_RW_SPLIT_V1): 쓰기 점유(state_reservation) 획득이 성공해야만 상태 전이.
@@ -1653,6 +1701,8 @@ def unlock(path, who, why, minutes, force=False, lease_token="", epoch=None, con
         if not _rsv.get("ok"):
             _alt = ("python3 ~/.hermes/scripts/core_lock.py reservations --json  # 점유자 확인%s → 만료 후 재시도"
                     % ((" (지금 점유자: %s)" % _rsv.get("holder")) if _rsv.get("holder") else ""))
+            _trace_denied(p, who, why, "WRITE_CONFLICT" if _rsv.get("conflict") else "RESERVE_FAILED",
+                          _rsv.get("holder"), holders)
             return _with_safe_alt({"ok": False, "error": _rsv.get("error"), "conflict": True,
                                    "holder": _rsv.get("holder"), "deadline": _rsv.get("deadline"),
                                    "file": _norm(p), "state_changed": False}, _alt)
@@ -1662,6 +1712,7 @@ def unlock(path, who, why, minutes, force=False, lease_token="", epoch=None, con
         if _ex_rej2:
             if rw_split_enabled() and _rsv and _rsv.get("ok"):
                 release_reservation(p, who=who, why="expect_sha_mismatch_rollback")
+            _trace_denied(p, who, why, "EXPECT_SHA", "", holders)
             return _with_safe_alt(_ex_rej2, _expect_sha_alt(p))
     rec = {
         "action": "unlock",
@@ -1674,6 +1725,8 @@ def unlock(path, who, why, minutes, force=False, lease_token="", epoch=None, con
         "sha256": _unlock_sha_now(p),
         "size": _unlock_size_now(p),
     }
+    if _trace_enabled():
+        rec.update(_trace_ticket(who, holders))
     _nw = _name_warn(who, "unlock", p, why)
     if _nw:
         rec["name_warn"] = True
@@ -1897,6 +1950,35 @@ def rtc03_precheck(paths=None, dash_dir=None, baseline_path=None):
     return res
 
 
+
+def _doc_dedup_gate(p):
+    """270102 CORE_LOCK_DOC_DEDUP_V1: .md 정본 재잠금 시 절 번호 중복·유사 제목 겹침 차단(0토큰)."""
+    if os.environ.get("CORE_LOCK_DOC_DEDUP_V1", "1").strip() == "0" or p.suffix.lower() != ".md":
+        return None
+    try:
+        lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except Exception:
+        return None
+    import re as _re
+    nums, titles = {}, []
+    for idx, ln in enumerate(lines, 1):
+        m = _re.match(r"^##\s+(\d+)\.\s*(.+)$", ln.strip())
+        if not m:
+            continue
+        n, raw_t = int(m.group(1)), m.group(2).strip()
+        if n in nums:
+            return {"ok": False, "error": "DOC_SECTION_DUP", "message": f"절 번호 중복(§{n}): L{nums[n]} vs L{idx} ({raw_t[:40]})", "file": str(p), "state_changed": False}
+        nums[n] = idx
+        toks = set(_re.findall(r"[가-힣A-Za-z0-9]{2,}", _re.sub(r"\([^)]*\)", "", raw_t).lower()))
+        if len(toks) >= 2:
+            for prev_i, prev_n, prev_t, prev_toks in titles:
+                inter = len(toks & prev_toks)
+                union = len(toks | prev_toks) or 1
+                if inter >= 2 and (inter / union) >= 0.70:
+                    return {"ok": False, "error": "DOC_TITLE_DUP", "message": f"유사 절 제목 중복(§{prev_n} L{prev_i} vs §{n} L{idx}): {raw_t[:40]}", "file": str(p), "state_changed": False}
+            titles.append((idx, n, raw_t, toks))
+    return None
+
 @_strict_write
 def relock(path, who="auto", why="", expect_sha=None):
     p = Path(path)
@@ -1932,6 +2014,12 @@ def relock(path, who="auto", why="", expect_sha=None):
             _rc["steps"] = steps
             _rc.update({"ok": False, "conflict": True, "file": key, "state_changed": False})
             return _with_safe_alt(_rc, "python3 ~/.hermes/scripts/core_lock.py reservations --json  # 활성 점유 확인 → 해제/만료 후 relock")
+
+    # 270102 CORE_LOCK_DOC_DEDUP_V1: .md 정본 중복 절 차단(=0 롤백)
+    _dd = _doc_dedup_gate(p)
+    if _dd:
+        _dd["steps"] = steps
+        return _with_safe_alt(_dd, "기존 절 수정 또는 번호 정리 후 relock (우회: CORE_LOCK_DOC_DEDUP_V1=0)")
 
     # 1) 지금 본을 백업한다. 재잠금 직전 상태를 남겨야 나중에 비교할 수 있다.
     try:

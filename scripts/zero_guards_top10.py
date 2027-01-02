@@ -1301,6 +1301,956 @@ def run_selftest(report_path: Optional[str | Path] = None) -> Dict[str, Any]:
     return report
 
 
+# ---------------------------------------------------------------------------
+# TOP ① Queue duplicate/stagnation diagnosis <-> kg.db hive_lessons (read-only)
+# Opt-in: --diagnose-queue / rollback: ZERO_GUARDS_DIAG_V1=0
+# ---------------------------------------------------------------------------
+DIAG_ROLLBACK_ENV = "ZERO_GUARDS_DIAG_V1"
+DIAG_ACTIVE_STATUSES = ("대기", "진행중", "보류")
+DIAG_STALE_ACTIVE_SEC = 3600.0
+DIAG_LESSON_LIMIT = 3
+DIAG_LESSON_TEXT_MAX = 160
+DIAG_UNKNOWN = "[미확인]"
+_DIAG_TARGET_FILE_RE = re.compile(r"^\s*target_file\s*:\s*(.+?)\s*$", re.M)
+_DIAG_WORD_RE = re.compile(r"[0-9a-zA-Z가-힣]{2,}")
+_DIAG_STOP_WORDS = {
+    "py", "js", "md", "sh", "db", "txt", "css", "html", "htm", "json", "yaml", "yml", "ts",
+    "the", "and", "for", "with", "from", "this", "that", "none", "null",
+}
+
+
+def _diag_enabled() -> bool:
+    """ZERO_GUARDS_DIAG_V1=0 => skip new diagnosis (existing behavior only)."""
+    return os.environ.get(DIAG_ROLLBACK_ENV, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _diag_paths() -> Tuple[Path, Path, Path]:
+    home = Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
+    queue_db = Path(os.environ.get("ZERO_GUARDS_QUEUE_DB") or (home / "state" / "queue.db"))
+    kg_db = Path(os.environ.get("ZERO_GUARDS_KG_DB") or (home / "data" / "kg.db"))
+    ticket_base = Path(os.environ.get("ZERO_GUARDS_QUEUE_BASE") or (home / "local_queue" / "백로그_큐"))
+    return queue_db, kg_db, ticket_base
+
+
+def _diag_ro_connect(db_path: Path) -> sqlite3.Connection:
+    con = sqlite3.connect("file:%s?mode=ro" % str(db_path), uri=True, timeout=5.0)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def _diag_clean_text(value: Any, limit: int = DIAG_LESSON_TEXT_MAX) -> str:
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    if len(text) > limit:
+        text = text[: limit - 1] + "…"
+    return text
+
+
+def _diag_norm_title(title: Any) -> str:
+    return re.sub(r"\s+", " ", str(title or "").strip().lower())
+
+
+def _diag_epoch_iso(value: Any) -> str:
+    try:
+        return dt.datetime.fromtimestamp(float(value)).isoformat(timespec="seconds")
+    except Exception:
+        return ""
+
+
+def _diag_parse_ts(value: Any) -> Optional[float]:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone(dt.timedelta(hours=9)))
+        return parsed.timestamp()
+    except Exception:
+        return None
+
+
+def _diag_ticket_target_files(base_dir: Path, filename: Any) -> Tuple[List[str], bool]:
+    """Extract target_file values from ticket markdown frontmatter. Returns (files, readable)."""
+    rel = str(filename or "").strip()
+    if not rel:
+        return [], False
+    try:
+        with open(base_dir / rel, "r", encoding="utf-8", errors="replace") as fh:
+            head = fh.read(8192)
+    except OSError:
+        return [], False
+    match = _DIAG_TARGET_FILE_RE.search(head)
+    if not match:
+        return [], True
+    raw = match.group(1).strip().strip('"').strip("'")
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1]
+    files: List[str] = []
+    for piece in raw.split(","):
+        value = piece.strip().strip('"').strip("'").strip()
+        if not value or value.lower() in {"none", "null", "-"}:
+            continue
+        value = value.replace("\\", "/").rstrip("/")
+        if value and value not in files:
+            files.append(value)
+    return files, True
+
+
+def _diag_collect_queue(queue_db: Path, ticket_base: Path, now_ts: float) -> Dict[str, Any]:
+    candidate_kinds = ("duplicate_title", "duplicate_target_file", "stale_active", "expired_lease")
+    section: Dict[str, Any] = {
+        "db_path": str(queue_db),
+        "ticket_base": str(ticket_base),
+        "readonly": True,
+        "status": "ok",
+        "error": "",
+        "counts": {status: 0 for status in DIAG_ACTIVE_STATUSES},
+        "total_active": 0,
+        "candidate_counts": {kind: 0 for kind in candidate_kinds},
+        "candidates": [],
+        "ticket_files_unread": 0,
+        "notes": [],
+        "checked_at": dt.datetime.fromtimestamp(now_ts).isoformat(timespec="seconds"),
+    }
+
+    def _mark_unknown(reason: str) -> Dict[str, Any]:
+        section["status"] = DIAG_UNKNOWN
+        section["error"] = reason
+        section["counts"] = {status: DIAG_UNKNOWN for status in DIAG_ACTIVE_STATUSES}
+        section["total_active"] = DIAG_UNKNOWN
+        section["candidate_counts"] = {kind: DIAG_UNKNOWN for kind in candidate_kinds}
+        section["ticket_files_unread"] = DIAG_UNKNOWN
+        return section
+
+    if not queue_db.is_file():
+        return _mark_unknown(f"queue.db 파일 없음: {queue_db}")
+    try:
+        con = _diag_ro_connect(queue_db)
+        try:
+            rows = con.execute(
+                "SELECT id, folder, status, owner, claimed_by, priority, title, stage, tier, "
+                "lease_until, resume_after, updated_at, filename FROM tickets "
+                "WHERE status IN (?,?,?)",
+                tuple(DIAG_ACTIVE_STATUSES),
+            ).fetchall()
+        finally:
+            con.close()
+    except Exception as exc:
+        return _mark_unknown(f"queue.db 조회 실패: {type(exc).__name__}: {exc}")
+
+    counts = {status: 0 for status in DIAG_ACTIVE_STATUSES}
+    tickets: List[Dict[str, Any]] = []
+    for row in rows:
+        status = str(row["status"] or "")
+        if status not in counts:
+            continue
+        counts[status] += 1
+        target_files, readable = _diag_ticket_target_files(ticket_base, row["filename"])
+        if not readable:
+            section["ticket_files_unread"] += 1
+        tickets.append(
+            {
+                "id": str(row["id"] or ""),
+                "status": status,
+                "title": str(row["title"] or ""),
+                "claimed_by": str(row["claimed_by"] or ""),
+                "owner": str(row["owner"] or ""),
+                "priority": str(row["priority"] or ""),
+                "stage": str(row["stage"] or ""),
+                "tier": str(row["tier"] or ""),
+                "lease_until": str(row["lease_until"] or ""),
+                "updated_at": row["updated_at"],
+                "filename": str(row["filename"] or ""),
+                "target_files": target_files,
+            }
+        )
+    section["counts"] = counts
+    section["total_active"] = len(tickets)
+
+    candidates: List[Dict[str, Any]] = []
+
+    # ① duplicate title (normalized)
+    title_groups: Dict[str, List[Dict[str, Any]]] = {}
+    for ticket in tickets:
+        key = _diag_norm_title(ticket["title"])
+        if key:
+            title_groups.setdefault(key, []).append(ticket)
+    for key, group in sorted(title_groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        if len(group) < 2:
+            continue
+        files_union: List[str] = []
+        for ticket in group:
+            for path in ticket["target_files"]:
+                if path not in files_union:
+                    files_union.append(path)
+        candidates.append(
+            {
+                "kind": "duplicate_title",
+                "label": "중복 제목",
+                "group_key": key,
+                "title": group[0]["title"],
+                "ticket_ids": [t["id"] for t in group],
+                "tickets": [
+                    {"id": t["id"], "status": t["status"], "title": t["title"], "claimed_by": t["claimed_by"]}
+                    for t in group
+                ],
+                "target_files": files_union,
+                "query_text": f"{group[0]['title']} 중복 제목",
+            }
+        )
+
+    # ① duplicate target_file
+    target_groups: Dict[str, List[Dict[str, Any]]] = {}
+    for ticket in tickets:
+        for path in ticket["target_files"]:
+            key = path.strip().lower()
+            if key:
+                target_groups.setdefault(key, []).append(ticket)
+    for key, group in sorted(target_groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        if len(group) < 2:
+            continue
+        seen_ids: List[str] = []
+        for ticket in group:
+            if ticket["id"] not in seen_ids:
+                seen_ids.append(ticket["id"])
+        if len(seen_ids) < 2:
+            continue
+        display_path = group[0]["target_files"][0] if group[0]["target_files"] else key
+        for ticket in group:
+            for path in ticket["target_files"]:
+                if path.strip().lower() == key:
+                    display_path = path
+                    break
+        files_union = []
+        for ticket in group:
+            for path in ticket["target_files"]:
+                if path not in files_union:
+                    files_union.append(path)
+        titles_joined = " / ".join(dict.fromkeys(t["title"] for t in group if t["title"]))
+        candidates.append(
+            {
+                "kind": "duplicate_target_file",
+                "label": "동일 target_file",
+                "target_file": display_path,
+                "ticket_ids": seen_ids,
+                "tickets": [
+                    {"id": t["id"], "status": t["status"], "title": t["title"], "claimed_by": t["claimed_by"]}
+                    for t in group
+                ],
+                "target_files": files_union,
+                "query_text": f"{titles_joined} 중복 {os.path.basename(display_path)}",
+            }
+        )
+
+    # ② long stagnation: 진행중 with no update >= 1h / expired lease
+    for ticket in sorted(tickets, key=lambda t: str(t["id"])):
+        if ticket["status"] == "진행중":
+            try:
+                idle_sec = float(now_ts) - float(ticket["updated_at"])
+            except Exception:
+                idle_sec = None
+                note = f"updated_at 파싱 불가: {ticket['id']}"
+                if note not in section["notes"]:
+                    section["notes"].append(note)
+            if idle_sec is not None and idle_sec >= DIAG_STALE_ACTIVE_SEC:
+                candidates.append(
+                    {
+                        "kind": "stale_active",
+                        "label": "장기 정체 진행중(1시간↑ 무갱신)",
+                        "ticket_id": ticket["id"],
+                        "status": ticket["status"],
+                        "title": ticket["title"],
+                        "claimed_by": ticket["claimed_by"],
+                        "updated_at": _diag_epoch_iso(ticket["updated_at"]),
+                        "idle_minutes": round(idle_sec / 60.0, 1),
+                        "target_files": ticket["target_files"],
+                        "query_text": f"{ticket['title']} 진행중 장기 정체 임대",
+                    }
+                )
+        lease_raw = ticket["lease_until"].strip()
+        if lease_raw:
+            lease_ts = _diag_parse_ts(lease_raw)
+            if lease_ts is None:
+                note = f"lease_until 파싱 불가: {ticket['id']} ({lease_raw})"
+                if note not in section["notes"]:
+                    section["notes"].append(note)
+            elif lease_ts < now_ts:
+                candidates.append(
+                    {
+                        "kind": "expired_lease",
+                        "label": "만료 임대",
+                        "ticket_id": ticket["id"],
+                        "status": ticket["status"],
+                        "title": ticket["title"],
+                        "claimed_by": ticket["claimed_by"],
+                        "lease_until": lease_raw,
+                        "expired_minutes": round((now_ts - lease_ts) / 60.0, 1),
+                        "target_files": ticket["target_files"],
+                        "query_text": f"{ticket['title']} 만료 임대 정체",
+                    }
+                )
+
+    candidate_counts = {kind: 0 for kind in candidate_kinds}
+    for candidate in candidates:
+        candidate_counts[candidate["kind"]] = candidate_counts.get(candidate["kind"], 0) + 1
+    section["candidate_counts"] = candidate_counts
+    section["candidates"] = candidates
+    return section
+
+
+def _diag_load_matcher() -> Tuple[Optional[Any], str]:
+    """Load existing lesson_reuse_0tok.match_lessons if available; else keyword fallback."""
+    module_path = Path(__file__).resolve().parent / "lesson_reuse_0tok.py"
+    if not module_path.is_file():
+        return None, "match_lessons 없음 → 키워드 폴백"
+    try:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("_zg_diag_lesson_reuse_0tok", str(module_path))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        matcher = getattr(module, "match_lessons", None)
+        if not callable(matcher):
+            return None, "match_lessons 없음 → 키워드 폴백"
+        flag_fn = getattr(module, "flag_enabled", None)
+        if callable(flag_fn) and not flag_fn():
+            return None, "LESSON_REUSE_0TOK=0 → 키워드 폴백"
+        return module, "lesson_reuse_0tok.match_lessons"
+    except Exception as exc:
+        return None, f"match_lessons 로드 실패({type(exc).__name__}) → 키워드 폴백"
+
+
+def _diag_format_lesson(row: Dict[str, Any], source: str) -> Dict[str, Any]:
+    return {
+        "id": int(row.get("id") or 0),
+        "scope": str(row.get("scope") or ""),
+        "score": row.get("score"),
+        "symptom": _diag_clean_text(row.get("symptom")),
+        "fix": _diag_clean_text(row.get("fix")),
+        "source": source,
+    }
+
+
+def _diag_fallback_match(kg_db: Path, query: str, files: Sequence[str], limit: int = DIAG_LESSON_LIMIT) -> List[Dict[str, Any]]:
+    """Keyword matching fallback when lesson_reuse_0tok.match_lessons is unavailable."""
+    q_tokens = {
+        word
+        for word in _DIAG_WORD_RE.findall(str(query or "").lower())
+        if word not in _DIAG_STOP_WORDS and not word.isdigit()
+    }
+    q_files = [
+        os.path.basename(str(path).replace("\\", "/").rstrip("/")).lower()
+        for path in (files or [])
+        if str(path).strip()
+    ]
+    con = _diag_ro_connect(kg_db)
+    try:
+        rows = con.execute(
+            "SELECT id, scope, symptom, fix, target_files, hits, archived, state, confidence, "
+            "reuse_count, pinned FROM hive_lessons WHERE COALESCE(archived, 0) = 0"
+        ).fetchall()
+    finally:
+        con.close()
+    scored: List[Tuple[float, Dict[str, Any]]] = []
+    for row in rows:
+        state = str(row["state"] or "active").strip().lower()
+        if state in ("merged", "retired"):
+            continue
+        fix = str(row["fix"] or "").strip()
+        if not fix or fix.startswith(("[후보]", "[미해결]")):
+            continue
+        symptom_low = str(row["symptom"] or "").lower()
+        fix_low = fix.lower()[:4000]
+        sym_hits = [tok for tok in q_tokens if tok in symptom_low]
+        fix_hits = [tok for tok in q_tokens if tok not in sym_hits and tok in fix_low]
+        files_low = str(row["target_files"] or "").lower()
+        file_bonus = sum(6.0 for qf in q_files if qf and qf in files_low)
+        if not sym_hits and not fix_hits and not file_bonus:
+            continue
+        score = 2.5 * len(sym_hits) + 0.5 * len(fix_hits) + file_bonus
+        if score < 2.0:
+            continue
+        scored.append(
+            (
+                score,
+                {
+                    "id": row["id"],
+                    "scope": row["scope"],
+                    "symptom": row["symptom"],
+                    "fix": row["fix"],
+                    "score": round(score, 3),
+                },
+            )
+        )
+    scored.sort(key=lambda pair: (-pair[0], int(pair[1]["id"] or 0)))
+    return [_diag_format_lesson(dict(item, score=score), "keyword_fallback") for score, item in scored[:limit]]
+
+
+def _diag_attach_lessons(
+    queue_section: Dict[str, Any],
+    kg_db: Path,
+    matcher_module: Optional[Any],
+    match_mode: str,
+) -> Dict[str, Any]:
+    kg_info: Dict[str, Any] = {
+        "db_path": str(kg_db),
+        "readonly": True,
+        "status": "ok",
+        "error": "",
+        "match_mode": match_mode,
+    }
+    if not kg_db.is_file():
+        kg_info["status"] = DIAG_UNKNOWN
+        kg_info["error"] = f"kg.db 파일 없음: {kg_db}"
+    else:
+        try:
+            con = _diag_ro_connect(kg_db)
+            try:
+                con.execute("SELECT 1 FROM hive_lessons LIMIT 1").fetchone()
+            finally:
+                con.close()
+        except Exception as exc:
+            kg_info["status"] = DIAG_UNKNOWN
+            kg_info["error"] = f"kg.db 조회 실패: {type(exc).__name__}: {exc}"
+
+    candidates = queue_section.get("candidates") or []
+    matched_fn = getattr(matcher_module, "match_lessons", None) if matcher_module is not None else None
+    lesson_errors: List[str] = []
+    if kg_info["status"] != "ok":
+        for candidate in candidates:
+            candidate["lessons"] = DIAG_UNKNOWN
+    else:
+        for candidate in candidates:
+            query_text = str(candidate.get("query_text") or candidate.get("title") or "")
+            files = candidate.get("target_files") or []
+            try:
+                if callable(matched_fn):
+                    rows = matched_fn(kg_db, query_text=query_text, files=files, limit=DIAG_LESSON_LIMIT)
+                    source = "lesson_reuse_0tok.match_lessons"
+                else:
+                    rows = _diag_fallback_match(kg_db, query_text, files, limit=DIAG_LESSON_LIMIT)
+                    source = "keyword_fallback"
+                candidate["lessons"] = [_diag_format_lesson(dict(row), source) for row in rows]
+            except Exception as exc:
+                candidate["lessons"] = DIAG_UNKNOWN
+                lesson_errors.append(f"{candidate.get('kind')}:{type(exc).__name__}: {exc}")
+    if lesson_errors:
+        kg_info["error"] = "; ".join(lesson_errors[:3])
+        kg_info["status"] = DIAG_UNKNOWN
+        for candidate in candidates:
+            if candidate.get("lessons") != DIAG_UNKNOWN:
+                candidate["lessons"] = DIAG_UNKNOWN
+    return kg_info
+
+
+def run_queue_diagnosis(report_path: Optional[str | Path] = None) -> Dict[str, Any]:
+    """Read-only TOP① diagnosis: queue duplicates/stagnation linked to kg.db hive_lessons."""
+    if not _diag_enabled():
+        payload = {
+            "tool": "zero_guards_top10",
+            "version": VERSION,
+            "mode": "diagnose_queue",
+            "generated_at": _now_utc_iso(),
+            "status": "ROLLBACK",
+            "rollback_env": f"{DIAG_ROLLBACK_ENV}=0",
+            "skipped": True,
+            "summary": f"Disabled via {DIAG_ROLLBACK_ENV}=0 (new diagnosis skipped)",
+        }
+        if report_path:
+            atomic_write_json(report_path, payload)
+        return payload
+
+    now_ts = time.time()
+    queue_db, kg_db, ticket_base = _diag_paths()
+    queue_section = _diag_collect_queue(queue_db, ticket_base, now_ts)
+    matcher_module, match_mode = _diag_load_matcher()
+    kg_section = _diag_attach_lessons(queue_section, kg_db, matcher_module, match_mode)
+
+    queue_ok = queue_section.get("status") == "ok"
+    kg_ok = kg_section.get("status") == "ok"
+    candidates = queue_section.get("candidates") or []
+
+    if queue_ok and kg_ok:
+        linked = sum(1 for c in candidates if isinstance(c.get("lessons"), list) and len(c.get("lessons")) > 0)
+        unlinked = sum(1 for c in candidates if isinstance(c.get("lessons"), list) and len(c.get("lessons")) == 0)
+        unknown = 0
+        lesson_refs = sum(len(c.get("lessons") or []) for c in candidates if isinstance(c.get("lessons"), list))
+        candidate_total: Any = len(candidates)
+        by_kind: Any = dict(queue_section.get("candidate_counts") or {})
+    elif queue_ok:
+        linked = unlinked = lesson_refs = DIAG_UNKNOWN
+        unknown = len(candidates)
+        candidate_total = len(candidates)
+        by_kind = dict(queue_section.get("candidate_counts") or {})
+    else:
+        linked = unlinked = lesson_refs = unknown = DIAG_UNKNOWN
+        candidate_total = DIAG_UNKNOWN
+        by_kind = {kind: DIAG_UNKNOWN for kind in ("duplicate_title", "duplicate_target_file", "stale_active", "expired_lease")}
+
+    payload = {
+        "tool": "zero_guards_top10",
+        "version": VERSION,
+        "generated_at": _now_utc_iso(),
+        "mode": "diagnose_queue",
+        "rollback_env": f"{DIAG_ROLLBACK_ENV}=0",
+        "status": "OK" if (queue_ok and kg_ok) else "PARTIAL",
+        "summary": {
+            "queue_counts": dict(queue_section.get("counts") or {}),
+            "active_total": queue_section.get("total_active", DIAG_UNKNOWN),
+            "candidate_total": candidate_total,
+            "candidate_by_kind": by_kind,
+            "lessons_linked_candidates": linked,
+            "lessons_unlinked_candidates": unlinked,
+            "lessons_unknown_candidates": unknown,
+            "lessons_total_refs": lesson_refs,
+            "lesson_match_mode": match_mode if kg_ok else DIAG_UNKNOWN,
+            "ticket_files_unread": queue_section.get("ticket_files_unread", DIAG_UNKNOWN),
+        },
+        "sources": {
+            "queue_db": {
+                "path": queue_section.get("db_path"),
+                "readonly": True,
+                "status": queue_section.get("status"),
+                "error": queue_section.get("error", ""),
+                "checked_at": queue_section.get("checked_at"),
+            },
+            "kg_db": {
+                "path": kg_section.get("db_path"),
+                "readonly": True,
+                "status": kg_section.get("status"),
+                "error": kg_section.get("error", ""),
+                "match_mode": match_mode,
+            },
+        },
+        "queue": queue_section,
+        "notes": list(queue_section.get("notes") or []),
+    }
+    if report_path:
+        atomic_write_json(report_path, payload)
+    return payload
+
+
+# ══════════════ 270102 D34: 검사(③) 5종 통합 점검 (옵트인·읽기 전용·0토큰) ══════════════
+#  ① 개인·아내 공부앱 분리 불변식 (life_rhythm_core ↔ study_wife_core)
+#  ② 중복 신설·신규 코어·보호 파일 변경 사전 검사 (protected_core_hashes·parts_index·policy_gate --reuse-check 재사용)
+#  ③ 변경분·영향 의존성(kg.db hive_deps) 우선 검사 범위
+#  ④ kg.db 누적 실패 교훈 → 회귀 검사 연결 (lesson_reuse_0tok·wake_cooldown_guard_0tok 재사용)
+#  ⑤ 미실행/실패/통과 상태 분리 (policy_gate_verdict·truth_state_audit 재사용)
+# 롤백(1초): ZERO_GUARDS_D34_INSPECT_V1=0 → 검사 없이 ROLLBACK 반환(기존 CLI 동작 불변).
+D34_ROLLBACK_ENV = "ZERO_GUARDS_D34_INSPECT_V1"
+D34_UNKNOWN = "[미확인]"
+
+
+def _d34_enabled() -> bool:
+    return str(os.environ.get(D34_ROLLBACK_ENV, "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _d34_home() -> Path:
+    return Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes")).expanduser()
+
+
+def _d34_read_json(path: Path, default=None):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def _d34_sha256(path: Path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _d34_scan_tokens(paths, tokens, max_hits=10):
+    hits = []
+    scanned = 0
+    for p in paths:
+        try:
+            txt = Path(p).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        scanned += 1
+        for i, ln in enumerate(txt.splitlines(), 1):
+            for tok in tokens:
+                if tok and tok in ln:
+                    hits.append({"file": str(p), "line": i, "token": tok, "text": ln.strip()[:120]})
+                    break
+            if len(hits) >= max_hits:
+                return scanned, hits
+    return scanned, hits
+
+
+def _d34_recent_modified(home: Path, minutes: int = 60, limit: int = 30):
+    sd = home / "scripts"
+    cutoff = time.time() - minutes * 60
+    out = []
+    try:
+        for pp in sd.glob("*.py"):
+            try:
+                if pp.is_file() and pp.stat().st_mtime >= cutoff:
+                    out.append((pp.stat().st_mtime, pp))
+            except OSError:
+                continue
+    except OSError:
+        return []
+    out.sort(reverse=True)
+    return [str(pp) for _m, pp in out[:limit]]
+
+
+def _d34_study_separation(home: Path) -> Dict[str, Any]:
+    """③-1 개인(지우)·아내 공부앱 분리 불변식: 두 코어가 서로의 앱·데이터를 참조하지 않는다."""
+    dash = home / "services" / "runtime" / "dashboard"
+    life = _d34_read_json(home / "state" / "life_rhythm_core.json", None)
+    wife = _d34_read_json(home / "state" / "study_wife_core.json", None)
+    out: Dict[str, Any] = {"id": "D34-1", "title": "개인·아내 공부앱 분리 불변식", "status": "OK", "violations": [], "notes": []}
+    if not isinstance(life, dict) or not isinstance(wife, dict):
+        out["status"] = "PARTIAL"
+        out["notes"].append("코어 정의 파일 누락: " + ", ".join(n for n, ok in (("life_rhythm_core.json", isinstance(life, dict)), ("study_wife_core.json", isinstance(wife, dict))) if not ok))
+        return out
+    # 코어 규칙 자체가 어긋나면 위반
+    if str(life.get("owner") or "") != "jiwoo_only":
+        out["violations"].append({"kind": "life_core_owner_mismatch", "value": life.get("owner")})
+    if str(wife.get("owner") or "") != "wife_only":
+        out["violations"].append({"kind": "wife_core_owner_mismatch", "value": wife.get("owner")})
+    forbidden = [str(x) for x in (life.get("forbidden_links") or []) if str(x).strip()]
+    personal_apps = [str(x) for x in (life.get("linked_apps") or []) if str(x).strip()]
+    personal_files = []
+    for rel in personal_apps + ["/life.html"]:
+        fp = dash / rel.lstrip("/")
+        if fp.is_file() and fp not in personal_files:
+            personal_files.append(fp)
+    _scanned, hits = _d34_scan_tokens(personal_files, forbidden)
+    for h in hits:
+        out["violations"].append({"kind": "personal_app_links_wife_study", "file": h["file"], "line": h["line"], "token": h["token"], "text": h["text"]})
+    isolated = [str(x) for x in (wife.get("isolated_from") or []) if str(x).strip()]
+    study_files = []
+    sh = dash / "study.html"
+    if sh.is_file():
+        study_files.append(sh)
+    sv2 = dash / "study-v2"
+    if sv2.is_dir():
+        cnt = 0
+        for dirpath, dirnames, filenames in os.walk(sv2):
+            dirnames[:] = sorted(d for d in dirnames if d not in ("backups", "__pycache__", "node_modules"))
+            for fn in sorted(filenames):
+                if fn.endswith((".html", ".js")) and ".bak" not in fn:
+                    study_files.append(Path(dirpath) / fn)
+                    cnt += 1
+                    if cnt >= 250:
+                        break
+            if cnt >= 250:
+                out["notes"].append("study-v2 파일 250개까지만 검사(나머지 생략)")
+                break
+    scanned2, hits2 = _d34_scan_tokens(study_files, isolated)
+    for h in hits2:
+        out["violations"].append({"kind": "study_app_links_personal_core", "file": h["file"], "line": h["line"], "token": h["token"], "text": h["text"]})
+    # 화면 최상단 파일의 코레일 원문 노출(정리용 .replace 줄·주석 제외)
+    for fp in (dash / "study.html", sv2 / "index.html"):
+        if not fp.is_file():
+            continue
+        for i, ln in enumerate(fp.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+            if ("코레일" in ln or "KORAIL" in ln.upper()) and ".replace(" not in ln and not ln.strip().startswith(("//", "/*")):
+                out["violations"].append({"kind": "study_korail_visible", "file": str(fp), "line": i, "text": ln.strip()[:120]})
+    out["checked"] = {"personal_files": len(personal_files), "study_files": scanned2,
+                      "forbidden_links": forbidden, "isolated_from": isolated}
+    out["status"] = "VIOLATION" if out["violations"] else "OK"
+    return out
+
+
+def _d34_prechange(home: Path, files: Sequence[str] | None) -> Dict[str, Any]:
+    """③-2 중복 신설·신규 코어·보호 파일 변경 사전 검사(읽기 전용)."""
+    out: Dict[str, Any] = {"id": "D34-2", "title": "중복 신설·신규 코어·보호 파일 변경 사전 검사", "status": "OK", "violations": [], "warnings": [], "checked": []}
+    raw = [str(f or "").strip().strip("`'\"") for f in (files or []) if str(f or "").strip()]
+    if not raw:
+        raw = _d34_recent_modified(home)
+        out["source"] = "recent_modified_60m"
+    else:
+        out["source"] = "explicit_files"
+    targets = []
+    for s in raw:
+        p = Path(s)
+        if not p.is_absolute():
+            for base in (home / "scripts", home / "services" / "runtime" / "dashboard", home):
+                c = base / s
+                if c.exists():
+                    p = c
+                    break
+        targets.append(p)
+    prot = _d34_read_json(home / "protected_core_hashes.json", {}) or {}
+    parts = _d34_read_json(home / "state" / "parts_index.json", {}) or {}
+    known = {str(e.get("n") or "") for e in (parts.get("entries") or []) if isinstance(e, dict)} if isinstance(parts, dict) else set()
+    for p in targets:
+        p = Path(p)
+        rec: Dict[str, Any] = {"file": str(p), "exists": p.is_file()}
+        if p.is_file():
+            cur = _d34_sha256(p)
+            rec["sha256_12"] = cur[:12]
+            try:
+                abs_s = str(p.resolve())
+            except Exception:
+                abs_s = str(p)
+            if abs_s in prot:
+                exp = str(prot[abs_s] or "")
+                rec["protected"] = True
+                if cur != exp:
+                    out["violations"].append({"kind": "protected_core_changed", "file": abs_s,
+                                              "expected_sha12": exp[:12], "current_sha12": cur[:12]})
+                else:
+                    rec["protected_hash_match"] = True
+            low = p.name.lower()
+            if re.search(r"(gate|guard|core)", low) and p.suffix in (".py", ".sh"):
+                if known and p.name not in known:
+                    out["warnings"].append({"kind": "new_core_or_gate_unregistered", "file": p.name,
+                                            "hint": "부품 도감(state/parts_index.json)에 없음 — 기존 정본 재사용 확인"})
+                elif not known:
+                    out["warnings"].append({"kind": "parts_index_unknown", "file": p.name})
+        else:
+            if re.search(r"(gate|guard|core)", p.name.lower()):
+                out["warnings"].append({"kind": "new_file_gate_guard_core", "file": str(p)})
+        out["checked"].append(rec)
+    names = [Path(str(x)).name for x in targets if Path(str(x)).suffix in (".py", ".sh")]
+    if names:
+        pg = home / "scripts" / "policy_gate.py"
+        if pg.is_file():
+            try:
+                import subprocess
+                r = subprocess.run([sys.executable, str(pg), "--reuse-check"] + names[:12], capture_output=True, text=True, timeout=15)
+                for ln in (r.stdout or "").splitlines():
+                    ln = ln.strip()
+                    if ln.startswith("WARN:"):
+                        out["warnings"].append({"kind": "duplicate_suspect", "detail": ln[:200]})
+                out["reuse_check"] = "ran"
+            except Exception as exc:
+                out["warnings"].append({"kind": "reuse_check_failed", "detail": str(exc)[:120]})
+        else:
+            out["warnings"].append({"kind": "policy_gate_missing"})
+    out["status"] = "VIOLATION" if out["violations"] else ("WARN" if out["warnings"] else "OK")
+    return out
+
+
+def _d34_priority_scope(home: Path, files: Sequence[str] | None) -> Dict[str, Any]:
+    """③-3 변경분 + kg.db hive_deps 역참조(영향 의존성) 우선 검사 범위."""
+    out: Dict[str, Any] = {"id": "D34-3", "title": "변경분·영향 의존성(hive_deps) 우선 검사 범위", "status": "OK", "changed": [], "dependents": [], "ordered_scope": [], "notes": []}
+    changed = [str(f or "").strip().strip("`'\"") for f in (files or []) if str(f or "").strip()]
+    if not changed:
+        out["status"] = "PARTIAL"
+        out["notes"].append("변경 파일 미지정 — 우선순위 계산 불가(전체 검사 필요)")
+        return out
+    out["changed"] = changed
+    kg = Path(os.environ.get("ZERO_GUARDS_KG_DB") or (home / "data" / "kg.db"))
+    if not kg.is_file():
+        out["status"] = "PARTIAL"
+        out["dependents"] = D34_UNKNOWN
+        out["notes"].append("kg.db 없음: %s" % kg)
+        return out
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % kg, uri=True, timeout=1.0)
+        try:
+            rows = con.execute("SELECT file_path, imports_json FROM hive_deps").fetchall()
+        finally:
+            con.close()
+    except Exception as exc:
+        out["status"] = "PARTIAL"
+        out["dependents"] = D34_UNKNOWN
+        out["notes"].append("hive_deps 조회 실패: " + str(exc)[:120])
+        return out
+    deps = {}
+    for fp, ij in rows:
+        try:
+            imps = json.loads(ij)
+        except Exception:
+            continue
+        if isinstance(imps, list):
+            deps[str(fp)] = [str(x) for x in imps if isinstance(x, str)]
+
+    def _dependents_of(stems):
+        found = []
+        for fp, imps in deps.items():
+            if any(st in imps for st in stems) and fp not in found:
+                found.append(fp)
+        return sorted(found)
+
+    stems = {Path(c).stem for c in changed}
+    direct = _dependents_of(stems)
+    order = list(direct)
+    layer = list(direct)
+    known_stems = set(stems) | {Path(c).name for c in changed}
+    depth = 1
+    while layer and depth < 3:
+        layer_stems = {Path(x).stem for x in layer} - known_stems
+        nxt = [x for x in _dependents_of(layer_stems) if x not in order] if layer_stems else []
+        if not nxt:
+            break
+        order.extend(nxt)
+        known_stems |= {Path(x).stem for x in layer}
+        layer = nxt
+        depth += 1
+    out["dependents"] = order
+    out["ordered_scope"] = list(changed) + order
+    out["depths"] = {"direct": len(direct), "total": len(order), "max_depth": depth}
+    out["hive_deps_rows"] = len(deps)
+    return out
+
+
+def _d34_lesson_regression(home: Path) -> Dict[str, Any]:
+    """③-4 kg.db 누적 실패 교훈 → 회귀 검사 연결(lesson_reuse_0tok·wake_cooldown_guard_0tok 재사용)."""
+    out: Dict[str, Any] = {"id": "D34-4", "title": "kg.db 누적 실패 교훈 → 회귀 검사 연결", "status": "OK", "checks": [], "notes": []}
+    kg = Path(os.environ.get("ZERO_GUARDS_KG_DB") or (home / "data" / "kg.db"))
+    alerts = home / "state" / "scan_meta_alerts.json"
+    lr = home / "scripts" / "lesson_reuse_0tok.py"
+    if not kg.is_file() or not lr.is_file():
+        out["status"] = "PARTIAL"
+        out["notes"].append("kg.db 또는 lesson_reuse_0tok.py 없음")
+        return out
+    import importlib.util as _ilu
+    try:
+        spec = _ilu.spec_from_file_location("_d34_lr", str(lr))
+        mod = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        pats = mod.extract_repeat_patterns(kg, scopes=("r80_meta",), min_rows=1, limit=50)
+    except Exception as exc:
+        out["status"] = "PARTIAL"
+        out["notes"].append("lesson_reuse_0tok 실패: " + str(exc)[:120])
+        return out
+    checkable = [p for p in pats if p.get("checkable")]
+    failed = passed = unknown = 0
+    for p in checkable:
+        try:
+            r = mod.check_pattern(p["pattern"], alerts_path=alerts if alerts.is_file() else None)
+        except Exception as exc:
+            r = {"ok": False, "error": str(exc)[:120], "rc": 2}
+        rc = int(r.get("rc") or 0)
+        if not r.get("ok") and rc == 2:
+            unknown += 1
+            st = "UNKNOWN"
+        elif rc == 1:
+            failed += 1
+            st = "FAIL"
+        else:
+            passed += 1
+            st = "PASS"
+        out["checks"].append({"pattern": p["pattern"], "rows": p.get("rows"), "hits_total": p.get("hits"),
+                              "state": st, "matches": (r.get("matches") or [])[:3]})
+    out["summary"] = {"patterns_total": len(pats), "checkable": len(checkable), "pass": passed, "fail": failed, "unknown": unknown}
+    wg = home / "scripts" / "wake_cooldown_guard_0tok.py"
+    if wg.is_file():
+        try:
+            spec2 = _ilu.spec_from_file_location("_d34_wg", str(wg))
+            wmod = _ilu.module_from_spec(spec2)
+            spec2.loader.exec_module(wmod)
+            smoke = wmod.run_kgdb_smoke(kg, expected_rows=int(os.environ.get("D34_WAKE_EXPECT_ROWS", "30")))
+            out["wake_fail_lessons"] = {"rows": smoke.get("rows"), "expected_rows": smoke.get("expected_rows"),
+                                        "distribution_ko": smoke.get("distribution_ko"),
+                                        "fallback_count": smoke.get("fallback_count"), "db_unchanged": smoke.get("db_unchanged")}
+        except Exception as exc:
+            out["wake_fail_lessons"] = D34_UNKNOWN
+            out["notes"].append("wake_cooldown_guard smoke 실패: " + str(exc)[:120])
+    if failed or unknown:
+        out["status"] = "VIOLATION" if failed else "WARN"
+    return out
+
+
+def _d34_verify_states(home: Path) -> Dict[str, Any]:
+    """③-5 미실행·실패·통과 상태 분리(정책 게이트 판정·진실 상태 감사 재사용)."""
+    out: Dict[str, Any] = {"id": "D34-5", "title": "미실행·실패·통과 상태 분리", "status": "OK", "sections": {}, "notes": []}
+    pg = _d34_read_json(home / "state" / "policy_gate_verdict.json", None)
+    if not isinstance(pg, dict):
+        out["sections"]["policy_gate"] = {"state": "NOT_RUN", "reason": "판정 파일 없음"}
+    else:
+        age = max(0.0, time.time() - float(pg.get("ts") or 0))
+        for k, v in (pg.get("sections") or {}).items():
+            tok = str(v or "").strip().lower()
+            if tok in ("ok", "pass"):
+                st = "PASS"
+            elif tok in ("fail", "failed", "error"):
+                st = "FAIL"
+            elif tok in ("skip", "skipped", "missing", ""):
+                st = "NOT_RUN"
+            else:
+                st = "UNKNOWN"
+            out["sections"]["policy_gate." + k] = {"state": st, "raw": tok}
+        out["policy_gate_age_s"] = round(age, 1)
+        if age > 7200:
+            out["notes"].append("policy_gate 판정이 2시간 넘게 오래됨 — 새 실행 필요")
+            out["stale"] = True
+    ts = _d34_read_json(home / "state" / "truth_state_audit.json", None)
+    if isinstance(ts, dict):
+        tally = ts.get("tally") or {}
+        out["sections"]["truth_state"] = {"state": str(ts.get("verdict") or "UNKNOWN"), "tally": tally,
+                                          "false_success_count": ts.get("false_success_count")}
+        if int(ts.get("false_success_count") or 0) > 0:
+            out["sections"]["truth_state"]["state"] = "FAIL"
+    states = [str(s.get("state")) for s in out["sections"].values()]
+    if any(x in ("FAIL", "VIOLATION") for x in states):
+        out["verdict"] = "FAIL"
+    elif out.get("stale") or any(x in ("NOT_RUN", "UNKNOWN") for x in states):
+        out["verdict"] = "NOT_RUN"
+    else:
+        out["verdict"] = "PASS"
+    return out
+
+
+def run_gate_d34_inspection(files: Sequence[str] | None = None, report_path: Optional[str | Path] = None) -> Dict[str, Any]:
+    """③ 검사 5종 통합 점검(읽기 전용). ZERO_GUARDS_D34_INSPECT_V1=0 이면 ROLLBACK."""
+    if not _d34_enabled():
+        payload = {"tool": "zero_guards_top10", "version": VERSION, "mode": "inspect_gate_d34",
+                   "generated_at": _now_utc_iso(), "status": "ROLLBACK", "rollback_env": f"{D34_ROLLBACK_ENV}=0",
+                   "skipped": True, "summary": f"Disabled via {D34_ROLLBACK_ENV}=0"}
+        if report_path:
+            atomic_write_json(report_path, payload)
+        return payload
+    home = _d34_home()
+    explicit = [str(f) for f in (files or []) if str(f or "").strip()]
+    targets: Any = explicit if explicit else _d34_recent_modified(home)
+    checks = {
+        "study_separation": _d34_study_separation(home),
+        "prechange": _d34_prechange(home, targets),
+        "priority_scope": _d34_priority_scope(home, targets),
+        "lesson_regression": _d34_lesson_regression(home),
+        "verify_states": _d34_verify_states(home),
+    }
+    statuses = {k: str((v or {}).get("status") or v.get("verdict") or "UNKNOWN") for k, v in checks.items()}
+    # 기존 큐 중복·정체 진단(--diagnose-queue)을 재사용해 요약만 곁들인다(중복 구현 금지).
+    queue_diag: Dict[str, Any] = {}
+    try:
+        _qd = run_queue_diagnosis()
+        queue_diag = {"status": _qd.get("status"), "summary": _qd.get("summary")}
+        if str(_qd.get("status")) not in ("OK", "PARTIAL"):
+            queue_diag["status"] = _qd.get("status")
+    except Exception as _exc:
+        queue_diag = {"status": D34_UNKNOWN, "error": type(_exc).__name__}
+    if any(s == "VIOLATION" for s in statuses.values()):
+        status = "VIOLATION"
+    elif any(s in ("WARN", "PARTIAL", "NOT_RUN", "UNKNOWN") for s in statuses.values()):
+        status = "WARN"
+    else:
+        status = "OK"
+    payload = {
+        "tool": "zero_guards_top10", "version": VERSION, "mode": "inspect_gate_d34",
+        "generated_at": _now_utc_iso(), "rollback_env": f"{D34_ROLLBACK_ENV}=0",
+        "status": status, "files_source": "explicit" if explicit else "recent_modified_60m",
+        "files_checked": len(targets), "check_status": statuses,
+        "summary": {
+            "study_violations": len(checks["study_separation"].get("violations") or []),
+            "protected_changed": len(checks["prechange"].get("violations") or []),
+            "prechange_warnings": len(checks["prechange"].get("warnings") or []),
+            "dependents": len(checks["priority_scope"].get("dependents") or []) if isinstance(checks["priority_scope"].get("dependents"), list) else D34_UNKNOWN,
+            "lesson_checks": checks["lesson_regression"].get("summary", D34_UNKNOWN),
+            "verify_verdict": checks["verify_states"].get("verdict", D34_UNKNOWN),
+            "queue_diag": queue_diag,
+        },
+        "checks": checks,
+        "queue_diag": queue_diag,
+    }
+    if report_path:
+        atomic_write_json(report_path, payload)
+    return payload
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="zero_guards_top10.py",
@@ -1309,6 +2259,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--list", action="store_true", help="List all 10 guards and rollback env vars")
     p.add_argument("--selftest", action="store_true", help="Run full selftest across all 10 guards")
     p.add_argument("--report", type=str, default=None, help="Optional path for atomic JSON report output")
+    p.add_argument("--diagnose-queue", action="store_true", help="Read-only queue duplicate/stagnation diagnosis linked to kg.db hive_lessons (ZERO_GUARDS_DIAG_V1=0 skips)")
+    p.add_argument("--inspect-gate", action="store_true", help="Read-only D34 gate inspection pack (study separation/prechange/hive_deps/lessons/verify states; ZERO_GUARDS_D34_INSPECT_V1=0 skips)")
+    p.add_argument("--files", nargs="*", default=None, help="Changed files for --inspect-gate prechange/priority scope (default: scripts modified in last 60m)")
     return p
 
 
@@ -1342,6 +2295,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         report = run_selftest(report_path=args.report)
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0 if report["all_pass"] else 1
+
+    if args.diagnose_queue:
+        diag = run_queue_diagnosis(report_path=args.report)
+        print(json.dumps(diag, ensure_ascii=False, indent=2))
+        return 0 if diag.get("status") in {"OK", "PARTIAL", "ROLLBACK"} else 1
+
+    if args.inspect_gate:
+        res = run_gate_d34_inspection(files=args.files, report_path=args.report)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 1 if str(res.get("status")) == "VIOLATION" else 0
 
     parser.print_help()
     return 0

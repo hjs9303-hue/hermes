@@ -323,10 +323,16 @@ def _ticket_from_meta(meta: Dict[str, Any]) -> Any:
     title = str(meta.get("title") or "")
     is_codepack = _truthy(meta.get("is_codepack")) or ("codepack" in title.lower() or "코드팩" in title)
     boundary = any(_meaningful(meta.get(k)) for k in ("depends_on", "blocked_by", "blocked_reason", "hold_reason", "gate_reason"))
+    # 2027-01-02 자율 실행 기본값: decision_owner 가 사람(지우님·사용자 등)일 때만 사람 승인 대기.
+    # 에이전트(총괄팀 등) 결정은 승인이 아니라 배정·조율 문제다. 롤백: AUTONOMY_OWNER_V1=0
+    _do_raw = str(meta.get("decision_owner") or "").strip().strip('"').strip("'")
+    _do_human = _do_raw.lower() in ("사용자", "지우", "지우님", "user", "jiwoo", "사람", "사장님")
+    if os.environ.get("AUTONOMY_OWNER_V1", "1").strip() == "0":
+        _do_human = _meaningful(meta.get("decision_owner"))
     human = (
         _truthy(meta.get("requires_human_approval"))
         or _truthy(meta.get("wait_human"))
-        or _meaningful(meta.get("decision_owner"))
+        or _do_human
     )
     return _aw.Ticket(
         ticket_id=str(meta.get("id") or meta.get("ticket_id") or ""),

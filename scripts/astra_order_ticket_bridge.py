@@ -10,7 +10,11 @@ ENABLED = os.environ.get("ASTRA_ORDER_TICKET_V1", "1").strip().lower() not in ("
 SIG = pathlib.Path.home() / ".hermes/state/codex_inbox_signal.json"
 SEEN = pathlib.Path.home() / ".hermes/state/astra_order_ticket_seen.json"
 QB = pathlib.Path.home() / ".hermes/scripts/queue_board.py"
-BOX = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/코덱스_함")
+BOX = pathlib.Path(os.environ.get("ASTRA_ORDER_BOX", "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함"))
+SHARED_BOX = pathlib.Path("/mnt/nas_10tb/hermes/헤르메스 프로젝트/05_시스템/공동수거함")
+if SHARED_BOX.is_dir() and "ASTRA_ORDER_BOX" not in os.environ:
+    BOX = SHARED_BOX
+CUTOFF_TS = float(os.environ.get("ASTRA_ORDER_CUTOFF_TS", "1798897500"))  # 2027-01-02 22:45 KST 이후 파일만 접수
 QUEUE = pathlib.Path.home() / ".hermes/local_queue/백로그_큐"
 MAX = int(os.environ.get("ASTRA_ORDER_TICKET_MAX", "3"))
 LOG = pathlib.Path.home() / ".hermes/logs/astra_order_ticket_bridge.log"
@@ -27,7 +31,9 @@ def log(msg):
 
 def key_of(name):
     stem = re.sub(r"\.[^.]+$", "", name)
-    k = re.sub(r"^(ORDER|ASK)_(CODEX|ASTRA|SOL)_", "", stem, flags=re.I)
+    stem = re.sub(r"^\[클로드\]_", "", stem)
+    k = re.sub(r"^(ORDER|ASK)_(CODEX|ASTRA|SOL|CLAUDE)_", "", stem, flags=re.I)
+    k = re.sub(r"^(ORDER|ASK)_", "", k, flags=re.I)
     k = re.sub(r"_20\d{6}$|_27\d{4}$", "", k)
     return k
 
@@ -66,16 +72,32 @@ def main():
     except Exception:
         box_names = []
 
+    claude_cands = []
+    for n in box_names:
+        if n.startswith(("[클로드]_ORDER_", "[클로드]_ASK_")):
+            try:
+                if (BOX / n).stat().st_mtime >= CUTOFF_TS:
+                    claude_cands.append(n)
+            except Exception:
+                pass
+    all_cands = list(dict.fromkeys(list(pend) + sorted(claude_cands)))
     made = 0
-    for name in pend:
-        if not name.upper().startswith("ORDER_"):
+    for name in all_cands:
+        _nu = name.upper()
+        _is_claude = name.startswith(("[클로드]_ORDER_", "[클로드]_ASK_"))
+        if not (_nu.startswith(("ORDER_", "ASK_")) or _is_claude):
             continue
+        try:
+            if (BOX / name).exists() and (BOX / name).stat().st_mtime < CUTOFF_TS:
+                continue
+        except Exception:
+            pass
         if name in seen:
             continue
         k = key_of(name)
         tok = k[:22].upper()
         hit = [n for n in box_names if tok and tok in n.upper() and n != name
-               and not n.upper().startswith(("ORDER_", "ASK_"))]
+               and not n.upper().startswith(("ORDER_", "ASK_")) and not n.startswith(("[클로드]_ORDER_", "[클로드]_ASK_"))]
         if hit:
             seen[name] = {"ts": datetime.datetime.now().isoformat(timespec="seconds"),
                           "status": "deliverable_exists", "hit": hit[0]}
@@ -98,7 +120,7 @@ def main():
                    f"이 티켓은 코덱스_함에 대기 중이던 주문을 queue_board 로 옮긴 것이다.\n"
                    f"주문 원문을 읽고 수행한 뒤, 납품물을 같은 폴더({BOX})에 쓰고\n"
                    f"REPLY_{name} 한 줄 파일로 결과를 남겨라.\n\n--- 주문 원문 ---\n{body}")
-        title = f"아스트라주문_{k[:60]}"
+        title = f"클로드발주_{k[:60]}" if _is_claude else f"아스트라주문_{k[:60]}"
         _vcmd = ('find "%s" -maxdepth 1 -type f -iname "*%s*" '
                  '! -iname "ORDER_*" ! -iname "ASK_*" -size +0c | grep -q .' % (BOX, tok))
         cmd = ["/usr/bin/python3", str(QB), "add",

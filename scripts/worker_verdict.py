@@ -414,11 +414,14 @@ def _save_locks(d: dict) -> None:
     _wv_batch_forget(_locks_path())
 
 
-def _lock_record(worker: str, until_ts: int, why: str = "", strikes: int = 0) -> None:
+def _lock_record(worker: str, until_ts: int, why: str = "", strikes: int = 0,
+                 since: str = "") -> None:
     with _limit_locks_guard(_locks_path()):
         d = _load_locks()
         cur = d.get(worker) or {}
-        d[worker] = {"until_ts": int(until_ts), "since": cur.get("since") or iso(),
+        # 270102-1330: 상태 파일에서 잠금 기록을 만들 때 since 를 지금으로 찍으면
+        # 잠금 뒤 본인 활동(복귀 근거)이 기록 생성 시각보다 앞이 돼 영원히 복귀 못 한다.
+        d[worker] = {"until_ts": int(until_ts), "since": cur.get("since") or since or iso(),
                      "strikes": strikes or cur.get("strikes") or 1, "why": why[:120]}
         _save_locks(d)
 
@@ -468,6 +471,19 @@ def limit_locked(worker: str, ref: datetime | None = None) -> dict:
     if str(st.get("limit_probe_ok") or "").strip().lower() in ("1", "true", "yes") or parse_ts(st.get("limit_cleared_at")) is not None:
         _drop_lock_record(worker)
         return {"locked": False, "why": "프로브 성공·명시 해제 기록 있음"}
+    if os.environ.get("LIMIT_LEDGER_RELEASE_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+        try:
+            _qlp = Path.home() / ".hermes" / "state" / "receipts" / "quota_ledger_latest.json"
+            if _qlp.exists():
+                _qrec = (json.loads(_qlp.read_text(encoding="utf-8")).get("accounts") or {}).get(worker)
+                if isinstance(_qrec, dict):
+                    _p5 = _qrec.get("primary_5h_used_percent")
+                    _p7 = _qrec.get("secondary_7d_used_percent")
+                    if _p5 is not None and _p7 is not None and float(_p5) < 90.0 and float(_p7) < 90.0:
+                        _drop_lock_record(worker)
+                        return {"locked": False, "why": f"최신 한도 장부 여유 확인(5h={_p5}% 7d={_p7}%) — 낡은 잠금 해제"}
+        except Exception:
+            pass
     rec = _load_locks().get(worker)
     if rec:
         # 상태 파일을 watcher 가 quiet/idle 로 덮어도 잠금 기록은 남는다.
@@ -485,12 +501,24 @@ def limit_locked(worker: str, ref: datetime | None = None) -> dict:
         # 270101-KR1: 기한 만료 = 해제(아래로 흘러 낡은 상태 파일 문구로 4시간씩 재잠금되던 것 차단).
         _drop_lock_record(worker)
         _rst_exp = parse_ts(st.get("reset_at"))
-        if _rst_exp is None or _rst_exp <= ref:
+        # 270102-1330: watcher 가 judge 의 human 을 상태 파일에 reset_at=내일 자정으로
+        # 옮겨 적으면, 잠금 기한이 지나도 reset_at 이 미래라 아래로 흘러 +4시간 재잠금이
+        # 무한 반복됐다(실측 muse_4 13:27 만료 -> 17:27 재잠금, 실행 중인데 선점 불가).
+        # 잠금 기록의 기한 만료 자체가 해제 조건이다. 롤백 LIMIT_LOCK_EXPIRY_RELEASE_V1=0.
+        if (os.environ.get("LIMIT_LOCK_EXPIRY_RELEASE_V1", "1").strip() != "0"
+                or _rst_exp is None or _rst_exp <= ref):
             # 270101-KR1: 만료 해제를 상태 파일에도 남겨 다음 호출이 곧바로 재잠금하지 않게 한다.
             try:
                 _st2 = dict(st)
                 _st2["limit_cleared_at"] = ref.replace(microsecond=0).isoformat()
-                _st2["note"] = "한도 잠금 기한 만료(리셋 경과) — 자동 해제"
+                # watcher 복사본 human 을 그대로 두면 directive_for 가 그것을 지시로
+                # 다시 읽어 해제 직후에도 human 이 된다. 저장된 실제 지시는 별도 파일이라
+                # 여기서 상태만 idle 로 되돌려도 진짜 지시는 judge 가 계속 존중한다.
+                if _limit_status(st):
+                    _st2["status"] = "idle"
+                    _st2.pop("reset_at", None)
+                _st2["updated_at"] = ref.replace(microsecond=0).isoformat()
+                _st2["note"] = "한도 잠금 기한 만료 — 자동 해제"
                 _tmp2 = (STATUS_DIR / (worker + ".json")).with_suffix(".tmp")
                 _tmp2.write_text(json.dumps(_st2, ensure_ascii=False, indent=2), encoding="utf-8")
                 os.replace(_tmp2, STATUS_DIR / (worker + ".json"))
@@ -1262,6 +1290,8 @@ def judge(worker: str, ref: datetime | None = None) -> dict:
     ticket = held_ticket(worker) or (st.get("ticket") or None)
     act, act_basis = last_activity(worker, ref)
     act_age = (ref - act).total_seconds() / 60.0 if act else None
+    # 270102-1330: 잠금 만료 해제의 상태 파일 반영이 같은 판정에 보이도록 먼저 잰다.
+    _lg = limit_locked(worker, ref) if LIMIT_GUARD_V1 else {"locked": False}
     d = directive_for(worker)
     is_human = d.get("kind") == "human"
     chg = charge_at(worker, ref)
@@ -1288,12 +1318,11 @@ def judge(worker: str, ref: datetime | None = None) -> dict:
     _dir_at = parse_ts(d.get("at")) if d else None
     _active = act_age is not None and act_age <= ACTIVE_MIN and \
         (not is_human or _dir_at is None or (act is not None and act > _dir_at))
-    _lg = limit_locked(worker, ref) if LIMIT_GUARD_V1 else {"locked": False}
     if _lg.get("locked"):
         try:
             if worker not in _load_locks():
                 _cap = ref + timedelta(hours=4); _nr = next_reset_at(worker, ref); _ut = int(_lg.get("until_ts") or 0) or int((min(_nr, _cap) if _nr else _cap).timestamp())
-                _lock_record(worker, _ut, why=str(_lg.get("why") or ""))
+                _lock_record(worker, _ut, why=str(_lg.get("why") or ""), since=str(_lg.get("since") or ""))
         except Exception:
             pass
         # 261221-BN-LIMIT1: 한도초과 잠금은 과거 reset_at 만으로 풀지 않는다.
@@ -1525,6 +1554,27 @@ def _selftest() -> int:
         v = judge("keyring_1", ref)
         check("한도 상태 + human 지시 → 잠금 유지", v["state"] == "human")
         set_directive("keyring_1", "return")
+        # 14b) 270102-1330: 잠금 기록 기한 만료 + watcher 복사본(reset_at 미래·노트 표식)
+        #      이어도 재잠금하지 않고 해제한다. 만료 전 잠금은 계속 막는다(반례).
+        (STATUS_DIR / "keyring_1.json").write_text(json.dumps({
+            "worker": "keyring_1", "status": "human", "reset_at": "2026-12-18 00:00",
+            "updated_at": "2026-12-17T11:50:00+09:00", "source": "watcher",
+            "note": "worker_verdict human: 한도초과 잠금 유지(오해제 방지) — 해제 예정 2026-12-17 11:57"},
+            ensure_ascii=False), encoding="utf-8")
+        _save_locks({"keyring_1": {"until_ts": int(ref.timestamp()) + 3600,
+                     "since": "2026-12-17T07:57:00+09:00", "strikes": 1, "why": "x"}})
+        v = judge("keyring_1", ref)
+        check("만료 전 잠금 기록 → 휴먼 유지", v["state"] == "human" and not v["assignable"])
+        _save_locks({"keyring_1": {"until_ts": int(ref.timestamp()) - 180,
+                     "since": "2026-12-17T07:57:00+09:00", "strikes": 1, "why": "x"}})
+        v = judge("keyring_1", ref)
+        check("잠금 기한 만료 + reset_at 미래 복사본 → 재잠금 없이 해제",
+              v["state"] != "human" and "keyring_1" not in _load_locks()
+              and bool(read_status("keyring_1").get("limit_cleared_at")))
+        _lock_record("keyring_1", int(ref.timestamp()) + 3600, why="x",
+                     since="2026-12-17T07:57:00+09:00")
+        check("잠금 기록 since 원본 보존", _load_locks()["keyring_1"]["since"] == "2026-12-17T07:57:00+09:00")
+        _drop_lock_record("keyring_1")
         # 15) 서킷브레이커: 30분 → 2시간 → 4시간 상한
         r1 = note_limit_hit("keyring_1", "429 rate limit", ref=ref, notify=False)
         check("재잠금 1회 30분", r1["strikes"] == 1 and r1["until_ts"] - int(ref.timestamp()) == 1800)

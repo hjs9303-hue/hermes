@@ -42,18 +42,37 @@ NAG_MAX = 5
 #   작은 일(auto/small)은 실행팀 의견만, 큰 구조(coord)는 실행->총괄 의견, 의견 주인은 기안자 제외 자동배정.
 #   의견이 오래 비었다는 이유만으로 작은 일을 결재 줄로 올리지 않는다(담당 교체로 푼다). 자동 승인은 없다.
 INTAKE_V1 = os.getenv("PROPOSAL_INTAKE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
-_BOSS_EXTRA = ("디자인", "새 기능", "신규 기능", "새기능", "화면 개편", "카드 ui", "card-ui", "ui 부품")
+# 270102 AUTONOMY_DEFAULT_V1: 고위험만 결재 줄로. 빠졌던 열쇠·보안·결제·삭제·발송·비가역·핵심 설정을 채운다. 롤백 AUTONOMY_DEFAULT_V1=0
+_BOSS_EXTRA = ("디자인", "새 기능", "신규 기능", "새기능", "화면 개편", "카드 ui", "card-ui", "ui 부품",
+               "열쇠", "보안", "비밀번호", "비밀값", "결제", "삭제", "외부 발송", "외부 전송", "비가역", "핵심 설정", "서비스 재시작")
 _BUG_WORDS = ("버그", "오류", "차단", "불일치", "실패", "게이트", "막힘", "어긋남")
 def intake_route(route, title, head):
     t = ((title or "") + " " + (head or "")[:800]).lower()
     if route in ("close_candidate", "needs_evidence", "boss"):
         return route
+    # 270102 자율 실행: 디자인·새 기능·설계·조사·코드·테스트·문서는 결재 줄이 아니다.
+    # 실제 고위험 행동(삭제 실행·결제 진행·비밀 전송·핵심 설정 변경·외부 발송)만 boss.
+    # 단어 언급(삭제 금지 조사·결제 코드 분석)은 중앙 판정기가 안전 맥락으로 통과시킨다.
+    # 롤백: AUTONOMY_DEFAULT_V1=0 또는 AUTONOMY10_APPROVAL_V1=0 -> 옛 _BOSS_EXTRA 규칙.
+    if os.getenv("AUTONOMY_DEFAULT_V1", "1").strip() != "0" and os.getenv("AUTONOMY10_APPROVAL_V1", "1").strip() != "0":
+        try:
+            import sys as _sys
+            _td = str(HOME / "scripts" / "tools")
+            if _td not in _sys.path: _sys.path.insert(0, _td)
+            import human_approval_gate as _hag
+            return "boss" if _hag.classify(t) else (route or "auto")
+        except Exception:
+            pass
     if any(w in t for w in _BOSS_EXTRA) and not any(w in t for w in _BUG_WORDS):
         return "boss"
     return route or "auto"
 def intake_stage(route, entry):
-    if route == "boss" and (entry.get("dev") or {}).get("verdict") and (entry.get("coord") or {}).get("verdict"):
-        return "boss"  # 결재 경계도 의견(실행+총괄)을 붙인 뒤 결재 줄로
+    if route == "boss":
+        # 270102: 고위험 결정은 의견이 다 붙을 때까지 숨기지 않는다. 결재 줄에 바로 올리고 의견은 병렬로 붙인다.
+        if os.getenv("AUTONOMY_DEFAULT_V1", "1").strip() != "0":
+            return "boss"
+        if (entry.get("dev") or {}).get("verdict") and (entry.get("coord") or {}).get("verdict"):
+            return "boss"
     if route == "coord" and (entry.get("dev") or {}).get("verdict"):
         return "coord"
     return "dev"
@@ -358,7 +377,8 @@ def main():
                 _txt = f.read_text(encoding="utf-8", errors="ignore")
             except Exception:
                 _txt = ""
-            _m = re.search(r"^##\s*총괄팀 의견([^\n]*)\n(.*?)(?=^##\s|\Z)", _txt, re.M | re.S)
+            _ms = list(re.finditer(r"^##\s*총괄팀\s*(?:검토\s*)?의견([^\n]*)\n(.*?)(?=^##\s|\Z)", _txt, re.M | re.S))
+            _m = _ms[-1] if _ms else None  # '총괄팀 검토 의견' 표기도 읽고, 의견이 여럿이면 마지막 것을 쓴다 (2027-01-03 muse_2)
             if _m:
                 _opinion = _m.group(2).strip()
                 _verdict = "caution" if "주의 찬성" in _opinion else "approve" if "찬성" in _opinion else "against" if "반대" in _opinion else ""

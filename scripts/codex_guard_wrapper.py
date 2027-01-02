@@ -724,6 +724,52 @@ def _quota_ledger_merge(entries: dict[str, Any]) -> dict[str, Any]:
     return res
 
 
+def quota_refresh_codex(workers: Any = None, fresh_sec: float = 600.0) -> dict[str, Any]:
+    """270102-QUOTA-06: 슬롯별 가장 최근 rollout 의 한도 실측을 원장에 다시 잰다(0토큰).
+
+    원장은 래퍼 실행 때만 갱신돼, 래퍼 밖 세션(메인 홈)이 쓴 양이 원장에 안 들어왔다.
+    옛 5h 리셋이 지나면 라우터가 잔여 100%로 보여 실제 82% 사용 중인 계정도 넉넉해 보였다.
+    기존 수집(_collect_rollout_telemetry)·스냅샷·합치기 부품만 재사용하고, 원장보다
+    오래된 실측으로는 되돌리지 않으며, 10분 안 실측은 건너뛴다. 롤백 QUOTA_CODEX_HARVEST_V1=0.
+    """
+    if os.environ.get("QUOTA_CODEX_HARVEST_V1", "1").strip().lower() in DISABLED_VALUES:
+        return {"ok": True, "skipped": "rollback_env"}
+    try:
+        led = json.loads(_quota_ledger_path().read_text(encoding="utf-8"))
+    except Exception:
+        led = {}
+    accounts = led.get("accounts") if isinstance(led, dict) and isinstance(led.get("accounts"), dict) else {}
+    rc = _quota_rc()
+    entries: dict[str, Any] = {}
+    report: dict[str, Any] = {}
+    now = time.time()
+    for wid in (workers or tuple(CODEX_AUTO_SLOT_CONFIG)):
+        cur = accounts.get(wid) if isinstance(accounts.get(wid), dict) else {}
+        cur_ep = rc._quota_parse_iso(cur.get("measured_at"))
+        if cur_ep is not None and (now - cur_ep) <= fresh_sec:
+            report[wid] = {"skipped": "fresh", "age_sec": int(now - cur_ep)}
+            continue
+        tel = _collect_rollout_telemetry(wid, 0.0)
+        rl = tel.get("rate_limits") if isinstance(tel.get("rate_limits"), dict) else None
+        new_ep = rc._quota_parse_iso(tel.get("measured_at"))
+        if not rl or new_ep is None:
+            report[wid] = {"skipped": str(tel.get("reason") or "no_rate_limits")}
+            continue
+        if cur_ep is not None and new_ep <= cur_ep:
+            report[wid] = {"skipped": "not_newer", "measured_at": tel.get("measured_at")}
+            continue
+        snap = _quota_snapshot(wid, str(tel.get("model") or ""), tel,
+                               dt.datetime.now().astimezone().isoformat(timespec="seconds"))
+        snap["source"] = "codex_rollout_harvest"
+        entries[wid] = snap
+        report[wid] = {"measured_at": tel.get("measured_at"),
+                       "primary_5h_used_percent": rl.get("primary_5h_used_percent"),
+                       "primary_resets_at_epoch": rl.get("primary_resets_at"),
+                       "secondary_7d_used_percent": rl.get("secondary_7d_used_percent")}
+    merged = _quota_ledger_merge(entries) if entries else {"updated": False}
+    return {"ok": True, "updated": sorted(entries), "report": report, "ledger": merged}
+
+
 def _write_receipt(payload: dict[str, Any], ticket_id: str = "", receipt_out: str = "") -> str | None:
     try:
         RECEIPT_DIR.mkdir(parents=True, exist_ok=True)
@@ -940,16 +986,25 @@ def run_codex_exec(
     lock_f = None
     if is_auto:
         lock_path = slot_cfg["lock_path"]
-        lock_f = open(lock_path, "w", encoding="utf-8")
         try:
-            fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            lock_f.close()
+            _max_slots = max(1, int(os.environ.get("CODEX_SLOTS_PER_ACCOUNT", "1") or "1"))
+        except ValueError:
+            _max_slots = 1
+        for _si in range(_max_slots):
+            _cand = lock_path if _si == 0 else Path(f"{lock_path}.slot{_si}")
+            _lf = open(_cand, "w", encoding="utf-8")
+            try:
+                fcntl.flock(_lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_f = _lf
+                break
+            except BlockingIOError:
+                _lf.close()
+        if lock_f is None:
             return {
                 **guard,
                 "ok": False,
                 "action": "slot_busy",
-                "reason": "slot_busy_1_concurrent",
+                "reason": f"slot_busy_{_max_slots}_concurrent",
                 "lock_path": str(lock_path),
                 "limit_reached": False,
             }
@@ -1197,6 +1252,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--worker-id", default="", help="워커 ID (기본 codex_verifier_01 또는 codex_auto)")
     parser.add_argument("--status", action="store_true", help="현재 가드 및 등록 상태 출력")
     parser.add_argument("--check-env", action="store_true", help="OPENAI_API_KEY 서브프로세스 격리 확인")
+    parser.add_argument("--quota-refresh", action="store_true", help="슬롯별 최근 rollout 한도 실측을 원장에 재측정(0토큰)")
     parser.add_argument("--exec", dest="exec_prompt", default="", help="가드 아래 codex exec 실행")
     parser.add_argument("--sandbox", default="read-only", choices=("read-only", "workspace-write", "danger-full-access"))
     parser.add_argument("--model", default="")
@@ -1210,6 +1266,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=int, default=int(os.environ.get("CODEX_TIMEOUT_SEC", str(DEFAULT_TIMEOUT_SEC))))
     args = parser.parse_args(argv)
     wid = _resolve_worker_id(args.worker_id)
+
+    if args.quota_refresh:
+        print(json.dumps(quota_refresh_codex(), ensure_ascii=False))
+        return 0
 
     if args.check_env:
         res = check_env_isolation(worker_id=wid)
@@ -1269,21 +1329,241 @@ run_astra_exec = run_codex_exec
 
 # === 1-TURN ZERO-TOOL CONSULT PRESET (2027-01-01 #86972) ===
 # Proven: 211k -> 15.8k tokens (-92.5%), ~16-20s, read-only single turn.
+# === ASTRA_4AXIS_CTXPACK_V5 ===
+def _build_astra_4axis_ctxpack_0tok(goal: str = "") -> str:
+    """0-token single context assembler v5 reusing ONLY existing N100 canonical engines:
+    queue_counts_ssot(+ts), homev2_ops_summary(vitals/30m), SKILL.md matcher, PLAYBOOK_CURRENT,
+    docs_fts(1740 docs), history_fts(user directives), scripts_layer_map(core+adapters),
+    ui_audit_5apps_0tok_latest, kg.db hive_deps(impact), and lesson_reuse_0tok.match_lessons."""
+    import os, pathlib, sqlite3, json, re, sys
+    if os.environ.get("ASTRA_CTXPACK_V1", "1") == "0":
+        return ""
+    H = pathlib.Path.home() / ".hermes"
+    g_low = (goal or "").lower()
+    raw_toks = re.findall(r"[가-힣a-zA-Z0-9_]{2,}", g_low)
+    stop = {"자문", "요청", "방법", "구조", "개선", "확인", "진행", "정리", "검토", "설계", "부품", "문제", "현재", "우리", "전체", "바로", "연속", "원인", "분석", "전환", "최종", "감리"}
+    toks = [t for t in dict.fromkeys(raw_toks) if t not in stop]
+    is_design = any(k in g_low for k in ("디자인", "css", "ui", "시안", "앱", "히어로", "폰트", "색상", "스킨", "primo", "프리모", "음악", "교번", "공부", "투자서재"))
+    is_ops = any(k in g_low for k in ("실패", "복구", "백업", "에러", "오류", "충돌", "잠금", "데몬", "타이머", "부하"))
+    nl = chr(10)
+    parts = ["[자동 4축 맥락 v5: SSOT·스킬·문서FTS·대화결정·부품·의존성·lesson_reuse]"]
+
+    # 1) SSOT queue counts + freshness
+    try:
+        ssot = H / "state/queue_counts_ssot.json"
+        if ssot.exists():
+            d = json.loads(ssot.read_text(encoding="utf-8", errors="ignore"))
+            c = d.get("queue_counts", d)
+            ts = str(d.get("ts", ""))[11:16] or "시각미상"
+            parts.append(f"- 상황(큐 SSOT {ts}): 대기 {c.get('대기',0)} · 진행중 {c.get('진행중',0)} · 보류 {c.get('보류',0)} · 완료 {c.get('완료',0)}")
+    except Exception:
+        pass
+
+    # 2) Existing SKILL.md matcher (path + header)
+    try:
+        sk_dir = H / "skills"
+        if sk_dir.exists():
+            scored = []
+            for p in sk_dir.rglob("SKILL.md"):
+                rel = str(p.parent.relative_to(sk_dir))
+                try:
+                    head = p.read_text(encoding="utf-8", errors="ignore")[:320].lower()
+                except Exception:
+                    head = ""
+                sc = sum(3 for t in toks if t in rel.lower()) + sum(1 for t in toks if t in head)
+                if is_design and any(k in rel.lower() for k in ("design", "ui", "app-platform", "motion", "bug-scan")):
+                    sc += 5
+                if is_ops and any(k in rel.lower() for k in ("5why", "debug", "root_cause", "truth", "bug-scan")):
+                    sc += 4
+                if sc > 0:
+                    scored.append((sc, rel))
+            scored.sort(key=lambda x: (-x[0], x[1]))
+            if scored:
+                parts.append(f"- 관련 스킬(매칭 {len(scored)}): " + ", ".join(r for _, r in scored[:6]))
+    except Exception:
+        pass
+
+    # 3) Canonical PLAYBOOK ban line
+    try:
+        pb = H / "docs/PLAYBOOK_CURRENT.md"
+        if pb.exists():
+            parts.append("- 정본 금지선(PLAYBOOK_CURRENT.md): 중복신설·덧칠·질문형승인·신규DB/데몬/코어 금지, 안전범위 자동실행")
+    except Exception:
+        pass
+
+    # 4) Design canonical assets + real UI audit snapshot
+    matched_scripts = []
+    try:
+        ss = H / "services/runtime/dashboard/static/shared"
+        if is_design and ss.exists():
+            pinfo = []
+            pv = ss / "primo-v4"
+            if pv.exists():
+                pinfo.append(f"primo-v4({len(list(pv.glob('*')))}개)")
+            for nm, lb in [("ss_rebuild_v1_winner_map.json", "winner_map"), ("ss_rebuild_v1_deprecation_registry.json", "deprecation_registry"), ("design_qa_rules.json", "design_qa_rules")]:
+                if (ss / nm).exists():
+                    pinfo.append(lb)
+            parts.append("- 디자인 정본자산: " + ", ".join(pinfo))
+            ua = H / "state/ui_audit_5apps_0tok_latest.json"
+            if ua.exists():
+                u = json.loads(ua.read_text(encoding="utf-8", errors="ignore"))
+                meta = u.get("meta", {}) if isinstance(u, dict) else {}
+                u_ts = str(meta.get("time") or "")[11:16] or "시각미상"
+                apps_u = u.get("apps", [])
+                if isinstance(apps_u, list) and apps_u:
+                    items = []
+                    for a in apps_u:
+                        if isinstance(a, dict):
+                            nm = a.get("label") or a.get("key") or "unknown"
+                            sm = a.get("summary", {}) if isinstance(a.get("summary"), dict) else {}
+                            st = sm.get("status") or "CHECKED"
+                            items.append(f"{nm}:{st}")
+                    parts.append(f"- 최근 5앱 화면검사({u_ts}): " + ", ".join(items))
+        slm = H / "state/scripts_layer_map.json"
+        if slm.exists() and toks:
+            data = json.loads(slm.read_text(encoding="utf-8", errors="ignore"))
+            pool = []
+            for key in ("core", "adapters"):
+                v = data.get(key)
+                if isinstance(v, list):
+                    for item in v:
+                        nm = item.get("name") or item.get("path") or "" if isinstance(item, dict) else str(item)
+                        if nm:
+                            pool.append(nm)
+                elif isinstance(v, dict):
+                    pool.extend(list(v.keys()))
+            matched_scripts = list(dict.fromkeys([nm for nm in pool if any(t in nm.lower() for t in toks)]))
+            if matched_scripts:
+                parts.append("- 관련 기존 스크립트(layer_map): " + ", ".join(matched_scripts[:6]))
+    except Exception:
+        pass
+
+    # 5) history_fts.db: BOTH user directives AND docs_fts (1,740 docs!)
+    try:
+        hf = H / "state/history_fts.db"
+        if hf.exists() and toks:
+            con = sqlite3.connect(f"file:{hf}?mode=ro", uri=True)
+            q_toks = [t for t in toks if re.match(r"^[가-힣a-zA-Z0-9_]+$", t)][:4]
+            if q_toks:
+                fq = " OR ".join(f'"{t}"' for t in q_toks)
+                u_rows = con.execute(
+                    "SELECT date_str, body FROM history_fts WHERE history_fts MATCH ? AND role='user' ORDER BY date_str DESC LIMIT 2",
+                    (fq,),
+                ).fetchall()
+                if u_rows:
+                    parts.append("- 최근 사용자 관련 지시(history_fts):")
+                    for d_str, bd in u_rows:
+                        parts.append(f"  · [{d_str}] {(bd or '').replace(nl,' ').strip()[:200]}")
+                d_rows = con.execute(
+                    "SELECT title, path FROM docs_fts WHERE docs_fts MATCH ? LIMIT 3",
+                    (fq,),
+                ).fetchall()
+                if d_rows:
+                    parts.append("- 관련 정본/설계 문서(docs_fts): " + ", ".join((ti or pa or "").strip() for ti, pa in d_rows))
+            con.close()
+    except Exception:
+        pass
+
+    # 6) kg.db hive_deps impact check for matched scripts
+    try:
+        kg = H / "data/kg.db"
+        if kg.exists() and matched_scripts:
+            con = sqlite3.connect(f"file:{kg}?mode=ro", uri=True)
+            dep_hits = []
+            for ms in matched_scripts[:3]:
+                stem = pathlib.Path(ms).stem
+                r = con.execute("SELECT file_path, imports_json FROM hive_deps WHERE file_path LIKE ? LIMIT 1", (f"%{stem}%",)).fetchone()
+                if r and r[1]:
+                    try:
+                        imps = json.loads(r[1])
+                        dep_hits.append(f"{r[0]} (의존 {len(imps)}개)")
+                    except Exception:
+                        pass
+            con.close()
+            if dep_hits:
+                parts.append("- 의존성 영향(hive_deps): " + ", ".join(dep_hits))
+    except Exception:
+        pass
+
+    # 7) Reuse canonical lesson_reuse_0tok.match_lessons (NO duplicate LIKE SQL!)
+    try:
+        scr_dir = str(H / "scripts")
+        if scr_dir not in sys.path:
+            sys.path.insert(0, scr_dir)
+        import lesson_reuse_0tok as lr
+        matches = lr.match_lessons(lr.default_db_path(), query_text=goal or "", files=matched_scripts or None, limit=3, min_score=2.0)
+        if matches:
+            parts.append(f"- 관련 누적교훈(lesson_reuse_0tok 정본 매칭 {len(matches)}건):")
+            for m in matches:
+                sym = str(m.get("symptom") or "").replace(nl, " ").strip()
+                fix = str(m.get("fix") or "").replace(nl, " ").strip()
+                if "컨베이어" in fix or sym.startswith("---"):
+                    continue
+                parts.append(f"  · {sym} → {fix}")
+    except Exception:
+        pass
+
+    # 8) 기존 부품 재사용(0토큰): core_kit.find_existing_parts_0tok 결과(파일·호출자 수) 동봉
+    try:
+        if os.environ.get("ENV", "").strip() != "0" and os.environ.get("CORE_REUSE_GATE_V1", "1").strip().lower() not in ("0", "false", "off", "no", ""):
+            scr_dir = str(H / "scripts")
+            zr_dir = str(H / "scripts" / "zr_modules")
+            for _d in (zr_dir, scr_dir):
+                if _d not in sys.path:
+                    sys.path.insert(0, _d)
+            import core_kit as _ck
+            _rp = _ck.find_existing_parts_0tok(goal or "", limit=5)
+            _rm = _rp.get("matches") or []
+            if _rm:
+                parts.append("- 기존 부품 후보(find_existing_parts_0tok, 후보 %s/%s):" % (_rp.get("total_match", 0), _rp.get("total_scripts", 0)))
+                for m in _rm[:4]:
+                    parts.append("  · %s (호출자 %s곳)" % (m.get("file"), m.get("callers")))
+    except Exception:
+        pass
+
+    return nl.join(parts) + nl + nl
+
 def consult_1turn_astra(
     goal: str,
     facts_0tok: str,
     response_format: str = "",
     effort: str = "low",
-    worker_id: str = "codex_auto_2",
+    worker_id: str = "",
     ticket_id: str = "",
     timeout: int = 180,
+    force: bool = False,
+    save_lesson: bool = True,
 ) -> dict[str, Any]:
-    """Standard 1-turn zero-tool design consultation preset (Astra low by default)."""
+    """Standard 1-turn zero-tool design consultation preset (Astra low by default).
+
+    270102 ASTRA_CONSULT_V6(슬롯1): 기본은 v6 어댑터(astra_consult_v6.py — 반환계약 고정·빈응답 차단·
+    거시미시 ctxpack·0토큰 캐시·계정 자동선택+1회 폴백·kg 교훈저장)로 위임.
+    1초 롤백: ASTRA_CONSULT_V6=0 → 아래 v5 원래 경로를 그대로 실행.
+    """
+    if os.environ.get("ASTRA_CONSULT_V6", "1").strip().lower() not in DISABLED_VALUES:
+        try:
+            _sd = os.path.dirname(os.path.abspath(__file__))
+            if _sd not in sys.path:
+                sys.path.insert(0, _sd)
+            import astra_consult_v6 as _acv6  # noqa: PLC0415
+            return _acv6.consult_1turn_astra_v6(
+                goal=goal, facts_0tok=facts_0tok, response_format=response_format,
+                effort=effort, worker_id=worker_id, ticket_id=ticket_id, timeout=timeout,
+                force=force, save_lesson=save_lesson, host=sys.modules[__name__],
+            )
+        except Exception as _v6_exc:  # fail-open: v6 내부 오류 시 v5 경로로 안전 진행
+            try:
+                sys.stderr.write("[astra_consult_v6] fail-open v5: %s\n" % type(_v6_exc).__name__)
+            except Exception:
+                pass
+    worker_id = worker_id or "codex_auto_2"
+    _ctx4 = _build_astra_4axis_ctxpack_0tok(goal)
+    if _ctx4 and '[자동 4축 맥락' not in (facts_0tok or ''):
+        facts_0tok = _ctx4 + (facts_0tok or '')
     fmt = response_format.strip() or (
-        "응답 형식(한국어 평문, 별표·백틱 금지, 25줄 이내):\n"
-        "1) 결론 및 핵심 설계안\n"
-        "2) 실행 순서(앞 단계가 뒤 단계 연료가 되게)\n"
-        "3) 피해야 할 안티패턴 2가지"
+        "임의로 1~2개로 줄이지 말고, 관련된 영역·코어마다 가능한 개선안을 최소 5가지 이상씩 "
+        "빠짐없이 열어 쉬운 한글로 제시한 뒤 순이익·안전성·구현 난이도 기준 우선순위 순으로 정렬하라. "
+        "마지막에 전체 TOP 5와 피해야 할 것(중복 신설·잠금 위반)을 짚으라."
     )
     prompt = (
         "너는 도구 호출 없이 아래 0토큰 실측 사실만 보고 1턴으로 간결히 설계 자문만 하라.\n"

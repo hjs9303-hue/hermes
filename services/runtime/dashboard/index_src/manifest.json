@@ -1,7 +1,7 @@
 {
  "target": "../index.html",
- "source_sha256": "edcb77484f6e9b38b6d51c314310b04b6e57958411576fad538dad45bc68e4c8",
- "size": 380980,
+ "source_sha256": "6909bfa43d06e87ecfbe60878b68a3a09fe79a2f3c255a0a11974f09df152efd",
+ "size": 381758,
  "parts": [
   "01_head_open.html",
   "03_head_close.html",
@@ -68,5 +68,5 @@
  ],
  "resplit_at": "2026-12-25T11:09:20",
  "resplit_note": "2026-12-25 ssot3: live index.html -> 01/03/04_body/05/06 (build.py --check match=True); 02_styles.css retired(CSS externalized)",
- "built_at": "2026-12-30T07:55:58"
+ "built_at": "2027-01-02T09:32:51"
 }

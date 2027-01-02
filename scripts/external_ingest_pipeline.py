@@ -1595,6 +1595,19 @@ def _reply_reuse_record(prec: dict, pname: str, raw: bytes, st: os.stat_result, 
     }
 
 
+def _collect_gemini_reply_files(box: pathlib.Path) -> list[pathlib.Path]:
+    """REPLY_*.md 수집 + GPRO_REORDER_LOOP_V1 활성 시 구글독스 내보내기 REPLY_GPRO_*.txt(.md.txt) 함께 수집."""
+    found: dict[str, pathlib.Path] = {}
+    for p in box.glob("REPLY_*.md"):
+        if p.name and not p.name.endswith(".md.md"):
+            found[p.name] = p
+    if os.getenv("GPRO_REORDER_LOOP_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+        for p in box.glob("REPLY_GPRO_*.txt"):
+            if p.name:
+                found[p.name] = p
+    return sorted(found.values(), key=lambda p: p.stat().st_mtime)
+
+
 def run_gemini(args, triage: dict, physical: "_CyclePhysicalBudget | None" = None) -> dict:
     _ensure_nas_mounted()
     box = GEMINI_BOX
@@ -1635,12 +1648,11 @@ def run_gemini(args, triage: dict, physical: "_CyclePhysicalBudget | None" = Non
     except Exception as e:
         out["advice_loop"] = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:120]}"}
     try:
-        files = sorted(box.glob("REPLY_*.md"), key=lambda p: p.stat().st_mtime)
+        files = _collect_gemini_reply_files(box)
     except OSError as e:
         out["ok"] = False
         out["error"] = f"{type(e).__name__}: {str(e)[:120]}"
         return out
-    files = [f for f in files if f.name and not f.name.endswith(".md.md")]
     processed: dict = triage.setdefault("processed", {})
     out["files_found"] = len(files)
 
@@ -1741,7 +1753,7 @@ def run_gemini(args, triage: dict, physical: "_CyclePhysicalBudget | None" = Non
             processed[f.name] = {"sha256": sha, "size": 0, "mtime": int(st.st_mtime),
                                  "status": "empty", "triaged_at": _now()}
             continue
-        text = raw.decode("utf-8", errors="replace")
+        text = raw.decode("utf-8", errors="replace").lstrip("\ufeff")
         if args.dry_run:
             res = _local_triage(text)
             res["llm_source"] = "dry_run_local"
@@ -1798,6 +1810,17 @@ def run_gemini(args, triage: dict, physical: "_CyclePhysicalBudget | None" = Non
         )
         triage["source_dir"] = str(box)
         save_triage(triage)
+    # 270102-GPRO-LOOP-09: 수거된 REPLY_GPRO_* 기반 4영역 자문 재발주 폐루프 (GPRO_REORDER_LOOP_V1=0 1초 롤백)
+    try:
+        from zr_modules import gpro_reorder_loop as _grl
+
+        out["gpro_reorder"] = _grl.run_reorder_cycle(
+            triage_data=triage,
+            box_dir=box,
+            dry_run=bool(args.dry_run),
+        )
+    except Exception as e:
+        out["gpro_reorder"] = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:120]}"}
     return out
 
 
@@ -1925,6 +1948,17 @@ def selftest_gemini_advice() -> int:
     return 0 if ok_n == len(results) else 1
 
 
+def selftest_gpro_reorder() -> int:
+    """270102-GPRO-LOOP-09 자가시험: 4영역 분류·재발주·중복/역압/회신재개방·롤백·안전차단 격리 검증."""
+    _tests_dir = str(SCRIPTS / "tests")
+    if _tests_dir not in sys.path:
+        sys.path.insert(0, _tests_dir)
+    import test_gpro_reorder_loop as _tgr
+
+    res = _tgr.run_tests()
+    return 0 if res.get("passed") == res.get("total") and res.get("total", 0) > 0 else 1
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="외부 유입 3줄 요약·pgvector 색인 + 제미나이 회신 트리아지")
     ap.add_argument("--mode", choices=["ingest", "gemini", "all"], default="all")
@@ -1944,6 +1978,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-bootstrap", action="store_true", help="첫 실행 기준선 채우기 생략")
     ap.add_argument("--selftest-gemini-advice", action="store_true",
                     help="261226-226 자가시험: 합성 ASK 접수→실행→회신·중복/429/타임아웃/롤백")
+    ap.add_argument("--selftest-gpro-reorder", action="store_true",
+                    help="270102-GPRO-LOOP-09 자가시험: REPLY_GPRO 기반 4영역 재발주 폐루프·역압·롤백·안전선")
     args = ap.parse_args(argv)
 
     if args.mode == "ingest" and not args.no_llm and os.getenv("INGEST_LLM_V1", "0").strip().lower() in ("0", "false", "off", "no"):  # 261228 PROJ1: ingest 0원(로컬 3줄) 기본 · 롤백: INGEST_LLM_V1=1
@@ -1951,6 +1987,8 @@ def main(argv=None) -> int:
 
     if args.selftest_gemini_advice:
         return selftest_gemini_advice()
+    if args.selftest_gpro_reorder:
+        return selftest_gpro_reorder()
 
     has_error = False
     result: dict[str, Any] = {"ts": _now(), "mode": args.mode, "dry_run": bool(args.dry_run)}
@@ -2020,10 +2058,16 @@ def main(argv=None) -> int:
             )
         gm = result.get("gemini") or {}
         if gm:
+            gr = gm.get("gpro_reorder") or {}
+            gr_part = ""
+            if gr.get("skipped"):
+                gr_part = f" · 재발주({gr.get('skipped')})"
+            elif gr.get("generated"):
+                gr_part = f" · 재발주 {len(gr.get('generated') or [])}건"
             parts.append(
-                "gemini: 회신 %s건 중 새 %s건 분석(누적 %s건)%s"
+                "gemini: 회신 %s건 중 새 %s건 분석(누적 %s건)%s%s"
                 % (gm.get("files_found"), gm.get("triaged"), gm.get("total_seen"),
-                   " [DRY]" if args.dry_run else "")
+                   gr_part, " [DRY]" if args.dry_run else "")
             )
         print("🌐 external_ingest " + " · ".join(parts))
         for it in (gm.get("items") or [])[:3]:

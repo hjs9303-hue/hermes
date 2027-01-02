@@ -31,6 +31,8 @@ from collections import Counter
 from pathlib import Path
 
 ENV = "HOLD_RELEASE_V1"
+ENV_LANE_MIRROR = "HOLD_LANE_MIRROR_V1"
+HIDDEN_LANES = ("결정대기", "시간대기", "대기_격리")
 
 DB = Path("/home/fred9303/.hermes/state/queue.db")
 QUEUE_ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
@@ -127,6 +129,41 @@ def load_evidence(path):
     return tickets
 
 
+def _lane_mirror_on():
+    return os.getenv(ENV_LANE_MIRROR, "1").strip() != "0"
+
+
+def index_lane_tickets(root, lanes=HIDDEN_LANES):
+    """queue.db 미러 밖 숨은 레인(결정대기·시간대기·대기_격리) 티켓 머리말 색인(읽기 전용)."""
+    idx = {}
+    for lane in lanes:
+        base = Path(root) / lane
+        if not base.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [d for d in dirnames if d != "_아카이브"]
+            if "_아카이브" in dirpath:
+                continue
+            for fn in filenames:
+                if not fn.endswith(".md"):
+                    continue
+                p = Path(dirpath) / fn
+                try:
+                    meta, _body = parse_meta(p.read_text(encoding="utf-8", errors="ignore"))
+                except OSError:
+                    continue
+                tid = str(meta.get("id") or "").strip()
+                if not tid:
+                    continue
+                idx.setdefault(tid.lower(), {
+                    "ticket_id": tid,
+                    "status": str(meta.get("status") or lane),
+                    "filename": os.path.relpath(str(p), str(root)),
+                    "meta": meta,
+                })
+    return idx
+
+
 def build_evidence(db, root):
     """실 티켓 머리말에서 의존·차단·영수증 증거를 만든다(읽기 전용)."""
     conn = open_db(db, False)
@@ -136,6 +173,7 @@ def build_evidence(db, root):
     finally:
         conn.close()
     by_lower = {str(r["id"]).strip().lower(): r for r in rows}
+    lane_idx = index_lane_tickets(root) if _lane_mirror_on() else {}
     tickets = {}
 
     def add(tid):
@@ -144,6 +182,21 @@ def build_evidence(db, root):
             return str(tid)
         r = by_lower.get(key)
         if r is None:
+            lane = lane_idx.get(key)
+            if lane is not None:
+                lmeta = lane["meta"]
+                ldeps = _dep_ids(lmeta)
+                tickets[key] = {
+                    "ticket_id": lane["ticket_id"],
+                    "coverage_complete": True,
+                    "depends_on": ldeps,
+                    "other_blockers": [],
+                    "receipt": None,
+                    "mirror_lane": lane["status"],
+                }
+                for d in ldeps:
+                    add(d)
+                return lane["ticket_id"]
             tickets[key] = None
             return str(tid)
         real_id = str(r["id"])
@@ -300,6 +353,8 @@ def eligible(ticket_id, rows, evidence, receipt_root):
         real = (item or {}).get("ticket_id", dep)
         row = lower_rows.get(str(real).strip().lower())
         if row is None:
+            if item and item.get("mirror_lane"):
+                return False, "DEPENDENCY_NOT_DONE:" + str(real)
             return False, "DEPENDENCY_NOT_FOUND:" + str(real)
         if row["status"] != "완료":
             return False, "DEPENDENCY_NOT_DONE:" + str(real)
@@ -404,6 +459,20 @@ def self_test(case):
     if case in ("negative", "all"):
         print("PASS cycle=BLOCKED missing_receipt=BLOCKED")
         print("PASS approval=KEPT unclassified=KEPT delete=0")
+    # 숨은 레인 미러 자체시험 (HOLD_LANE_MIRROR_V1)
+    lane_dir = root / "시간대기"
+    lane_dir.mkdir(exist_ok=True)
+    (lane_dir / "H_LANE.md").write_text("---\nid: H_LANE\nstatus: 대기\ndepends_on: \"\"\n---\nbody\n", encoding="utf-8")
+    with sqlite3.connect(db) as c:
+        c.execute("INSERT INTO queue(id, status, filename) VALUES(?, ?, ?)", ("T_LANE", "보류", "T_LANE.md"))
+    (root / "T_LANE.md").write_text("---\nid: T_LANE\ndepends_on: H_LANE\n---\nbody\n", encoding="utf-8")
+    ev_lane = build_evidence(db, root)
+    assert ev_lane.get("h_lane") and ev_lane["h_lane"].get("coverage_complete") is True, ev_lane.get("h_lane")
+    out_lane = process(db, ev_lane, root, apply=False)
+    rows_lane = {r["id"]: r for r in out_lane["tickets"]}
+    assert rows_lane["T_LANE"]["bucket"] == "DEP_WAIT" and rows_lane["T_LANE"]["reason"].startswith("DEPENDENCY_NOT_DONE:"), rows_lane.get("T_LANE")
+    if case in ("negative", "all"):
+        print("PASS lane_mirror hidden_lane=covered reason=DEPENDENCY_NOT_DONE")
 
 
 def main(argv=None):

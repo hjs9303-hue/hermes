@@ -1,2 +1,93 @@
 
 
+<style id="mw-fix-270102">
+/* 270102 음악앱 치명버그 4종 + 전 탭 고정 히어로 해제 (롤백: 이 style 블록 제거 후 build --write) */
+@layer ss6 {
+  /* 1) 오류 배너: 상단 검색창/헤더(상단 ~110px)를 덮지 않는 안전 위치 */
+  html body #ac-err{ top: calc(118px + env(safe-area-inset-top, 0px)) !important; }
+
+  /* 2) 전 탭 상단 고정 히어로 3장(수채화 헤드폰/LP/천 위 헤드폰) 해제: 홈에서만, 첫 화면 높이 15% 이내로 축소 */
+  html body #neonHero231{ display:none !important; }
+  html body[data-tab="home"] #neonHero231{
+    display:block !important; max-width:1100px !important; margin:4px auto 2px !important; padding:0 12px !important;
+  }
+  html body[data-tab="home"] #neonHero231 .neon-hero-231__strip{ display:none !important; }
+  html body[data-tab="home"] #neonHero231 .neon-hero-231__main{ border-radius:14px !important; }
+  html body[data-tab="home"] #neonHero231 .neon-hero-231__main .neon-hero-231__frame{
+    height:92px !important; max-height:92px !important; aspect-ratio:auto !important;
+  }
+  html body[data-tab="home"] #neonHero231 .neon-hero-231__main .neon-hero-231__frame img{
+    width:100% !important; height:92px !important; object-fit:cover !important; object-position:center 45% !important;
+  }
+
+  /* 3) 홈 추천 1위(오늘 1위) 히어로 카드: 웜아이보리 바탕 + 잉크 블루 제목 + 가는 테두리 */
+  html body #view .hero{
+    display:block !important; position:relative !important; isolation:auto !important;
+    background:#FAF6EE !important; background-image:none !important;
+    border:1px solid #DED8CC !important; border-radius:20px !important;
+    padding:16px !important; min-height:0 !important; height:auto !important;
+    margin:8px 0 8px !important; color:#1F2A3D !important; box-shadow:none !important;
+    align-items:initial !important; gap:0 !important;
+  }
+  html body #view .hero::after, html body #view .hero:after{ content:none !important; display:none !important; background:none !important; }
+  html body #view .hero .hero-art{
+    position:static !important; inset:auto !important; z-index:auto !important;
+    width:84px !important; height:84px !important; min-width:84px !important; max-width:none !important;
+    flex:0 0 84px !important; display:flex !important; align-items:center !important; justify-content:center !important;
+    border-radius:14px !important; overflow:hidden !important; margin:0 0 10px !important;
+    background:#EFE9DC !important; box-shadow:none !important;
+  }
+  html body #view .hero .hero-art img{ width:100% !important; height:100% !important; object-fit:cover !important; border-radius:14px !important; display:block !important; }
+  html body #view .hero .hero-art svg{ width:34px !important; height:34px !important; }
+  html body #view .hero .hero-info{ position:static !important; z-index:auto !important; max-width:none !important; width:auto !important; display:block !important; min-width:0 !important; }
+  html body #view .hero .hero-tag,
+  html body #view .hero .hero-tag .ht-k,
+  html body #view .hero .hero-tag .ht-d{ color:#5B6B80 !important; background:transparent !important; border:0 !important; }
+  html body #view .hero .hero-title{
+    color:#2B4C7E !important; -webkit-text-fill-color:#2B4C7E !important;
+    font-size:23px !important; font-weight:800 !important; line-height:1.28 !important;
+    margin:4px 0 4px !important; letter-spacing:-.02em !important;
+  }
+  html body #view .hero .hero-title .offc{
+    background:#FFFFFF !important; color:#2B4C7E !important; border:1px solid #DED8CC !important;
+    border-radius:999px !important; font-size:11px !important; font-weight:700 !important;
+    padding:2px 8px !important; margin-left:6px !important; vertical-align:middle !important;
+  }
+  html body #view .hero .hero-sub{ color:#4A5A70 !important; font-size:13px !important; margin:0 0 10px !important; }
+  html body #view .hero .hero-btns{ display:flex !important; flex-wrap:wrap !important; gap:8px !important; margin:10px 0 0 !important; }
+  html body #view .hero .hero-btns .big-btn.hot{ background:#2B4C7E !important; color:#FFFFFF !important; border:1px solid #2B4C7E !important; }
+  html body #view .hero .hero-btns .big-btn.ghost{ background:#FFFFFF !important; color:#2B4C7E !important; border:1px solid #DED8CC !important; }
+
+  /* 4a) 미니 플레이어 앨범 썸네일: 정사각형 고정 */
+  html body .mini .thumb{
+    width:44px !important; height:44px !important; min-width:44px !important; max-width:44px !important;
+    flex:0 0 44px !important; flex-shrink:0 !important; aspect-ratio:1/1 !important;
+    overflow:hidden !important; border-radius:11px !important;
+  }
+  html body .mini .thumb img{
+    width:100% !important; height:100% !important; aspect-ratio:1/1 !important;
+    object-fit:cover !important; object-position:center !important;
+    flex-shrink:0 !important; display:block !important; border-radius:0 !important;
+  }
+  html body .mini .thumb:has(> img)::before, html body .mini .thumb:has(> img)::after{ content:none !important; display:none !important; }
+
+  /* 4b) 미니 플레이어 재생/일시정지 아이콘: 잉크 블루 */
+  html body .mini .pbtn.play, html body .mini .pbtn.play.on{
+    color:#2B4C7E !important; background:transparent !important;
+  }
+  html body .mini .pbtn.play svg, html body .mini .pbtn.play svg path, html body .mini .pbtn.play svg rect{ fill:currentColor !important; color:#2B4C7E !important; }
+  html[data-mw-theme="dark"] body .mini .pbtn.play, html[data-mw-theme="dark"] body .mini .pbtn.play.on{ color:#9DB8E8 !important; }
+  html[data-mw-theme="dark"] body .mini .pbtn.play svg, html[data-mw-theme="dark"] body .mini .pbtn.play svg path, html[data-mw-theme="dark"] body .mini .pbtn.play svg rect{ fill:currentColor !important; color:#9DB8E8 !important; }
+
+  /* 4c) 리스트 하단 여백: 떠 있는 미니 플레이어 + 탭바가 마지막 곡/버튼을 가리지 않게 */
+  html body #view{ padding-bottom:calc(210px + env(safe-area-inset-bottom, 0px)) !important; }
+  html body #view > :last-child{ margin-bottom:12px !important; }
+}
+</style>
+
+<style id="mw-fix-270102-tabbar">
+@layer ss6 {
+  /* 270102: ss6_map.js 복구 후에도 홈·탐색·차트·인공지능·내 음악 5탭 유지 (영상 탭 숨김 유지) */
+  html body #tabbar button[data-tab="video"]{ display:none !important; }
+}
+</style>

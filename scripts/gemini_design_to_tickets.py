@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # 261221 muse_4: 제미나이 설계 문서 중 가치 있는 것만 검토 티켓으로 자동 적재 (무토큰)
 import json, pathlib, subprocess, sys
-BOX = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/제미나이_함")
+BOX = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함")
 SEEN = pathlib.Path.home() / ".hermes/state/gemini_design_seen.json"
 KEYS = ["차단", "게이트", "자동화", "검수", "복구", "폐루프", "반복", "실패", "속도", "병목"]
 def main():

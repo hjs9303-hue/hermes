@@ -474,6 +474,18 @@ def run_playwright_checks(app: str, url: str, out_dir: Path, wait_ms: int = 1200
                 all_ok = False
         except Exception:
             pass
+
+    # 270102-RELEASE-03: 5개 앱 자동 화면 검사(ui_audit_5apps_0tok) 필수 항목 회귀 시 배포 차단.
+    #   기준선 대비 늘어난 경우에만 막는다(기존 결함으로 전부 막지 않음). 롤백(1초): UI_AUDIT_5APPS_GATE_V1=0.
+    if str(os.environ.get("UI_AUDIT_5APPS_GATE_V1", "1")).strip().lower() not in ("0", "false", "off", "no"):
+        try:
+            from ui_audit_modules.five_apps_0tok import predeploy_gate as _uag
+            _ug = _uag(app, use_browser=False)
+            if not _ug.get("ok", True):
+                all_ok = False
+                vp_results.setdefault("_ui_audit_gate", {}).update(_ug)
+        except Exception:
+            pass
     return {"ok": all_ok, "viewports": vp_results}
 
 

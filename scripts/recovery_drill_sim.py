@@ -60,7 +60,7 @@ ENV_FLAG = "RECOVERY_DRILL_V1"
 ROLLBACK_SPEC = "RECOVERY_DRILL_V1=0"
 
 DEFAULT_NAS_INDEX = Path(
-    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/제미나이_함/02_지식_그물망_조사지도/조사지도_INDEX.md"
+    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/헤르메스 프로젝트/05_시스템/공동수거함/02_지식_그물망_조사지도/조사지도_INDEX.md"
 )
 
 # 실제 N100 로그에 있던 429 문구(2026-12-28 12:16 gemini_quota_until_gemini_auto.json) 그대로.

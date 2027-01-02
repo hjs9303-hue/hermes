@@ -24,4 +24,9 @@ fi
 "$G" cluster-only /home/fred9303/.hermes/data/graphify_code --no-label --no-viz
 rc2=$?
 echo "[graphify_code_cron] cluster-only rc=$rc2 $(date)"
+if [ "$rc2" -eq 0 ] && [ "${GF_OSS_WIRE_V1:-1}" != "0" ]; then
+  python3 /home/fred9303/.hermes/scripts/build_file_graph.py
+  rc3=$?
+  echo "[graphify_code_cron] build_file_graph rc=$rc3 $(date)"
+fi
 exit "$rc2"

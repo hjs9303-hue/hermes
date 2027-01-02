@@ -3160,7 +3160,7 @@ def build_snapshot(dry_run: bool = False) -> dict:
                                        "error": str(e)[:120]}
     # 261230 §12.5①: 주간 자기 진단 3숫자(예외 부담·재사용률·무개입 성공률) — 기본 OFF.
     # WEEKLY_SELF_DIAG_V1=1 일 때만 스냅샷에 weekly_self_diag 키를 붙인다(읽기 전용 함수).
-    if os.environ.get("WEEKLY_SELF_DIAG_V1", "0").strip().lower() not in ("0", "false", "off", "no", ""):
+    if os.environ.get("WEEKLY_SELF_DIAG_V1", "1").strip().lower() not in ("0", "false", "off", "no", ""):
         try:
             out["weekly_self_diag"] = build_weekly_self_diag()
         except Exception as e:  # noqa: BLE001

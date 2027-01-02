@@ -68,6 +68,16 @@ CODEX_AUTO_WORKERS = ("codex_auto", "codex_auto_2", "codex_auto_3")
 # 270101 할당량 원장 갱신: 이 게이트가 5분마다 돌므로 오래된 Gemini 실측만 router_core 로 갱신한다(0토큰).
 ROUTER_CORE = Path("/home/fred9303/.hermes/scripts/router_core.py")
 
+# 270102 KR4: 한도 원장(실측 잔여율)을 깨우기 판정과 남은 양 표에 반영한다.
+#   예전에는 로그에 429가 없으면 무조건 '넉넉 100%'라, 주간 5% 남은 계정도 넉넉으로 보였다.
+#   롤백: GEMINI_GATE_LEDGER_V1=0
+QUOTA_LEDGER = Path("/home/fred9303/.hermes/state/receipts/quota_ledger_latest.json")
+QUOTA_LOW_REMAINING = 10.0      # 잔여 10% 이하 = 적음(가벼운 일만)
+QUOTA_LEDGER_MAX_AGE = 12 * 3600
+QUOTA_ACCOUNT_ALIASES = {"gemini_auto": "gemini_pro", "gemini_auto_2": "gemini_2"}
+# 워커 하나가 계정 두 개를 함께 쓰는 경우(router_core.quota_canonical_account 와 같은 표)
+QUOTA_LEDGER_NAMES = {"gemini": ("gemini_pro", "gemini_2")}
+
 
 def quota_ledger_refresh_if_stale(max_age_sec: int = 600) -> None:
     """Gemini 계정 한도 원장(state/receipts/quota_ledger_latest.json)을 agy usage(0토큰)로 갱신.
@@ -80,6 +90,64 @@ def quota_ledger_refresh_if_stale(max_age_sec: int = 600) -> None:
                        capture_output=True, text=True, timeout=25)
     except Exception:
         pass
+
+
+def _ledger_remaining(who: str):
+    """한도 원장에서 이 워커 계정의 잔여율을 읽는다(읽기 전용·0토큰).
+    반환: {"weekly": float|None, "five_hour": float|None, "min": float, "reset_epoch": float|None}
+    원장이 없거나·오래됐거나·이 워커 항목이 없으면 None(예전 로그 기준 판정 유지)."""
+    try:
+        if os.environ.get("GEMINI_GATE_LEDGER_V1", "1").strip() == "0":
+            return None
+        led = json.loads(QUOTA_LEDGER.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(led, dict):
+        return None
+    accounts = led.get("accounts") if isinstance(led.get("accounts"), dict) else {}
+    names = []
+    for w in ACCOUNTS.get(who, (who,)):
+        names.extend([w, QUOTA_ACCOUNT_ALIASES.get(w, w)])
+    names.append(QUOTA_ACCOUNT_ALIASES.get(who, who))
+    names.extend(QUOTA_LEDGER_NAMES.get(who, ()))
+    entry = None
+    for nm in names:
+        if isinstance(accounts.get(nm), dict):
+            entry = accounts[nm]
+            break
+    if not isinstance(entry, dict):
+        return None
+    try:
+        mt = entry.get("measured_at")
+        if mt:
+            age = time.time() - datetime.fromisoformat(str(mt).replace("Z", "+00:00")).timestamp()
+            if age > QUOTA_LEDGER_MAX_AGE:
+                return None
+    except Exception:
+        pass
+    groups = entry.get("groups") if isinstance(entry.get("groups"), dict) else {}
+    gm = groups.get("gemini_models") if isinstance(groups.get("gemini_models"), dict) else {}
+
+    def _num(v):
+        try:
+            return float(v) if v is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    weekly = _num(gm.get("weekly_remaining_percent", entry.get("remaining_7d_percent_reported")))
+    five = _num(gm.get("five_hour_remaining_percent", entry.get("remaining_5h_percent_reported")))
+    w_reset = _num(gm.get("weekly_resets_at_epoch", entry.get("secondary_7d_resets_at_epoch")))
+    f_reset = _num(gm.get("five_hour_resets_at_epoch", entry.get("primary_5h_resets_at_epoch")))
+    now = time.time()
+    if weekly is not None and w_reset is not None and w_reset <= now:
+        weekly = None
+    if five is not None and f_reset is not None and f_reset <= now:
+        five = None
+    vals = [(v, r) for v, r in ((weekly, w_reset), (five, f_reset)) if v is not None]
+    if not vals:
+        return None
+    low_v, low_reset = min(vals, key=lambda x: x[0])
+    return {"weekly": weekly, "five_hour": five, "min": low_v, "reset_epoch": low_reset}
 
 
 def now_dt() -> datetime:
@@ -285,7 +353,7 @@ def _scan_log(who: str) -> tuple[float | None, bool]:
 
 
 def quota_state(who: str) -> tuple[bool, bool]:
-    """(한도소진, 최근한도부족). 같은 계정 워커의 기록도 함께 본다."""
+    """(한도소진, 최근한도부족). 같은 계정 워커의 기록과 한도 원장 실측을 함께 본다."""
     exhausted = False
     low = False
     for peer in ACCOUNTS.get(who, (who,)):
@@ -293,6 +361,12 @@ def quota_state(who: str) -> tuple[bool, bool]:
         if reset_at is not None and reset_at > time.time():
             exhausted = True
         if recent:
+            low = True
+    led = _ledger_remaining(who)
+    if led is not None:
+        if led["min"] <= 0:
+            exhausted = True
+        elif led["min"] <= QUOTA_LOW_REMAINING:
             low = True
     return exhausted, low
 
@@ -317,10 +391,21 @@ def quota_report() -> dict:
             score, state_txt, left_h = SCORE_LOW, "적음 (가벼운 일만)", None
         else:
             score, state_txt, left_h = SCORE_FULL, "넉넉", None
+        # 270102 KR4: 로그에 429가 없어도 한도 원장 실측 잔여가 적으면 그 값을 따른다.
+        led = _ledger_remaining(who)
+        if led is not None:
+            if led["min"] <= 0 and score != SCORE_EMPTY:
+                score, state_txt = SCORE_EMPTY, "0% (리셋 전, 쉼)"
+                reset_at = led.get("reset_epoch") or reset_at
+                left_h = (round((reset_at - now) / 3600, 1)
+                          if reset_at and reset_at > now else None)
+            elif led["min"] <= QUOTA_LOW_REMAINING and score > SCORE_LOW:
+                score, state_txt, left_h = SCORE_LOW, "적음 (가벼운 일만)", None
         rows[who] = {"score": score, "state": state_txt, "reset_in_hours": left_h,
                      "reset_at": (datetime.fromtimestamp(reset_at, timezone.utc).astimezone()
                                   .isoformat(timespec="seconds") if left_h else None),
-                     "recent_quota_error": bool(recent)}
+                     "recent_quota_error": bool(recent),
+                     "ledger_min_remaining": (led["min"] if led is not None else None)}
     order = sorted(rows, key=lambda w: (-rows[w]["score"], w))
     for i, w in enumerate(order, 1):
         rows[w]["rank"] = i
